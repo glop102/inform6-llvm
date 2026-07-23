@@ -33,47 +33,53 @@ decisions while still parsing the rest of the routine**:
   be skipped.
 - `labeluse[]` — per-label count of forward branches.
   `assemble_forward_label_no()` only materializes a label if the count
-  says someone branched to it, and `transfer_routine_g()` *decrements*
-  counts as branch shortening deletes branches — so the counts must be
-  exact, not merely nonzero.
+  says someone branched to it. At parse time only the boolean matters;
+  the exact counts that `transfer_routine_g()` decrements during branch
+  shortening are rebuilt from scratch by the emission-time replay.
+  (That parse-time reads are boolean-only is what made the writer flip
+  tractable: the direct model keeps a set, not counts.)
 
 ## The single-writer rule
 
-**Exactly one writer of that state per compile.** While shadow
-generation runs, the classic path (via the capture stubs, which call the
-backend-independent `asm_parser_*` helpers through
-`shadow_note_instruction()`) is the writer. Direct hooks may read parser
-state freely — they need reachability and label information to build a
-correct CFG — but must never write it.
+**Exactly one writer of that state per compile.** Which one depends on
+the mode:
 
-Why the rule exists:
+- **Default: the direct backend writes.** Its parser-state model
+  (reachability mirrored from build events, a classically-entered block
+  set for the labeluse boolean) drives the globals; classic's
+  bookkeeping — `shadow_note_instruction()` and `asm_parser_note_label`
+  — is gated off while the direct build is active.
+- **`I6_LLVM_PARSER_WRITER=classic`: the classic path writes**, via the
+  capture stubs calling the backend-independent `asm_parser_*` helpers,
+  exactly as during the migration. Direct hooks then read freely but
+  never write, and the always-on cross-check compares the direct model
+  against classic's writes at every parser decision point.
 
-1. **Double-application corrupts parsing far from the fault.** Both
-   backends process every instruction. Two writers means every update
-   lands twice: the sequence-point flag consumed twice, a forward branch
-   counted twice in `labeluse[]`. The parser keeps reading these globals
-   as it goes, so a double-count at line 10 changes a decision at line
-   200 — a label materializes that shouldn't exist, an implicit return
-   goes missing. The failure appears nowhere near the cause.
-2. **It keeps the fallback sound.** The shadow stream must be exactly
-   what a pure classic compile would produce, so that replaying it on
-   rejection yields correct bytes. If direct hooks mutated parser state
-   mid-routine, the captured shadow would be a stream no real classic
-   compile generates.
+The rule itself is not relaxed by the flip — only its justification
+narrowed:
 
-Since the Phase 6 separation work, bookkeeping is fully factored out of
-both encoding and event storage: the `asm_parser_*` helpers run for
-every suppressed instruction whether or not its event is retained, and
-`I6_LLVM_SHADOW=0` proves parsing does not depend on the stored stream
-(byte-identical output on any story with zero fallbacks; pinned for
-cloak and the memory fixture).
+1. **Double-application corrupts parsing far from the fault** (still
+   binding). Both generators process every construct; two simultaneous
+   writers means every update lands twice, and a double-count at line
+   10 changes a parser decision at line 200. This is exactly why the
+   flip *switches* the writer instead of adding one: classic's writes
+   are disabled, not joined.
+2. **Fallback soundness** (now classic-writer mode only). A retained
+   shadow stream must be exactly what a pure classic compile would
+   produce, which requires classic-timed bookkeeping — the reason the
+   default (direct-timed writes) forces shadow retention off and turns
+   rejects into compile errors.
+
+The rule's remaining lifetime is bounded: when the classic tree walk is
+removed (see REVIEW.md), only one generator remains and single-writer
+becomes trivially true rather than an invariant anyone can violate.
 
 ## Data-area side effects: ownership conflicts and the handoff pattern
 
 The rule generalizes to a broader invariant: **every piece of shared
-state has exactly one writer per compile.** For parser bookkeeping that
-writer is classic generation, always. For data-area side effects the
-ownership is per construct:
+state has exactly one writer per compile.** For parser bookkeeping the
+writer is per-mode as above. For data-area side effects the ownership
+is per construct:
 
 - **Multi-argument `random(a, b, c)`** — the choices live in a word
   array compiled into the story's data area, indexed by the emitted
@@ -87,10 +93,12 @@ ownership is per construct:
   an aborted direct build stops before pushing, so consumption never
   misaligns — exactly one array exists whichever backend's stream is
   kept, and each array still has exactly one writer.
-- **`box`** — the same shape (its text table is compiled by classic's
-  statement handler during parsing) and still a reject
-  (`unsupported statement`), because nothing in the corpus uses it.
-  The random() handoff is the template if it ever matters.
+- **`box`** — turned out to need no handoff at all: its text table is
+  built once by the *statement handler* at parse time (not by either
+  generator), so both backends simply call `Box__Routine` on the same
+  array. It builds direct IR now. When the classic tree walk is
+  removed, the random() handoff inverts the same way — the direct
+  build keeps its own table and the take-side disappears.
 
 These were never representation gaps — an array load is trivial IR.
 Contrast `objectloop`, `spaces`, and `children()`, which needed
@@ -125,8 +133,9 @@ as far as the declared effects permit — stream operations are full
 barriers because filter I/O can call back into arbitrary VM code — and
 the lowerer then emits the real Glulx instruction. That is the design
 working as intended. Classic generation contributes zero bytes to a
-direct routine's output; its stream is captured and discarded (or with
-`I6_LLVM_SHADOW=0`, never stored).
+direct routine's output; under the default its stream is never even
+stored, and in classic-writer mode it is captured and discarded unless
+a reject makes it the fallback.
 
 ## Is single-writer a blocker for forcing everything through IR?
 
@@ -230,19 +239,17 @@ whichever backend compiled it. A fallback routine therefore costs
 exactly its own body's optimization and degrades no neighbor by a
 single dispatch.
 
-**Removing the shadow stream buys no code quality.** Proven, not
-guessed: `I6_LLVM_SHADOW=0` is byte-identical on any zero-fallback
-story. The shadow stream is write-only and never constrains the IR.
-Removal buys ~5% compile time. The safety valve used to have a second
-job — absorbing fixed-limit overflows — but the direct path's limits
-are dynamic as of 2026-07-22: the symbolic stack, call arity, switch
-nesting, unmerge networks, and the random-array queue all grow on
-demand, and lowered frames are bounded only by Glulx's own two-byte
-local-offset addressing (16384 slots, emitted as a multi-pair locals
-format; `stories/direct-ir-limits.inf` pins all of this past every old
-cap). What the valve still absorbs is LLVM-version shape drift on
-arbitrary wild code and the genuinely unrepresented constructs; a much
-broader fuzz corpus should precede dropping it.
+**The shadow stream never constrained the IR** — proven byte-identical
+without it, and the default compile no longer stores one at all. Its
+old second job, absorbing fixed-limit overflows, ended when the direct
+path's limits went dynamic (2026-07-22: symbolic stack, call arity,
+switch nesting, unmerge networks, random-array queue all grow on
+demand; frames are bounded only by Glulx's two-byte local-offset
+addressing at 16384 slots, emitted as a multi-pair locals format —
+`stories/direct-ir-limits.inf` pins every old cap exceeded). What the
+classic-writer escape hatch still absorbs is LLVM-version shape drift
+on wild code and the last unrepresented shapes; the wild-code sweep in
+REVIEW.md is the gate before deleting the machinery itself.
 
 **The real medium/long-horizon prize is selective inlining.** Cloak's
 own profile makes the case: `Z__Region` is 17% of all self-ops at 2,776
@@ -264,17 +271,9 @@ problem for inlined callees — LLVM sees the callee's actual global
 accesses instead of assuming a full clobber, which may unlock secondary
 wins (GVN/LICM across what used to be an opaque call).
 
-**Recommended order if pursuing wins:**
-
-1. Selective inlining of small hot routines, ranked by the per-routine
-   attribution the benchmarks already print by default (calls x
-   per-call overhead is the sort key, not routine size).
-2. Recovering the plain-translator dispatch gap at the IR level.
-   Construct coverage is done and bought no dispatches — the wins are
-   in optimization, not representation.
-3. Shadow removal not at all: coverage is empirically total on the
-   corpus and retention still costs only ~5% compile time while
-   absorbing limit overflows and LLVM shape drift on wild code.
+The ordered plan — devirtualization and inlining, the effect ladder,
+recovering the plain-translator gap, then the tree-walk and
+shadow-machinery removals — now lives in `REVIEW.md`.
 
 ## Current measured context (for calibration)
 
@@ -286,7 +285,7 @@ plain translator's known quality gap, to be recovered at the IR level.
 - cloak: 548 direct / 0 fallbacks; walk 256,197 dispatches vs upstream
   164,995 (+55.3%).
 - Life: 69,752,750 vs 56,177,197 (+24.2%); all 15 routines direct.
-- glulxercise: 153 direct / 79 fallback — the fallback population that
-  makes the safety valve load-bearing.
-- Shadow retention cost: ~5% of a half-second cloak compile (547ms vs
-  510ms interleaved), zero output bytes.
+- glulxercise: 232 direct / 0 fallbacks since commit 5efc6ad; runtime
+  failure set pinned at 1 jumpabs + 10 catch-token frame checks.
+- Shadow retention (classic-writer mode only now) cost ~5% of a
+  half-second cloak compile, zero output bytes.
