@@ -21,10 +21,19 @@ by the whole compile. Each function runs `mem2reg, instcombine,
 simplifycfg, loop-mssa(licm), gvn, jump-threading, dce, simplifycfg`
 plus our legalization rewrite, then the plain-translator lowerer
 (`llvm_lower.c`) turns it into Glulx instructions replayed through the
-classic encoder (branch shortening, backpatch). Classic generation
-still *runs* during parse — its tree walk produces a discarded stream —
-but it no longer writes parser state and, under the default, nothing
-falls back to it.
+classic encoder (branch shortening, backpatch). The classic tree walk
+no longer runs under the default: `code_generate` skips
+`generate_code_from` while the direct backend is the parser-state
+writer, running a diagnostics-only mirror walk
+(`diagnose_code_from`, expressc.c) that reproduces exactly the user
+errors and warnings the generation walk used to carry. Classic
+generation still runs for error-recovery routines, rejects, and
+`I6_LLVM_PARSER_WRITER=classic` — the fallback story is unchanged.
+(Statement handlers' `assembleg_*` calls still execute but are
+discarded no-ops at the capture stub; removing the calls themselves
+bought nothing measurable.) The removal was pinned byte-identical with
+identical diagnostics across the corpus in all three writer modes;
+compile time was a wash — LLVM's passes dominate, the walk didn't.
 
 And yet, measured by dynamic dispatch, direct output is currently
 **behind** upstream's classic generator:
@@ -122,14 +131,15 @@ Two pipeline-shape subitems live here as well:
 Upstream's classic generator earns its numbers through emission
 heuristics; our lowerer deliberately has none (settled policy: it
 assigns slots, copies phi edges, fuses one shape — single-use same-block
-compares into branches — and nothing else). The per-routine
-`input → emitted` diagnostics show exactly where translation loses:
+compares into branches — and nothing else). Per-routine emitted counts
+against what classic needed for the same fixtures show exactly where
+translation loses:
 
-- `Opt_BooleanTree` 5 → 15: condition-as-value materializes as
-  copy/branch/copy chains (Glulx has no setcc)
-- `Opt_SwitchShared` 8 → 19: shared switch bodies duplicate edge copies
-- `Opt_StoreFusion` 7 → 10, `Opt_InductionSelect` 13 → 23,
-  `Opt_BranchLayout` 13 → 24: store targeting, select expansion, and
+- `Opt_BooleanTree` emits 15 where classic needed 5: condition-as-value
+  materializes as copy/branch/copy chains (Glulx has no setcc)
+- `Opt_SwitchShared` 19 vs 8: shared switch bodies duplicate edge copies
+- `Opt_StoreFusion` 10 vs 7, `Opt_InductionSelect` 23 vs 13,
+  `Opt_BranchLayout` 24 vs 13: store targeting, select expansion, and
   block layout each pay copies classic avoids
 
 The policy stands — profitability lives at the IR level or in
@@ -142,49 +152,27 @@ store-into-destination instead of slot-then-copy). Every candidate gets
 ranked by dynamic attribution on the cloak/Advent walks, not by static
 counts — that rule has already prevented one wasted phase.
 
-Note the `input=` metric itself is dying: under the flipped writer it
-measures classic's skewed discarded stream. When the classic tree walk
-goes (below), replace it with pre-optimization IR instruction count,
-which the diagnostics already dump.
+The `input=` metric is now the pre-optimization IR instruction count
+(the classic front-end count died with the tree walk). It measures the
+builder's verbosity, not classic's plan — cross-backend comparisons
+need the pinned classic counts, as above.
+
+One lesson from the tree-walk removal worth keeping: the classic walk
+carried scattered user diagnostics (check_warn_symbol_type sites,
+array-width warnings, strict-mode compile-time bounds checks,
+system-function arity errors, `vivc_flag`), now mirrored in
+`diagnose_code_from`. Any new diagnostic added to the Glulx half of
+`generate_code_from` must be added to the mirror too — the
+warnstress/errstress technique (a fixture firing every diagnostic,
+old-vs-new log diff) is the way to verify.
 
 ## The road: removal work that clears these issues
 
-### Next: remove the classic tree walk
+### Next: remove the shadow stream and the classic-writer mode
 
-Classic generation still walks every expression tree and statement,
-emitting instructions that are counted, captured under the classic
-writer, and otherwise thrown away. It writes nothing the parser needs
-anymore. Removing it buys:
-
-- roughly half the per-routine generation work at compile time
-- the end of the dual-generation entanglements: the `random()` table
-  handoff inverts (direct keeps its own table), the mid-statement
-  reachability reads in `expressc.c` stop mattering, the `input=`
-  metric is replaced
-- a single, honest code path to maintain before optimization work
-  starts touching call sites
-
-Mechanics: for Glulx with the direct writer active, the generation
-halves of `code_generate`/`generate_code_from` and the statement
-handlers' `assembleg_*` calls are skipped; parsing, error reporting,
-string/dictionary/data-area side effects, and the veneer-marking calls
-must keep running. The dissection in the inventory doc's §1 is the
-checklist: everything classic generation does *besides* emit
-instructions has to be identified and kept. `$LLVM=0`, debug builds,
-and Z-code keep the classic path — this is a removal from the Glulx
-direct mode, not a deletion of the generator.
-
-Risks to test for: parse-time side effects hiding inside emission code
-(`compile_string` reachability gating, veneer_routine marking inside
-generation branches, warnings emitted from generator guards), and the
-error-recovery path (source errors mid-routine currently rely on the
-classic stream when direct never started — that path keeps the walk).
-
-### Later: remove the shadow stream and the classic-writer mode
-
-After the tree walk is gone and a broad wild-code sweep (many titles,
-`I6_LLVM_PARSER_WRITER` default) shows the reject rate is genuinely
-zero-or-actionable, delete the capture seam: shadow events, replay of
+The tree walk is gone; what gates this step is a broad wild-code sweep
+(many titles, `I6_LLVM_PARSER_WRITER` default) showing the reject rate
+is genuinely zero-or-actionable. Then delete the capture seam: shadow events, replay of
 captured streams, `I6_LLVM_PARSER_WRITER`/`I6_LLVM_SHADOW`, the
 parser-state cross-check, and the classic-writer suspension dance. What
 must stay is the *encoding* replay — the lowerer feeds

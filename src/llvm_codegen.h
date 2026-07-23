@@ -10,12 +10,9 @@
 #include <llvm-c/Core.h>
 
 /* Lower the optimized IR function back to Glulx. On success, the output
-   buffer in asm.c holds the lowered instruction stream, insts_in/out hold
-   its static before/after counts, and TRUE is returned. */
+   buffer in asm.c holds the lowered instruction stream, insts_out holds
+   its static instruction count, and TRUE is returned. */
 extern int llvm_lower_routine(LLVMModuleRef mod, LLVMValueRef fn,
-    const char **fail_reason, int *insts_in, int *insts_out);
-
-/* Static instruction counts over all successfully lowered routines. */
-extern int llvm_lower_insts_in, llvm_lower_insts_out;
+    const char **fail_reason, int *insts_out);
 
 #endif

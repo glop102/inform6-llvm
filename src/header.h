@@ -2248,9 +2248,7 @@ extern assembly_instruction AI;
 extern int32 *named_routine_symbols;
 
 /* The LLVM capture seam (asm.c) and pipeline (llvm_codegen.c). The event
-   buffer itself is private to asm.c; the pipeline sees only this count of
-   front-end instructions in the routine being compiled. */
-extern int   llvm_shadow_instruction_count;
+   buffer itself is private to asm.c. */
 extern const char *glulx_opcode_name(int32 internal_number);
 extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);

@@ -3255,6 +3255,317 @@ static void generate_code_from(int n, int void_flag)
     ET[n].down = -1;
 }
 
+/* ------------------------------------------------------------------------- */
+/*   Diagnostics-only walk (Glulx).                                           */
+/*                                                                            */
+/*   When the direct backend is the parser-state writer, classic              */
+/*   generation's instruction stream would be discarded unencoded, so         */
+/*   code_generate skips generate_code_from entirely. The user-facing         */
+/*   diagnostics that live inside that walk must still fire; this walk        */
+/*   mirrors its recursion and reproduces exactly those side effects          */
+/*   (errors, warnings, vivc_flag) and nothing else. Keep it in sync with     */
+/*   the Glulx half of generate_code_from and its helpers                     */
+/*   (access_memory_g, compile_conditional_g).                                */
+/*                                                                            */
+/*   Not mirrored, deliberately: the emission-strategy guards that cannot     */
+/*   fire from parsed source ("mixed arguments", "Can't generate yet" --      */
+/*   the direct build rejects those shapes first, which reinstates the        */
+/*   classic walk), and check_nonzero_at_runtime_g's missing-Object/Class     */
+/*   errors (a broken library fails all over the place regardless).           */
+/* ------------------------------------------------------------------------- */
+
+/* The operand a generated child would present to its parent's
+   diagnostics: leaves keep their parse operand; anything computed lands
+   on the stack or in a temporary, which the symbol checks ignore. */
+static assembly_operand diagnose_child_value(int n)
+{
+    if (ET[n].down == -1) return ET[n].value;
+    return stack_pointer;
+}
+
+/* The diagnostics of access_memory_g: static-array writes, '->' width
+   warnings, and the strict-mode compile-time bounds check. */
+static void diagnose_memory_access_g(int data_len, int read_flag,
+    assembly_operand AO1, assembly_operand AO2)
+{
+    int x, y = 0;
+    int32 size, low, max, arr_type;
+
+    if (AO1.marker != ARRAY_MV && AO1.marker != STATIC_ARRAY_MV)
+        return;
+
+    size = -1;
+    for (x=0; x<no_arrays; x++)
+    {   if (((AO1.marker == ARRAY_MV) == (!arrays[x].loc))
+            && (AO1.value == symbols[arrays[x].symbol].value))
+        {   size = arrays[x].size; y=x;
+        }
+    }
+    if (size == -1)
+    {   compiler_error("Array size can't be found");
+        return;
+    }
+    arr_type = arrays[y].type;
+
+    if (arrays[y].loc && !read_flag)
+        error("Cannot write to a static array");
+
+    if (!is_systemfile())
+    {   if (data_len == 1)
+        {   if ((arr_type == WORD_ARRAY) || (arr_type == TABLE_ARRAY))
+                warning("Using '->' to access a --> or table array");
+        }
+        else
+        {   if ((arr_type == BYTE_ARRAY) || (arr_type == STRING_ARRAY))
+                warning("Using '-->' to access a -> or string array");
+        }
+    }
+
+    if ((!runtime_error_checking_switch) || (veneer_mode))
+        return;
+    if (!(is_constant_ot(AO2.type) && AO2.marker == 0))
+        return;
+
+    max = size;
+    if (data_len == 1
+        && ((arr_type == WORD_ARRAY) || (arr_type == TABLE_ARRAY)))
+        max = size*4 + 3;
+    if (data_len == 4
+        && ((arr_type == BYTE_ARRAY) || (arr_type == STRING_ARRAY)
+            || (arr_type == BUFFER_ARRAY)))
+        max = (size-3)/4;
+    max++;
+    low = 0;
+    if (((arr_type == STRING_ARRAY) || (arr_type == TABLE_ARRAY))
+        && (!read_flag))
+    {   if ((arr_type == TABLE_ARRAY) && data_len == 1)
+            low = 4;
+        else low = 1;
+    }
+    if (AO2.value < low || AO2.value >= max)
+        error("Array reference is out-of-bounds");
+}
+
+/* The diagnostics of one compile_conditional_g call: only the four
+   condition classes with no direct opcode carry any. */
+static void diagnose_conditional_g(int opnum,
+    assembly_operand AO1, assembly_operand AO2)
+{
+    int ccode = operators[opnum].opcode_number_g;
+    condclass *cc = &condclasses[(ccode-FIRST_CC) / 2];
+
+    switch ((cc-condclasses)*2 + 500) {
+
+    case HAS_CC:
+        check_warn_symbol_type(&AO1, OBJECT_T, 0, "\"has/hasnt\" expression");
+        check_warn_symbol_type(&AO2, ATTRIBUTE_T, 0, "\"has/hasnt\" expression");
+        if (runtime_error_checking_switch
+            && is_constant_ot(AO2.type) && AO2.marker == 0
+            && ((AO2.value < 0) || (AO2.value >= NUM_ATTR_BYTES*8)))
+            error("'has'/'hasnt' applied to illegal attribute number");
+        break;
+
+    case IN_CC:
+        check_warn_symbol_type(&AO1, OBJECT_T, 0, "\"in/notin\" expression");
+        check_warn_symbol_type(&AO2, OBJECT_T, CLASS_T, "\"in/notin\" expression");
+        break;
+
+    case OFCLASS_CC:
+        check_warn_symbol_type(&AO2, CLASS_T, 0, "\"ofclass\" expression");
+        break;
+
+    case PROVIDES_CC:
+        check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"provides\" expression");
+        break;
+    }
+}
+
+static void diagnose_code_from(int n, int void_flag)
+{
+    int i, j, below, opnum, arity;
+    assembly_operand AO1, AO2;
+
+    below = ET[n].down;
+    if (below == -1)
+    {   if ((void_flag) && (ET[n].value.type != OMITTED_OT))
+            value_in_void_context(ET[n].value);
+        return;
+    }
+
+    opnum = ET[n].operator_number;
+
+    if (opnum == COMMA_OP)
+    {   diagnose_code_from(below, TRUE);
+        diagnose_code_from(ET[below].right, void_flag);
+        goto OperatorDiagnosed;
+    }
+
+    if ((opnum == LOGAND_OP) || (opnum == LOGOR_OP))
+    {   diagnose_code_from(below, FALSE);
+        diagnose_code_from(ET[below].right, FALSE);
+        goto OperatorDiagnosed;
+    }
+
+    if (opnum == -1) return;
+
+    i=below; arity = 0;
+    while (i != -1)
+    {   i = ET[i].right; arity++;
+    }
+    for (j=arity;j>0;j--)
+    {   int k = 1;
+        i = below;
+        while (k<j)
+        {   k++; i = ET[i].right;
+        }
+        diagnose_code_from(i, FALSE);
+    }
+
+    if (operators[opnum].opcode_number_g >= FIRST_CC
+        && operators[opnum].opcode_number_g <= LAST_CC)
+    {   /* Conditional terms: compile_conditional_g runs once per
+           right-hand operand of an "or" chain, so its diagnostics do
+           too. (The zero-comparison shortcut never carries any.) */
+        AO1 = diagnose_child_value(below);
+        for (i = ET[below].right; i != -1; i = ET[i].right)
+            diagnose_conditional_g(opnum, AO1, diagnose_child_value(i));
+        goto OperatorDiagnosed;
+    }
+
+    if (void_flag && (!(operators[opnum].side_effect)))
+        error_named("Evaluating this has no effect:",
+            operators[opnum].description);
+
+    if (operators[opnum].opcode_number_g == -1)
+    switch(opnum)
+    {
+        case ARROW_OP:
+             diagnose_memory_access_g(1, TRUE,
+                 diagnose_child_value(below),
+                 diagnose_child_value(ET[below].right));
+             break;
+        case DARROW_OP:
+             diagnose_memory_access_g(4, TRUE,
+                 diagnose_child_value(below),
+                 diagnose_child_value(ET[below].right));
+             break;
+        case ARROW_SETEQUALS_OP:
+             diagnose_memory_access_g(1, FALSE,
+                 diagnose_child_value(below),
+                 diagnose_child_value(ET[below].right));
+             break;
+        case DARROW_SETEQUALS_OP:
+             diagnose_memory_access_g(4, FALSE,
+                 diagnose_child_value(below),
+                 diagnose_child_value(ET[below].right));
+             break;
+        /* The ->++/-->-- families load and store through temporaries,
+           so access_memory_g never sees the array marker: no
+           diagnostics there to mirror. */
+
+        case PROPERTY_OP:
+        case MESSAGE_OP:
+        case PROPERTY_SETEQUALS_OP:
+        case MESSAGE_SETEQUALS_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\".\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".\" expression");
+             break;
+        case MPROP_ADD_OP:
+        case PROP_ADD_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\".&\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".&\" expression");
+             break;
+        case MPROP_NUM_OP:
+        case PROP_NUM_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\".#\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".#\" expression");
+             break;
+        case PROP_CALL_OP:
+        case MESSAGE_CALL_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_has_metaclass(&AO1, "\".()\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".()\" expression");
+             break;
+        case MESSAGE_INC_OP:
+        case PROPERTY_INC_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\"++.\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"++.\" expression");
+             break;
+        case MESSAGE_DEC_OP:
+        case PROPERTY_DEC_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\"--.\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"--.\" expression");
+             break;
+        case MESSAGE_POST_INC_OP:
+        case PROPERTY_POST_INC_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\".++\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".++\" expression");
+             break;
+        case MESSAGE_POST_DEC_OP:
+        case PROPERTY_POST_DEC_OP:
+             AO1 = diagnose_child_value(below);
+             AO2 = diagnose_child_value(ET[below].right);
+             check_warn_symbol_type(&AO1, OBJECT_T, CLASS_T, "\".--\" expression");
+             check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".--\" expression");
+             break;
+
+        case FCALL_OP:
+             AO1 = diagnose_child_value(below);
+             if (AO1.type == SYSFUN_OT)
+             {   int sf_number = AO1.value;
+                 i = ET[below].right;
+                 j = 0;
+                 if (i == -1)
+                     error("Argument to system function missing");
+                 else
+                 {   while (i != -1) { j++; i = ET[i].right; }
+                     if (((sf_number != INDIRECT_SYSF) &&
+                         (sf_number != GLK_SYSF) &&
+                         (sf_number != RANDOM_SYSF) && (j > 1)))
+                         error("System function given with too many arguments");
+                 }
+                 if (sf_number == RANDOM_SYSF && j > 1)
+                 {   int arg_c, arg_et;
+                     for (arg_c=0, arg_et=ET[below].right; arg_c<j;
+                          arg_c++, arg_et = ET[arg_et].right)
+                     {   AO2 = diagnose_child_value(arg_et);
+                         if (AO2.type == LOCALVAR_OT
+                             || AO2.type == GLOBALVAR_OT)
+                  error("Only constants can be used as possible 'random' results");
+                     }
+                 }
+                 if (sf_number == INDIRECT_SYSF && ET[below].right != -1)
+                 {   AO2 = diagnose_child_value(ET[below].right);
+                     check_warn_symbol_type(&AO2, ROUTINE_T, 0, "indirect function call");
+                 }
+             }
+             else
+                 check_warn_symbol_type(&AO1, ROUTINE_T, 0, "function call");
+             break;
+
+        default:
+             break;
+    }
+
+    OperatorDiagnosed:
+
+    if (ET[n].to_expression && void_flag)
+        warning("Logical expression has no side-effects");
+}
+
 static int direct_constant_operand(assembly_operand AO)
 {
     return AO.type == ZEROCONSTANT_OT || AO.type == BYTECONSTANT_OT
@@ -3452,10 +3763,12 @@ static llvm_direct_value direct_function_call_1(int sysfun,
     case RANDOM_SYSF:
         if (count != 1) {
             /* Multi-argument random: a word array of the constant
-               alternatives, indexed by @random count. Build the table
-               here and hand its address to classic generation (which
-               walks the same tree right after us), so exactly one
-               table exists whichever backend's stream is kept. */
+               alternatives, indexed by @random count. The table is
+               built here; under the classic parser-writer its address
+               is handed to classic generation (which walks the same
+               tree right after us), so exactly one table exists
+               whichever backend's stream is kept. Under the flip the
+               classic walk is skipped and the table is ours alone. */
             llvm_direct_value args[2], index;
             int32 addr;
             int arg_c;
@@ -3474,7 +3787,8 @@ static llvm_direct_value direct_function_call_1(int sysfun,
             for (arg_c = 0; arg_c < count; arg_c++)
                 array_entry(arg_c, FALSE, ET[nodes[arg_c]].value);
             finish_array(count, FALSE);
-            llvm_direct_random_array_set(addr);
+            if (!llvm_parser_writer_flipped())
+                llvm_direct_random_array_set(addr);
             args[0] = llvm_direct_constant(count, 0, 0);
             index = llvm_direct_glulx_op("random", args, 1);
             if (!index) return NULL;
@@ -4801,6 +5115,21 @@ assembly_operand code_generate(assembly_operand AO, int context, int label)
         }
         printf(" context with annotated tree:\n");
         show_tree(&AO, TRUE);
+    }
+
+    /* While the direct backend is the parser-state writer, classic
+       generation's stream would be discarded unencoded, so the walk is
+       skipped: only its user diagnostics run. The classic result operand
+       therefore doesn't exist; report the stack, which is where any
+       computed value would have landed. (Other contexts -- CONSTANT for
+       switch specs, directive-level ARRAY -- keep the walk, as do
+       error-recovery routines, rejects, and non-flipped modes, for which
+       the predicate is FALSE.) */
+    if (glulx_mode && llvm_direct_is_parser_writer()
+        && (context == VOID_CONTEXT || context == CONDITION_CONTEXT
+            || context == QUANTITY_CONTEXT)) {
+        diagnose_code_from(AO.value, (context==VOID_CONTEXT));
+        return stack_pointer;
     }
 
     generate_code_from(AO.value, (context==VOID_CONTEXT));

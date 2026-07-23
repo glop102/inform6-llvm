@@ -98,6 +98,18 @@ and the model drives the globals; `I6_LLVM_PARSER_WRITER=classic`
 restores the old arrangement (shadow + fallback + cross-check). See
 EXPLAIN.md ("Is single-writer a blocker") for the mechanics.
 
+**And the classic tree walk is now gone under the flip** (2026-07-23):
+`code_generate` skips `generate_code_from` while
+`llvm_direct_is_parser_writer()` holds (VOID/CONDITION/QUANTITY
+contexts), running the diagnostics-only mirror `diagnose_code_from`
+instead — the user errors/warnings that lived inside the walk
+(check_warn sites, array-width warnings, strict compile-time bounds,
+system-function arity, vivc_flag) fire exactly as before. Statement
+handlers' `assembleg_*` calls still execute but are discarded no-ops
+at the capture stub. Error-recovery routines, rejects, suspended
+stretches, and classic-writer mode all make the predicate FALSE and
+keep the real walk, so every fallback leg below is unchanged.
+
 ### 1.4 Deferred lowering — replay out of parse order
 
 Under deferred lowering (the default for Glulx + LLVM;
@@ -134,14 +146,13 @@ transfers. Requiring parts:
 - **Asterisk-trace preamble** — `assembleg_traced()` (`src/asm.c:2379`)
   feeds each preamble instruction to *both* generators so the direct IR
   isn't missing the preamble; it is ordinary captured code.
-- **Data-area handoff for multi-arg `random()`** — the direct build
-  creates the constants array and queues its address
-  (`llvm_direct_random_array_set/take`, `src/llvm_codegen.c:986`);
-  classic generation of the same expression tree *takes* the address
-  instead of building a duplicate (`src/expressc.c:2878`). This only
-  works because classic generation still walks the same parse right
-  after the direct build — a dependency on the dual-generation
-  arrangement itself.
+- **Data-area handoff for multi-arg `random()`** — classic-writer mode
+  only: the direct build creates the constants array and queues its
+  address (`llvm_direct_random_array_set/take`); classic generation of
+  the same expression tree *takes* the address instead of building a
+  duplicate (`src/expressc.c`). Under the flip the classic walk is
+  skipped, nothing would take the queue, and the direct build simply
+  owns the table (the set is gated on `!llvm_parser_writer_flipped()`).
 
 ### 1.6 What the replay is *not* needed for
 

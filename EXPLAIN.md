@@ -8,10 +8,15 @@ forward plan); this file goes deeper on the mechanics.
 
 The compiler's parser is streaming. There is no AST that gets walked
 twice — as each statement parses, code generation happens immediately.
-In Glulx mode today, *two* generators watch the same parse side by side:
-classic generation emits `assembly_instruction` events (suppressed and
-optionally captured by the seam in `src/asm.c`), and the direct backend
-builds LLVM IR through the `llvm_direct_*` hooks.
+During the migration, *two* generators watched the same parse side by
+side: classic generation emitting `assembly_instruction` events
+(suppressed and optionally captured by the seam in `src/asm.c`), and
+the direct backend building LLVM IR through the `llvm_direct_*` hooks.
+Since the tree-walk removal (2026-07-23) that is true only of
+classic-writer mode and error-recovery routines: under the default,
+`code_generate` skips the classic expression walk entirely and runs a
+diagnostics-only mirror (`diagnose_code_from`) in its place, so the
+direct build is the only generator watching a clean parse.
 
 This also means a routine cannot be re-parsed. If direct generation
 discovers an unsupported construct at the *end* of a routine, the source
@@ -70,9 +75,10 @@ narrowed:
    default (direct-timed writes) forces shadow retention off and turns
    rejects into compile errors.
 
-The rule's remaining lifetime is bounded: when the classic tree walk is
-removed (see REVIEW.md), only one generator remains and single-writer
-becomes trivially true rather than an invariant anyone can violate.
+The rule's remaining lifetime is bounded: with the classic tree walk
+now removed from the default mode, single-writer is trivially true
+there; it stays a violable invariant only in classic-writer mode, and
+dies with the shadow machinery (see REVIEW.md).
 
 ## Data-area side effects: ownership conflicts and the handoff pattern
 
@@ -85,8 +91,10 @@ is per construct:
   array compiled into the story's data area, indexed by the emitted
   code. This used to reject as an ownership conflict (two generators
   would mean two arrays, or direct depending on classic's mutation).
-  It is now handled by an aligned handoff: the direct build creates
-  the array and queues its address
+  Under the default the direct build simply owns the table (the
+  classic walk that would have duplicated it no longer runs). The
+  aligned handoff survives for classic-writer mode only: the direct
+  build creates the array and queues its address
   (`llvm_direct_random_array_set/take`); classic generation of the
   same expression tree takes the address instead of building its own.
   Direct build strictly precedes classic generation per statement, and
@@ -96,9 +104,7 @@ is per construct:
 - **`box`** — turned out to need no handoff at all: its text table is
   built once by the *statement handler* at parse time (not by either
   generator), so both backends simply call `Box__Routine` on the same
-  array. It builds direct IR now. When the classic tree walk is
-  removed, the random() handoff inverts the same way — the direct
-  build keeps its own table and the take-side disappears.
+  array. It builds direct IR now.
 
 These were never representation gaps — an array load is trivial IR.
 Contrast `objectloop`, `spaces`, and `children()`, which needed
@@ -161,11 +167,9 @@ corpus before defaulting. The default forces shadow retention off
 (event snapshots assume classic-timed writes), so a routine that
 rejects direct IR is a compile error; `I6_LLVM_PARSER_WRITER=classic`
 restores the classic writer, the shadow stream, graceful fallback, and
-the cross-check. One measurement artifact: classic generation under the
-flip reads direct-timed reachability mid-statement and emits fewer
-instructions into its (discarded) stream, so the per-routine `input=`
-diagnostic shrinks for condition-materialization shapes — output bytes
-are unaffected.
+the cross-check. The per-routine `input=` diagnostic is the
+pre-optimization IR instruction count — the classic front-end count it
+used to report died with the tree walk.
 
 The subtleties the cross-check flushed out, for the record: classic
 folds constant conditions in `assembleg_1_branch` (a plain-constant
@@ -272,8 +276,8 @@ accesses instead of assuming a full clobber, which may unlock secondary
 wins (GVN/LICM across what used to be an opaque call).
 
 The ordered plan — devirtualization and inlining, the effect ladder,
-recovering the plain-translator gap, then the tree-walk and
-shadow-machinery removals — now lives in `REVIEW.md`.
+recovering the plain-translator gap, then the shadow-machinery removal
+(the tree walk is already gone) — now lives in `REVIEW.md`.
 
 ## Current measured context (for calibration)
 

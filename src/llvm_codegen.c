@@ -2235,6 +2235,21 @@ static void dump_fn(LLVMValueRef fn, const char *phase)
     LLVMDisposeMessage(ir);
 }
 
+/* Pre-optimization IR instruction count: the input= half of the
+   LLVM-BACKEND record. (This replaced the classic front-end instruction
+   count, which died with the classic tree walk.) */
+static int count_fn_instructions(LLVMValueRef fn)
+{
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in;
+    int count = 0;
+    for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
+        for (in = LLVMGetFirstInstruction(bb); in;
+             in = LLVMGetNextInstruction(in))
+            count++;
+    return count;
+}
+
 /* Stable per-routine record for migration coverage tests. Keep the free-form
    failure detail in the existing human diagnostics above this TSV layer. */
 static void report_backend(const char *backend, const char *stage,
@@ -2287,6 +2302,7 @@ static int process_direct_routine(void)
     }
     if (ok) {
         dump_fn(direct_ru.fn, "direct-pre-opt");
+        insts_in = count_fn_instructions(direct_ru.fn);
         {   LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
             LLVMErrorRef err = LLVMRunPassesOnFunction(direct_ru.fn,
                 LLVM_PASS_PIPELINE, NULL, opts);
@@ -2310,7 +2326,7 @@ static int process_direct_routine(void)
     if (ok) {
         dump_fn(direct_ru.fn, "direct-post-opt");
         if (!llvm_lower_routine(llmod, direct_ru.fn, &why,
-                &insts_in, &insts_out)) {
+                &insts_out)) {
             stage = "direct-lower";
             if (!why) why = "lowering failed";
             ok = FALSE;
@@ -2445,8 +2461,6 @@ extern void llvm_codegen_free(void)
     no_routines_direct_fallback = 0;
     no_routines_direct_build_failed = 0;
     no_routines_direct_lower_failed = 0;
-    llvm_lower_insts_in = 0;
-    llvm_lower_insts_out = 0;
     if (dump_file) {
         fclose(dump_file);
         dump_file = NULL;

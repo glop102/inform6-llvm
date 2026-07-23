@@ -72,17 +72,19 @@ writeShellApplication {
         fi
     }
 
-    check_routine Opt_StoreFusion 7 10
-    check_routine Opt_CompareReturn 3 4
-    check_routine Opt_SelectReturn 5 4
-    check_routine Opt_BooleanTree 5 15
-    check_routine Opt_LoopPhi 9 13
-    check_routine Opt_InductionSelect 13 23
-    check_routine Opt_BranchLayout 13 24
-    check_routine Opt_SwitchOrder 12 19
-    check_routine Opt_SwitchShared 8 19
-    check_routine Opt_GlobalCoalesce 5 6
-    check_routine Opt_CoalesceClobber 5 6
+    # expected_in is the pre-optimization IR instruction count (the
+    # input= metric after the classic tree walk's removal).
+    check_routine Opt_StoreFusion 17 10
+    check_routine Opt_CompareReturn 9 4
+    check_routine Opt_SelectReturn 19 4
+    check_routine Opt_BooleanTree 25 15
+    check_routine Opt_LoopPhi 31 13
+    check_routine Opt_InductionSelect 46 23
+    check_routine Opt_BranchLayout 56 24
+    check_routine Opt_SwitchOrder 30 19
+    check_routine Opt_SwitchShared 26 19
+    check_routine Opt_GlobalCoalesce 15 6
+    check_routine Opt_CoalesceClobber 15 6
 
     run_story() {
         local story=$1 log=$2 status

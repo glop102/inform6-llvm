@@ -349,6 +349,8 @@ writeShellApplication {
         fail=1
     fi
 
+    # expected_in is the pre-optimization IR instruction count (the
+    # input= metric after the classic tree walk's removal).
     check_routine() {
         local name=$1 expected_in=$2 max_out=$3 re line
         re="^LLVM: direct routine ''${name}: ([0-9]+) instructions -> ([0-9]+)$"
@@ -361,48 +363,48 @@ writeShellApplication {
             fail=1
         fi
     }
-    check_routine Direct_Arithmetic 4 4
-    check_routine Direct_Divide 2 2
-    check_routine Direct_Remainder 2 2
-    check_routine Direct_NonnegativeDivide 3 9
-    check_routine Direct_Divisor 7 9
-    check_routine Direct_Modulus 7 9
-    check_routine Direct_Compare 23 30
-    check_routine Direct_CompareAssignment 6 2
-    check_routine Direct_CompareOr 5 5
-    check_routine Direct_CompareOrOrder 16 1
-    check_routine Direct_CompareOrPredicates 29 24
-    check_routine Direct_Logical 4 10
-    check_routine Direct_If 3 4
-    check_routine Direct_IfElse 5 5
-    check_routine Direct_ShortCircuit 10 4
-    check_routine Direct_LogicalBranches 10 4
-    check_routine Direct_LogicalNegation 8 4
-    check_routine Direct_While 9 20
-    check_routine Direct_Do 3 7
-    check_routine Direct_DoReturn 1 1
-    check_routine Direct_For 7 9
-    check_routine Direct_ForInc 8 12
-    check_routine Direct_Switch 17 29
-    check_routine Direct_SwitchLoop 11 21
-    check_routine Direct_NestedSwitch 7 7
-    check_routine Direct_Infinite 1 1
-    check_routine Direct_Unreachable 1 1
-    check_routine Direct_UnreachableLoop 1 1
-    check_routine Direct_SharedReturn 4 4
-    check_routine Direct_GlobalInc 6 2
-    check_routine Direct_Inline 2 1
-    check_routine Direct_CalleePair 3 3
-    check_routine Direct_CalleeSum 9 9
-    check_routine Direct_Note 3 5
-    check_routine Direct_Call 2 2
-    check_routine Direct_CallNested 3 3
-    check_routine Direct_CallOrder 7 8
-    check_routine Direct_CallWide 8 13
-    check_routine Direct_CallWideMixed 7 9
-    check_routine Direct_CallCondition 4 5
-    check_routine Direct_CallIndirect 2 2
-    check_routine Direct_CallVoid 3 4
+    check_routine Direct_Arithmetic 10 4
+    check_routine Direct_Divide 5 2
+    check_routine Direct_Remainder 5 2
+    check_routine Direct_NonnegativeDivide 6 9
+    check_routine Direct_Divisor 15 9
+    check_routine Direct_Modulus 15 9
+    check_routine Direct_Compare 39 30
+    check_routine Direct_CompareAssignment 10 2
+    check_routine Direct_CompareOr 12 5
+    check_routine Direct_CompareOrOrder 13 1
+    check_routine Direct_CompareOrPredicates 56 24
+    check_routine Direct_Logical 18 10
+    check_routine Direct_If 9 4
+    check_routine Direct_IfElse 15 5
+    check_routine Direct_ShortCircuit 20 4
+    check_routine Direct_LogicalBranches 17 4
+    check_routine Direct_LogicalNegation 17 4
+    check_routine Direct_While 32 20
+    check_routine Direct_Do 15 7
+    check_routine Direct_DoReturn 4 1
+    check_routine Direct_For 22 9
+    check_routine Direct_ForInc 28 12
+    check_routine Direct_Switch 48 29
+    check_routine Direct_SwitchLoop 35 21
+    check_routine Direct_NestedSwitch 19 7
+    check_routine Direct_Infinite 4 1
+    check_routine Direct_Unreachable 3 1
+    check_routine Direct_UnreachableLoop 3 1
+    check_routine Direct_SharedReturn 12 4
+    check_routine Direct_GlobalInc 12 2
+    check_routine Direct_Inline 5 1
+    check_routine Direct_CalleePair 9 3
+    check_routine Direct_CalleeSum 24 9
+    check_routine Direct_Note 9 5
+    check_routine Direct_Call 6 2
+    check_routine Direct_CallNested 8 3
+    check_routine Direct_CallOrder 11 8
+    check_routine Direct_CallWide 14 13
+    check_routine Direct_CallWideMixed 10 9
+    check_routine Direct_CallCondition 11 5
+    check_routine Direct_CallIndirect 8 2
+    check_routine Direct_CallVoid 8 4
     if ! grep -aq $'name=Main\tbackend=direct\tstage=lower' \
         ${direct}/compile.log; then
         echo "FAIL  direct-ir (Main with inline assembly did not use direct IR)"

@@ -1145,8 +1145,6 @@ typedef struct routine_emission_s {
 /* The one routine currently being captured/emitted. */
 static routine_emission cur_emit;
 
-int llvm_shadow_instruction_count; /* front-end instructions this routine    */
-
 /* Diagnostic mode: I6_LLVM_SHADOW=0 disables shadow event retention. */
 static int llvm_shadow_enabled(void)
 {   const char *value = getenv("I6_LLVM_SHADOW");
@@ -1878,7 +1876,6 @@ extern void assembleg_instruction(const assembly_instruction *AI)
         if (LLVM_CODEGEN && AI->internal_number == jumpabs_gc)
             warning("LLVM optimization does not preserve generated code "
                 "addresses used by @jumpabs");
-        llvm_shadow_instruction_count++;
         return;
     }
 
@@ -1896,7 +1893,6 @@ extern void assembleg_instruction(const assembly_instruction *AI)
         if (LLVM_CODEGEN && AI->internal_number == jumpabs_gc)
             warning("LLVM optimization does not preserve generated code "
                 "addresses used by @jumpabs");
-        llvm_shadow_instruction_count++;
         /* Storage first: the event snapshots sequence_point_follows and
            execution_never_reaches_here before bookkeeping consumes them. */
         if (cur_emit.shadow_store)
@@ -2316,7 +2312,6 @@ typedef struct deferred_routine_s {
     int    embedded_flag;
     int    stackargs;
     int    shadow_store;
-    int    shadow_instruction_count;
     int    next_label;          /* label count reached while parsing         */
     int    ir_handle;           /* retained direct function, or -1 (classic) */
     llvm_event *events;         /* owned deep copy of the captured stream   */
@@ -2365,7 +2360,6 @@ static void stash_deferred_routine(int embedded_flag, int ir_handle)
     d->embedded_flag = embedded_flag;
     d->stackargs = cur_emit.header_stackargs;
     d->shadow_store = cur_emit.shadow_store;
-    d->shadow_instruction_count = llvm_shadow_instruction_count;
     d->next_label = next_label;
     d->ir_handle = ir_handle;
     d->event_count = cur_emit.event_count;
@@ -2422,7 +2416,6 @@ extern void emit_deferred_routines(void)
         ensure_memory_list_available(&current_routine_name, len);
         memcpy(current_routine_name.data, d->name, len);
         routine_symbol = d->routine_symbol;
-        llvm_shadow_instruction_count = d->shadow_instruction_count;
         cur_emit.shadow_store = d->shadow_store;
 
         /* Load the captured stream into the working buffer. */
@@ -2675,7 +2668,6 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
             if (llvm_parser_writer_flipped())
                 cur_emit.shadow_store = FALSE;
             cur_emit.event_count = 0;
-            llvm_shadow_instruction_count = 0;
             cur_emit.header_ha_end = zcode_ha_size;
             if (no_errors == 0 && no_compiler_errors == 0) {
                 llvm_direct_routine_begin(current_routine_name.data,
@@ -4732,7 +4724,6 @@ extern void init_asm_vars(void)
     cur_emit.capturing = FALSE;
     cur_emit.replaying = FALSE;
     cur_emit.shadow_store = TRUE;
-    llvm_shadow_instruction_count = 0;
 }
 
 extern void asm_begin_pass(void)
@@ -4749,7 +4740,6 @@ extern void asm_begin_pass(void)
     cur_emit.replaying = FALSE;
     cur_emit.shadow_store = TRUE;
     cur_emit.event_count = 0;
-    llvm_shadow_instruction_count = 0;
 }
 
 extern void asm_allocate_arrays(void)

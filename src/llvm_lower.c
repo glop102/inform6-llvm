@@ -81,10 +81,6 @@ static int   lower_failed;
 static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
 
-/* Static instruction counts across all lowered routines, printed with the
-   LLVM stats line. */
-int llvm_lower_insts_in;
-int llvm_lower_insts_out;
 static int n_emitted;        /* instructions emitted for this routine       */
 
 static void lfail(const char *why)
@@ -1713,7 +1709,7 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
 /* ------------------------------------------------------------------------- */
 
 extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
-    const char **fail_reason, int *insts_in, int *insts_out)
+    const char **fail_reason, int *insts_out)
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in;
@@ -1723,7 +1719,6 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
     cur_fn = fn;
     lower_failed = FALSE;
     lower_fail_reason = NULL;
-    *insts_in = 0;
     *insts_out = 0;
     last_emit_noreturn = FALSE;
     n_params = (int)LLVMCountParams(fn);
@@ -1805,8 +1800,6 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
         return FALSE;
     }
 
-    llvm_lower_insts_in += llvm_shadow_instruction_count;
-    *insts_in = llvm_shadow_instruction_count;
     n_emitted = 0;
 
     llvm_buffer_reset();
@@ -1828,7 +1821,6 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
         }
     }
 
-    llvm_lower_insts_out += n_emitted;
     *insts_out = n_emitted;
 
     my_free(&vals, "llvm lower values");
