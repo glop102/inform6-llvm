@@ -18,10 +18,10 @@
 /*   fused compare-branch is the natural Glulx form of a conditional.        */
 /*                                                                           */
 /*   Lowering runs in two phases:                                            */
-/*     A. classify + validate + slot assignment: no side effects on the      */
-/*        compiler state, so an unsupported construct can still fall back    */
-/*        to the classic replay;                                             */
-/*     B. emit: cannot fail; rewrites the capture buffer.                    */
+/*     A. classify + validate + slot assignment;                             */
+/*     B. emit into a self-contained product with local labels.              */
+/*   Neither phase changes assembler state. Only a completely built product  */
+/*   is committed to asm.c, so any failure can still use classic replay.     */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"
@@ -82,12 +82,51 @@ static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
 
 static int n_emitted;        /* instructions emitted for this routine       */
+static llvm_lowered_routine lowered;
 
 static void lfail(const char *why)
 {   if (!lower_failed) {
         lower_failed = TRUE;
         lower_fail_reason = why;
     }
+}
+
+static void lowered_reset(int required_local_count)
+{
+    lowered.event_count = 0;
+    lowered.label_count = 0;
+    lowered.required_local_count = required_local_count;
+}
+
+static llvm_lowered_event *lowered_append(int kind)
+{
+    llvm_lowered_event *event;
+    if (lowered.event_count >= lowered.event_capacity) {
+        int capacity = lowered.event_capacity ? lowered.event_capacity * 2 : 64;
+        llvm_lowered_event *events = realloc(lowered.events,
+            (size_t)capacity * sizeof(*events));
+        if (!events)
+            fatalerror("Out of memory growing lowered routine product");
+        lowered.events = events;
+        lowered.event_capacity = capacity;
+    }
+    event = &lowered.events[lowered.event_count++];
+    memset(event, 0, sizeof(*event));
+    event->kind = kind;
+    event->label = -1;
+    event->bytes_index = -1;
+    return event;
+}
+
+static int lower_alloc_label(void)
+{
+    return lowered.label_count++;
+}
+
+static void lowered_dispose(void)
+{
+    free(lowered.events);
+    memset(&lowered, 0, sizeof(lowered));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -492,8 +531,17 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 return;
             }
             if (strcmp(name, "i6.catchflag") == 0) {
+                valinfo *tok;
+                const char *tokname;
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("catchflag arg count");
+                if (lower_failed) return;
+                tok = underlying(LLVMGetOperand(in, 0));
+                tokname = tok && LLVMIsACallInst(tok->v)
+                    ? called_fn_name(tok->v) : NULL;
+                if (!tok || tok->kind != VK_SLOT || !tokname
+                    || strcmp(tokname, "i6.catchtok") != 0)
+                    lfail("catchflag without token slot");
                 if (LLVMGetFirstUse(in))
                     vi->kind = VK_SLOT;
                 return;
@@ -511,6 +559,10 @@ static void classify(LLVMValueRef in, valinfo *vi)
                     vforms, &vbr)) {
                     int expect = 0, j;
                     if (vopnum == -2) return;  /* lfailed */
+                    if ((int)strlen(vforms) + (vbr ? 1 : 0) > 8) {
+                        lfail("verbatim operand count exceeds encoder limit");
+                        return;
+                    }
                     for (j = 0; vforms[j]; j++)
                         if (vforms[j] == 'v' || vforms[j] == 'g')
                             expect++;
@@ -987,27 +1039,49 @@ static assembly_operand resolve(LLVMValueRef v)
 
     vi = underlying(v);
     if (!vi || vi->kind != VK_SLOT) {
-        compiler_error("llvm_lower: operand with no representation");
+        lfail("operand with no representation");
         return const_op(0);
     }
     return slot_op(vi->slot);
 }
 
+static void genop_full(int internal_number, int count,
+    const assembly_operand *ops, int custom_valid, int32 custom_code,
+    int custom_flags)
+{
+    llvm_lowered_event *event;
+    if (count < 0 || count > 8) {
+        lfail("emitted operand count exceeds encoder limit");
+        return;
+    }
+    event = lowered_append(LLVM_LOWER_EVENT_INSTRUCTION);
+    assembly_instruction *ai = &event->ai;
+    int i;
+    ai->internal_number = internal_number;
+    ai->operand_count = count;
+    ai->text = NULL;
+    for (i = 0; i < count; i++)
+        ai->operand[i] = ops[i];
+    event->custom_valid = custom_valid;
+    event->custom_code = custom_code;
+    event->custom_flags = custom_flags;
+    event->custom_no = count;
+    n_emitted++;
+    last_emit_noreturn =
+        ((custom_valid ? custom_flags : glulx_opcode_flags(internal_number))
+            & OPFLAG_RETURNS) != 0;
+}
+
 static void genop(int internal_number, int count,
     const assembly_operand *ops)
 {
-    assembly_instruction ai;
-    int i;
-    memset(&ai, 0, sizeof(ai));
-    ai.internal_number = internal_number;
-    ai.operand_count = count;
-    ai.text = NULL;
-    for (i = 0; i < count; i++)
-        ai.operand[i] = ops[i];
-    llvm_buffer_append_instruction(&ai);
-    n_emitted++;
-    last_emit_noreturn =
-        (glulx_opcode_flags(internal_number) & OPFLAG_RETURNS) != 0;
+    genop_full(internal_number, count, ops, FALSE, 0, 0);
+}
+
+static void genop_custom(int count, const assembly_operand *ops,
+    int32 code, int flags)
+{
+    genop_full(-1, count, ops, TRUE, code, flags);
 }
 
 static void gen1(int op, assembly_operand a)
@@ -1045,7 +1119,8 @@ static void gen_branch2(int op, assembly_operand a, assembly_operand b,
 
 static void gen_label(int n)
 {
-    llvm_buffer_append_label(n);
+    llvm_lowered_event *event = lowered_append(LLVM_LOWER_EVENT_LABEL);
+    event->label = n;
     last_emit_noreturn = FALSE;
 }
 
@@ -1072,7 +1147,7 @@ static int pred_branch_opcode(LLVMIntPredicate p)
     case LLVMIntUGT: return jgtu_gc;
     case LLVMIntUGE: return jgeu_gc;
     default:
-        compiler_error("llvm_lower: unknown icmp predicate");
+        lfail("unknown icmp predicate");
         return jeq_gc;
     }
 }
@@ -1143,7 +1218,7 @@ static void emit_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
 
 static void emit_icmp(LLVMValueRef in, valinfo *vi)
 {
-    int done = alloc_label();
+    int done = lower_alloc_label();
     gen_copy(const_op(1), slot_op(vi->slot));
     gen_branch2(pred_branch_opcode(LLVMGetICmpPredicate(in)),
         resolve(LLVMGetOperand(in, 0)), resolve(LLVMGetOperand(in, 1)),
@@ -1168,7 +1243,7 @@ static void emit_select(LLVMValueRef in, valinfo *vi)
         gen_copy(resolve(LLVMGetOperand(in, 2)), dst);
         return;
     }
-    done = alloc_label();
+    done = lower_alloc_label();
     gen_copy(resolve(LLVMGetOperand(in, 1)), dst);
     gen_cond_branch(cond, done, FALSE);
     gen_copy(resolve(LLVMGetOperand(in, 2)), dst);
@@ -1194,7 +1269,7 @@ static void emit_udiv_urem(LLVMValueRef in, valinfo *vi)
     }
     if (c >= 0x80000000u) {
         /* The quotient is 0 or 1; one unsigned compare decides. */
-        done = alloc_label();
+        done = lower_alloc_label();
         if (is_div) {
             gen_copy(const_op(1), D);
             gen_branch2(jgeu_gc, x, cop, done);
@@ -1209,7 +1284,7 @@ static void emit_udiv_urem(LLVMValueRef in, valinfo *vi)
         return;
     }
     {   assembly_operand T = slot_op(vi->scratch);
-        done = alloc_label();
+        done = lower_alloc_label();
         if (is_div) {
             gen3(ushiftr_gc, x, const_op(1), D);
             gen3(div_gc, D, cop, D);
@@ -1251,7 +1326,7 @@ static void emit_minmax(LLVMValueRef in, valinfo *vi, const char *name)
 {
     assembly_operand a = resolve(LLVMGetOperand(in, 0));
     assembly_operand b = resolve(LLVMGetOperand(in, 1));
-    int done = alloc_label();
+    int done = lower_alloc_label();
     int keep_a_op;
 
     if (name_has_prefix(name, "llvm.smax.")) keep_a_op = jge_gc;
@@ -1295,7 +1370,7 @@ static void emit_fsh(LLVMValueRef in, valinfo *vi, int left)
 static void emit_abs(LLVMValueRef in, valinfo *vi)
 {
     assembly_operand x = resolve(LLVMGetOperand(in, 0));
-    int done = alloc_label();
+    int done = lower_alloc_label();
     gen_copy(x, slot_op(vi->slot));
     gen_branch2(jge_gc, x, const_op(0), done);
     gen2(neg_gc, x, slot_op(vi->slot));
@@ -1354,11 +1429,11 @@ static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
         return;
     }
     if (is_branch) {
-        int taken = alloc_label();
+        int taken = lower_alloc_label();
         ops[n_src] = branch_op(taken);
         genop(opnum, opct, ops);
         if (vi->kind == VK_SLOT) {
-            int done = alloc_label();
+            int done = lower_alloc_label();
             gen_copy(const_op(0), slot_op(vi->slot));
             gen_jump(done);
             gen_label(taken);
@@ -1518,14 +1593,15 @@ static void emit_instruction(LLVMValueRef in)
                             break;
                         }
                     }
-                    if (vopnum == -1)
-                        glulx_set_custom_opcode(vcode, vflags, count);
                     if (vbr) {
-                        int taken = alloc_label();
+                        int taken = lower_alloc_label();
                         ops[count - 1] = branch_op(taken);
-                        genop(vopnum, count, ops);
+                        if (vopnum == -1)
+                            genop_custom(count, ops, vcode, vflags);
+                        else
+                            genop(vopnum, count, ops);
                         if (vi->kind == VK_SLOT) {
-                            int done = alloc_label();
+                            int done = lower_alloc_label();
                             gen_copy(const_op(0), slot_op(vi->slot));
                             gen_jump(done);
                             gen_label(taken);
@@ -1535,13 +1611,17 @@ static void emit_instruction(LLVMValueRef in)
                         else
                             gen_label(taken);
                     }
+                    else if (vopnum == -1)
+                        genop_custom(count, ops, vcode, vflags);
                     else
                         genop(vopnum, count, ops);
                     return;
                 }
             }
             if (name_has_prefix(name, "i6.codebytes.")) {
-                llvm_buffer_append_bytes(atoi(name + 13));
+                llvm_lowered_event *event =
+                    lowered_append(LLVM_LOWER_EVENT_BYTES);
+                event->bytes_index = atoi(name + 13);
                 n_emitted++;
                 last_emit_noreturn = FALSE;
                 return;
@@ -1554,16 +1634,16 @@ static void emit_instruction(LLVMValueRef in)
                    with the token slot rewritten to the thrown value. */
                 assembly_operand ops[2];
                 valinfo *tok = underlying(LLVMGetOperand(in, 0));
-                int taken = alloc_label();
+                int taken = lower_alloc_label();
                 if (!tok || tok->kind != VK_SLOT) {
-                    lfail("catchflag without token slot");
+                    lfail("unvalidated catch token");
                     return;
                 }
                 ops[0] = slot_op(tok->slot);
                 ops[1] = branch_op(taken);
                 genop(catch_gc, 2, ops);
                 if (vi->kind == VK_SLOT) {
-                    int done = alloc_label();
+                    int done = lower_alloc_label();
                     gen_copy(const_op(0), slot_op(vi->slot));
                     gen_jump(done);
                     gen_label(taken);
@@ -1579,7 +1659,7 @@ static void emit_instruction(LLVMValueRef in)
         return;
 
     default:
-        compiler_error("llvm_lower: emit of unhandled instruction");
+        lfail("emit of unhandled instruction");
         return;
     }
     gen3(op, resolve(LLVMGetOperand(in, 0)), resolve(LLVMGetOperand(in, 1)),
@@ -1649,7 +1729,7 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
                 btarget = else_bb; gtarget = then_bb; invert = TRUE;
             }
             stub = phi_count(btarget) != 0;
-            blabel = stub ? alloc_label() : block_info(btarget)->label;
+            blabel = stub ? lower_alloc_label() : block_info(btarget)->label;
             gen_cond_branch(cond, blabel, invert);
             emit_goto_edge(bb, gtarget, next_bb, stub);
             if (stub) {
@@ -1676,7 +1756,7 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
                 int target;
                 stub_label[c] = -1;
                 if (phi_count(dest) != 0) {
-                    stub_label[c] = alloc_label();
+                    stub_label[c] = lower_alloc_label();
                     target = stub_label[c];
                     n_stubs++;
                 }
@@ -1699,7 +1779,7 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
         return;
 
     default:
-        compiler_error("llvm_lower: unhandled terminator");
+        lfail("unhandled terminator");
         return;
     }
 }
@@ -1789,30 +1869,22 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
         return FALSE;
     }
 
-    /* Phase B. Patch the header first: if the holding area isn't in the
-       expected state this fails without side effects and we fall back. */
+    /* Phase B builds a self-contained product. No assembler state changes
+       until the complete product is committed below. */
     total_slots = next_slot - 1;
     if (total_slots < no_locals) total_slots = no_locals;
-    if (!llvm_patch_routine_locals(total_slots)) {
-        *fail_reason = "routine header not patchable";
-        my_free(&vals, "llvm lower values");
-        my_free(&blkinfo, "llvm lower blocks");
-        return FALSE;
-    }
-
     n_emitted = 0;
-
-    llvm_buffer_reset();
+    lowered_reset(total_slots);
     for (i = 1; i < n_blocks; i++)
-        blkinfo[i].label = alloc_label();
+        blkinfo[i].label = lower_alloc_label();
 
-    for (i = 0; i < n_blocks; i++) {
+    for (i = 0; i < n_blocks && !lower_failed; i++) {
         LLVMBasicBlockRef next_bb =
             (i + 1 < n_blocks) ? blkinfo[i + 1].bb : NULL;
         bb = blkinfo[i].bb;
         if (i > 0)
             gen_label(blkinfo[i].label);
-        for (in = LLVMGetFirstInstruction(bb); in;
+        for (in = LLVMGetFirstInstruction(bb); in && !lower_failed;
              in = LLVMGetNextInstruction(in)) {
             if (in == LLVMGetBasicBlockTerminator(bb))
                 emit_terminator(in, bb, next_bb);
@@ -1821,7 +1893,24 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
         }
     }
 
+    if (lower_failed) {
+        *fail_reason = lower_fail_reason;
+        lowered_dispose();
+        my_free(&vals, "llvm lower values");
+        my_free(&blkinfo, "llvm lower blocks");
+        return FALSE;
+    }
+
+    if (!llvm_commit_lowered_routine(&lowered)) {
+        *fail_reason = "lowered routine commit failed";
+        lowered_dispose();
+        my_free(&vals, "llvm lower values");
+        my_free(&blkinfo, "llvm lower blocks");
+        return FALSE;
+    }
+
     *insts_out = n_emitted;
+    lowered_dispose();
 
     my_free(&vals, "llvm lower values");
     my_free(&blkinfo, "llvm lower blocks");

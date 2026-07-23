@@ -90,6 +90,7 @@ static memory_list named_routine_symbols_memlist;
 
 static void transfer_routine_z(void);
 static void transfer_routine_g(void);
+static int llvm_patch_routine_locals(int newcount);
 
 /* ------------------------------------------------------------------------- */
 /*   Label data                                                              */
@@ -1057,9 +1058,10 @@ static void make_opcode_syntax_g(opcodeg opco)
 /*   When LLVM_CODEGEN is set, each routine's instruction and label stream    */
 /*   is suppressed instead of being encoded immediately; the direct backend   */
 /*   builds LLVM IR from the same parse in parallel. At                       */
-/*   assemble_routine_end() time the LLVM pipeline lowers that IR into the    */
-/*   event buffer and it is replayed through the classic encoder; if the      */
-/*   routine can't be handled (or the pipeline isn't built in), the           */
+/*   routine end the LLVM pipeline lowers that IR into a transactional        */
+/*   product, commits it to the event buffer, and replays it through the       */
+/*   classic encoder. If the routine cannot be handled (or the pipeline       */
+/*   is not built in), the                                                    */
 /*   front-end shadow stream retained in the same buffer is replayed          */
 /*   verbatim instead, producing byte-identical classic output.               */
 /*                                                                            */
@@ -1081,8 +1083,8 @@ static void make_opcode_syntax_g(opcodeg opco)
 /*      cur_emit.shadow_store gates it; I6_LLVM_SHADOW=0 (a diagnostic mode)      */
 /*      disables retention to prove parsing does not depend on                */
 /*      the stored stream, at the cost of a compile error should any          */
-/*      routine actually fall back. Lowered output always lands in the        */
-/*      buffer regardless, via llvm_buffer_reset()/append.                    */
+/*      routine actually fall back. A complete lowered product replaces the   */
+/*      buffer atomically through llvm_commit_lowered_routine().              */
 /*                                                                            */
 /*   At replay time the encoder recomputes all bookkeeping; labeluse[] is     */
 /*   reset first so the counts aren't doubled (transfer_routine_g             */
@@ -1167,7 +1169,7 @@ extern int32 glulx_opcode_code(int32 internal_number)
 }
 /* Restore the custom @"..." descriptor before a lowered custom opcode
    (internal_number -1) is buffered: capture snapshots these fields. */
-extern void glulx_set_custom_opcode(int32 code, int flags, int no)
+static void glulx_set_custom_opcode(int32 code, int flags, int no)
 {   custom_opcode_g.name = (uchar *) "@custom";
     custom_opcode_g.code = code;
     custom_opcode_g.flags = flags;
@@ -1361,31 +1363,220 @@ static void llvm_replay_routine(void)
 /* ------------------------------------------------------------------------- */
 /*   Support for the LLVM lowering path (llvm_lower.c).                       */
 /*                                                                            */
-/*   When a routine is successfully optimized, the lowerer discards the       */
-/*   captured events and refills the buffer with the lowered instruction      */
-/*   stream; asm.c then replays that buffer exactly as it would the           */
-/*   original.                                                                */
+/*   When a routine is successfully optimized, the lowerer builds a complete  */
+/*   product. Its commit discards the captured events and refills the buffer   */
+/*   with the lowered instruction stream; asm.c then replays that buffer       */
+/*   exactly as it would the original.                                        */
 /* ------------------------------------------------------------------------- */
 
-extern void llvm_buffer_reset(void)
+static void llvm_buffer_reset(void)
 {   cur_emit.event_count = 0;
     execution_never_reaches_here = EXECSTATE_REACHABLE;
     sequence_point_follows = FALSE;
 }
 
-extern void llvm_buffer_append_instruction(const assembly_instruction *AI2)
+static void llvm_buffer_append_instruction(const assembly_instruction *AI2)
 {   opcodeg opco = internal_number_to_opcode_g(AI2->internal_number);
     llvm_capture_instruction(AI2);
     shadow_note_instruction(AI2, &opco);
 }
 
-extern void llvm_buffer_append_label(int n)
+static void llvm_buffer_append_label(int n)
 {   llvm_capture_label(n);
     asm_parser_note_label();
 }
 
-extern void llvm_buffer_append_bytes(int n)
+static void llvm_buffer_append_bytes(int n)
 {   llvm_capture_bytes(n);
+}
+
+static int llvm_commit_operand_type_valid(int type)
+{
+    switch (type) {
+    case CONSTANT_OT:
+    case HALFCONSTANT_OT:
+    case BYTECONSTANT_OT:
+    case ZEROCONSTANT_OT:
+    case DEREFERENCE_OT:
+    case GLOBALVAR_OT:
+    case LOCALVAR_OT:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static int llvm_commit_store_operand_valid(const assembly_operand *op)
+{
+    return op->type != CONSTANT_OT && op->type != HALFCONSTANT_OT
+        && op->type != BYTECONSTANT_OT;
+}
+
+static int llvm_commit_instruction_valid(const llvm_lowered_event *event)
+{
+    const assembly_instruction *ai = &event->ai;
+    int opcode_count = (int)(sizeof(opcodes_table_g) / sizeof(opcodeg));
+    int flags, expected, i;
+
+    if (ai->operand_count < 0 || ai->operand_count > 8)
+        return FALSE;
+    if (event->custom_valid) {
+        if (ai->internal_number != -1
+            || event->custom_no != ai->operand_count)
+            return FALSE;
+        flags = event->custom_flags;
+        expected = event->custom_no;
+    }
+    else {
+        if (ai->internal_number < 0 || ai->internal_number >= opcode_count)
+            return FALSE;
+        flags = opcodes_table_g[ai->internal_number].flags;
+        expected = opcodes_table_g[ai->internal_number].no;
+    }
+    if (ai->operand_count != expected)
+        return FALSE;
+    if (((flags & Br) && expected < 1)
+        || ((flags & St) && expected < ((flags & Br) ? 2 : 1))
+        || ((flags & St2) && expected < 2))
+        return FALSE;
+
+    for (i = 0; i < ai->operand_count; i++) {
+        const assembly_operand *op = &ai->operand[i];
+        int is_branch = (flags & Br) && i == ai->operand_count - 1;
+        int is_store = (flags & St)
+            && i == ai->operand_count - ((flags & Br) ? 2 : 1);
+        int is_store2 = (flags & St2) && i == ai->operand_count - 2;
+
+        if (!llvm_commit_operand_type_valid(op->type))
+            return FALSE;
+        if (is_branch) {
+            if (op->type != CONSTANT_OT || op->marker != BRANCH_MV)
+                return FALSE;
+            if (op->value < 0 && op->value != -2
+                && op->value != -3 && op->value != -4)
+                return FALSE;
+        }
+        else if (op->marker >= BRANCH_MV && op->marker < BRANCHMAX_MV)
+            return FALSE;
+        if ((is_store || is_store2) && !llvm_commit_store_operand_valid(op))
+            return FALSE;
+        if (op->marker && (op->type == HALFCONSTANT_OT
+            || op->type == BYTECONSTANT_OT || op->type == ZEROCONSTANT_OT))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Commit a complete lowerer product. Product labels are private indexes, so
+   validation and allocation happen here; no recoverable operation follows the
+   header patch and buffer replacement. */
+extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
+{
+    int *label_map;
+    unsigned char *label_defined;
+    int i, j;
+
+    if (!routine || routine->required_local_count < no_locals
+        || routine->event_count < 0 || routine->label_count < 0)
+        return FALSE;
+
+    label_map = routine->label_count
+        ? malloc((size_t)routine->label_count * sizeof(*label_map)) : NULL;
+    label_defined = routine->label_count
+        ? calloc((size_t)routine->label_count, sizeof(*label_defined)) : NULL;
+    if (routine->label_count && (!label_map || !label_defined))
+        fatalerror("Out of memory committing lowered routine labels");
+
+    /* Validate the whole product before touching assembler state. */
+    for (i = 0; i < routine->event_count; i++) {
+        const llvm_lowered_event *event = &routine->events[i];
+        if (event->kind == LLVM_LOWER_EVENT_LABEL) {
+            if (event->label < 0 || event->label >= routine->label_count
+                || label_defined[event->label]) {
+                free(label_map);
+                free(label_defined);
+                return FALSE;
+            }
+            label_defined[event->label] = TRUE;
+        }
+        else if (event->kind == LLVM_LOWER_EVENT_INSTRUCTION) {
+            if (!llvm_commit_instruction_valid(event)) {
+                free(label_map);
+                free(label_defined);
+                return FALSE;
+            }
+            for (j = 0; j < event->ai.operand_count; j++) {
+                const assembly_operand *op = &event->ai.operand[j];
+                if (op->marker == BRANCH_MV && op->value >= 0
+                    && op->value >= routine->label_count) {
+                    free(label_map);
+                    free(label_defined);
+                    return FALSE;
+                }
+            }
+        }
+        else if (event->kind == LLVM_LOWER_EVENT_BYTES) {
+            if (event->bytes_index < 0
+                || event->bytes_index >= code_byte_blob_count) {
+                free(label_map);
+                free(label_defined);
+                return FALSE;
+            }
+        }
+        else {
+            free(label_map);
+            free(label_defined);
+            return FALSE;
+        }
+    }
+    for (i = 0; i < routine->event_count; i++) {
+        const llvm_lowered_event *event = &routine->events[i];
+        if (event->kind != LLVM_LOWER_EVENT_INSTRUCTION) continue;
+        for (j = 0; j < event->ai.operand_count; j++) {
+            const assembly_operand *op = &event->ai.operand[j];
+            if (op->marker == BRANCH_MV && op->value >= 0
+                && !label_defined[op->value]) {
+                free(label_map);
+                free(label_defined);
+                return FALSE;
+            }
+        }
+    }
+
+    if (!llvm_patch_routine_locals(routine->required_local_count)) {
+        free(label_map);
+        free(label_defined);
+        return FALSE;
+    }
+
+    llvm_buffer_reset();
+    for (i = 0; i < routine->label_count; i++)
+        label_map[i] = alloc_label();
+
+    for (i = 0; i < routine->event_count; i++) {
+        const llvm_lowered_event *event = &routine->events[i];
+        if (event->kind == LLVM_LOWER_EVENT_LABEL) {
+            llvm_buffer_append_label(label_map[event->label]);
+        }
+        else if (event->kind == LLVM_LOWER_EVENT_BYTES) {
+            llvm_buffer_append_bytes(event->bytes_index);
+        }
+        else {
+            assembly_instruction ai = event->ai;
+            for (j = 0; j < ai.operand_count; j++)
+                if (ai.operand[j].marker == BRANCH_MV
+                    && ai.operand[j].value >= 0)
+                    ai.operand[j].value = label_map[ai.operand[j].value];
+            if (event->custom_valid)
+                glulx_set_custom_opcode(event->custom_code,
+                    event->custom_flags, event->custom_no);
+            llvm_buffer_append_instruction(&ai);
+        }
+    }
+
+    free(label_map);
+    free(label_defined);
+    return TRUE;
 }
 
 /* Reverse lookup for the opaque-call naming scheme (@i6.<opcode name>). */
@@ -1403,7 +1594,7 @@ extern int32 glulx_opcode_by_name(const char *name)
    before the routine body is captured. If lowering needs more local slots
    than the source declared, the header must be rewritten; these record
    where it is so llvm_patch_routine_locals() can rewind and re-emit it. */
-extern int llvm_patch_routine_locals(int newcount)
+static int llvm_patch_routine_locals(int newcount)
 {   int i;
 
     /* If anything else landed in the holding area since the header (it

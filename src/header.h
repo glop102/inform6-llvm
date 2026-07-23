@@ -970,6 +970,32 @@ typedef struct assembly_instruction_t
     assembly_operand operand[8];
 } assembly_instruction;
 
+/* Transactional output of the LLVM-to-Glulx lowerer. Labels in these events
+   are product-local indexes; asm.c allocates and remaps real assembler labels
+   only when the complete product is committed. */
+#define LLVM_LOWER_EVENT_INSTRUCTION 0
+#define LLVM_LOWER_EVENT_LABEL       1
+#define LLVM_LOWER_EVENT_BYTES       2
+
+typedef struct llvm_lowered_event_s {
+    int kind;
+    int label;
+    int bytes_index;
+    assembly_instruction ai;
+    int custom_valid;
+    int32 custom_code;
+    int custom_flags;
+    int custom_no;
+} llvm_lowered_event;
+
+typedef struct llvm_lowered_routine_s {
+    llvm_lowered_event *events;
+    int event_count;
+    int event_capacity;
+    int label_count;
+    int required_local_count;
+} llvm_lowered_routine;
+
 /* Glulx opcode flag bits, as reported by glulx_opcode_flags(). These match
    the internal St/Br/Rf/St2 flags in asm.c. */
 #define OPFLAG_STORE   1    /* last operand is a store */
@@ -2253,7 +2279,6 @@ extern const char *glulx_opcode_name(int32 internal_number);
 extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);
 extern int32 glulx_opcode_code(int32 internal_number);
-extern void  glulx_set_custom_opcode(int32 code, int flags, int no);
 extern void  llvm_direct_random_array_set(int32 addr);
 extern int32 llvm_direct_random_array_take(void);
 extern char *llvm_current_routine_name(void);
@@ -2276,7 +2301,6 @@ extern void  llvm_direct_suspend(void);
 extern void  llvm_direct_resume(void);
 extern void  llvm_direct_note_statement(int statement_code);
 extern void  llvm_direct_code_bytes(int32 index);
-extern void  llvm_buffer_append_bytes(int n);
 extern int   llvm_parser_writer_flipped(void);
 extern int   llvm_direct_is_parser_writer(void);
 typedef void *llvm_direct_value;
@@ -2350,10 +2374,7 @@ extern void  llvm_direct_switch_case(int label,
 extern void  llvm_direct_switch_end(void);
 extern void  llvm_direct_expression_reset(void);
 extern void  llvm_codegen_free(void);
-extern void  llvm_buffer_reset(void);
-extern void  llvm_buffer_append_instruction(const assembly_instruction *a);
-extern void  llvm_buffer_append_label(int n);
-extern int   llvm_patch_routine_locals(int newcount);
+extern int   llvm_commit_lowered_routine(const llvm_lowered_routine *routine);
 extern int32 glulx_opcode_by_name(const char *name);
 extern int   asm_parser_take_sequence_point(void);
 extern void  asm_parser_note_opcode(int terminates_flow);
