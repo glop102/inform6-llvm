@@ -3,8 +3,8 @@
 
 # Full-game dynamic benchmark: the Colossal Cave (Advent) walkthrough compared
 # between upstream classic codegen and direct LLVM generation. This is the
-# second real-game corpus point beside cloak (see BENCH_IDEAS.md group 3) and,
-# at ~7.3M instructions over a start-to-victory playthrough, a far deeper one.
+# second real-game corpus point beside cloak, and a far deeper one: a full
+# start-to-victory playthrough.
 # Source and library are pulled from the pinned erkyrath/Inform6-Testing input
 # (Advent.inf is authored and regression-tested there against its bundled
 # 6/11 library); nothing is vendored. Unlike cloak, Advent lands 3 direct-IR

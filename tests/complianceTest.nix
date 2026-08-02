@@ -62,7 +62,7 @@ writeShellApplication {
 
     # Glulxercise is self-checking. Its layout-dependent addresses legitimately
     # differ after optimization: computed code addresses are documented as
-    # unsupported under optimization (see REVIEW.md), so accept only the
+    # unsupported under optimization (see README.md), so accept only the
     # documented jumpabs and catch-token failures rather than comparing
     # transcripts. These counts pin the out-of-contract set exactly.
     classic_log="$work/glulxercise.classic.log"
