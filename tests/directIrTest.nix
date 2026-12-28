@@ -187,28 +187,37 @@ let
     ${lib.getExe inform6-upstream} -~S -G \
       ${../stories/direct-ir-memory.inf} "$out"
   '';
-  # A story whose routines genuinely fall back cannot be emitted without
-  # a retained shadow stream: the compile must fail cleanly, with the
-  # actionable error and no output file, never a silent empty routine.
-  # A custom two-store opcode is the remaining verbatim shape that
-  # rejects direct IR.
-  noShadowFallbackSource = writeText "direct-ir-no-shadow-fallback.inf" ''
+  # A construct with no IR representation: the compile must fail cleanly,
+  # naming the routine and writing no output file.
+  rejectedSource = writeText "direct-ir-rejected.inf" ''
     [ TwoStore x y;
-        @"SS4:359" 1 2 x y;    ! custom two-store opcodes reject direct IR
+        @"SS4:359" 1 2 x y;
         return x + y;
     ];
     [ Main; @setiosys 2 0; print TwoStore(0, 0), "^"; ];
   '';
-  noShadowFallback = runCommand "direct-ir-no-shadow-fallback.compile.log" { } ''
+  rejected = runCommand "direct-ir-rejected.compile.log" { } ''
     work=$(mktemp -d)
     set +e
-    I6_LLVM_SHADOW=0 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
-      ${noShadowFallbackSource} "$work/story.ulx" >"$out" 2>&1
+    ${lib.getExe inform6-llvm} -G ${rejectedSource} "$work/story.ulx" \
+      >"$out" 2>&1
     status=$?
     set -e
     test "$status" -ne 0
     test ! -e "$work/story.ulx"
   '';
+  # Compiler messages, and the story if there is one. The source is copied to
+  # a fixed name so that messages compare equal.
+  mkMessages = compiler: source: runCommand "direct-ir-messages" { } ''
+    mkdir "$out"
+    cp ${source} fixture.inf
+    ${lib.getExe compiler} -G fixture.inf "$out/story.ulx" \
+      >"$out/compile.log" 2>&1 || true
+  '';
+  semanticsDirect = mkMessages inform6-llvm ../stories/source-semantics.inf;
+  semanticsUpstream = mkMessages inform6-upstream ../stories/source-semantics.inf;
+  errorsDirect = mkMessages inform6-llvm ../stories/source-errors.inf;
+  errorsUpstream = mkMessages inform6-upstream ../stories/source-errors.inf;
   # Former fixed limits of the direct path, now dynamic: the fixture
   # exceeds every old cap (symbolic-stack depth, call arity, switch
   # nesting, lowered frame slots) and must still build all-direct and
@@ -318,19 +327,15 @@ writeShellApplication {
         echo "FAIL  direct-ir (quiet direct mode emitted per-routine diagnostics)"
         fail=1
     fi
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${direct}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (aggregate backend totals are incorrect)"
-        fail=1
-    fi
-    if grep -aq '^LLVM: direct fallbacks' ${direct}/compile.log; then
-        echo "FAIL  direct-ir (fallback stage totals appeared on a zero-fallback story)"
         fail=1
     fi
 
     # Phase 5: a plain compile (no $LLVM setting) selects the direct
     # backend and produces the same bytes as an explicit $LLVM=1 compile.
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${defaultMode}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (default mode did not select the direct backend)"
         fail=1
@@ -340,12 +345,27 @@ writeShellApplication {
         fail=1
     fi
 
-    # A routine that rejects direct IR is a compile error under the
-    # direct parser writer (the default): no shadow stream exists to
-    # fall back to.
-    if ! grep -aq 'no shadow stream was retained' \
-        ${noShadowFallback}; then
-        echo "FAIL  direct-ir (fallback did not report the retention error)"
+    if ! grep -aq 'Error: *Routine "TwoStore" cannot be compiled for Glulx' \
+        ${rejected}; then
+        echo "FAIL  direct-ir (rejected routine was not reported)"
+        fail=1
+    fi
+
+    # Constructs and diagnostics that have diverged from upstream before.
+    if ! diff ${semanticsUpstream}/compile.log ${semanticsDirect}/compile.log; then
+        echo "FAIL  direct-ir (compiler warnings differ from upstream)"
+        fail=1
+    fi
+    timeout 30 glulxe ${semanticsUpstream}/story.ulx </dev/null \
+        >"$work/semantics-upstream.log" 2>&1 || fail=1
+    timeout 30 glulxe ${semanticsDirect}/story.ulx </dev/null \
+        >"$work/semantics-direct.log" 2>&1 || fail=1
+    if ! diff "$work/semantics-upstream.log" "$work/semantics-direct.log"; then
+        echo "FAIL  direct-ir (source-semantics transcripts differ)"
+        fail=1
+    fi
+    if ! diff ${errorsUpstream}/compile.log ${errorsDirect}/compile.log; then
+        echo "FAIL  direct-ir (compiler errors differ from upstream)"
         fail=1
     fi
 
@@ -472,31 +492,18 @@ writeShellApplication {
         echo "FAIL  direct-ir (strict memory routines did not all use direct IR)"
         fail=1
     fi
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${memoryStrictDirect}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (strict memory backend totals are incorrect)"
-        fail=1
-    fi
-    if grep -aq '^LLVM: direct fallbacks' ${memoryStrictDirect}/compile.log; then
-        echo "FAIL  direct-ir (strict memory fallback stage totals are incorrect)"
-        fail=1
-    fi
-    # Classic-by-policy no longer exists: every routine builds direct IR.
-    if grep -aq $'backend=classic\t' ${memoryStrictDirect}/compile.log; then
-        echo "FAIL  direct-ir (strict memory has a classic-by-policy routine)"
         fail=1
     fi
     if [ "$(grep -acE "$mem_re" ${memoryLooseDirect}/compile.log)" -ne 34 ]; then
         echo "FAIL  direct-ir (unchecked memory routines did not all use direct IR)"
         fail=1
     fi
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${memoryLooseDirect}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (unchecked memory backend totals are incorrect)"
-        fail=1
-    fi
-    if grep -aq '^LLVM: direct fallbacks' ${memoryLooseDirect}/compile.log; then
-        echo "FAIL  direct-ir (unchecked memory fallback stage totals are incorrect)"
         fail=1
     fi
     timeout 30 glulxe ${memoryStrictUpstream} </dev/null \
@@ -519,10 +526,10 @@ writeShellApplication {
         echo "FAIL  direct-ir (unchecked memory transcripts differ)"
         fail=1
     fi
-    # Former fixed limits are dynamic: every old cap exceeded, zero
-    # fallbacks, classic-identical behavior, and the >250-slot routine
+    # Former fixed limits are dynamic: every old cap exceeded, no
+    # rejects, classic-identical behavior, and the >250-slot routine
     # carries a multi-pair locals format (C1 04 FF 04 ...).
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${limitsDirect}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (limits story backend totals are incorrect)"
         fail=1
@@ -546,7 +553,7 @@ writeShellApplication {
     fi
 
     # Bare code blocks: all-direct, upstream-identical execution.
-    if ! grep -aqE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${codeBlockDirect}/compile.log; then
         echo "FAIL  direct-ir (code-block story backend totals are incorrect)"
         fail=1
@@ -565,7 +572,7 @@ writeShellApplication {
     fi
 
     # Raw code bytes: all-direct, classic-identical execution.
-    if ! grep -aqE '^LLVM: backends direct=[0-9]+ fallback=0$' \
+    if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${rawBytesDirect}/compile.log; then
         echo "FAIL  direct-ir (raw-bytes story backend totals are incorrect)"
         fail=1
@@ -587,7 +594,7 @@ writeShellApplication {
         echo "FAIL  direct-ir (error fixture did not report a source error)"
         fail=1
     fi
-    if ! grep -aq $'backend=classic-fallback\tstage=direct-abandon' \
+    if ! grep -aq $'backend=none\tstage=direct-abandon' \
         ${compileError}; then
         echo "FAIL  direct-ir (error fixture did not abandon direct IR)"
         fail=1

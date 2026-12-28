@@ -37,15 +37,15 @@ Applies to every item below.
 
 ## Invariants any change must preserve
 
-1. One parser-state writer owns reachability and label-use decisions per
-   compile.
-2. A routine is wholly direct-lowered or wholly classic; no mixed instruction
-   islands.
+1. While a routine's IR is being built, the builder is the only writer of
+   parser-visible reachability and label use.
+2. A routine is wholly lowered from IR or is a compile error; no mixed
+   instruction islands.
 3. Source evaluation order is preserved even when leaf reads and subtree
    effects have different timing.
 4. Native LLVM operations are used only when LLVM and Glulx semantics agree.
 5. Backpatchable values remain symbolic until final layout, and branch targets
-   remain symbolic until the classic transfer pass.
+   remain symbolic until the encoder's transfer pass.
 6. Opaque effect attributes conservatively include faults and callbacks.
 7. Symbolic VM-stack values do not cross control-flow boundaries.
 8. All optimized shapes are accepted or rejected before output replacement;
@@ -59,11 +59,10 @@ Applies to every item below.
 12. The classic encoder remains the sole owner of physical Glulx encoding and
     backpatching. Encoding replay is permanent; it is not migration
     machinery.
-13. **Diagnostics stay mirrored.** The default writer skips the classic
-    expression walk and runs `diagnose_code_from` (`src/expressc.c`) in its
-    place. Any new diagnostic added to the Glulx half of `generate_code_from`
-    must be added to the mirror too. Verify with the warnstress/errstress
-    technique: a fixture that fires every diagnostic, old-vs-new log diff.
+13. **Diagnostics match upstream.** Glulx expressions report through
+    `diagnose_code_from` (`src/expressc.c`), not through code generation, and
+    unreachable-code warnings through `asm_parser_warn_unreachable`
+    (`src/asm.c`). Verify changes by diffing compiler messages against upstream.
 
 ## The three performance limits
 
@@ -106,9 +105,9 @@ is the prerequisite for every later item.
   and RNG order. A wrong entry reorders across a VM callback or an observable
   fault; the classification is correctness-critical and currently untested in
   isolation.
-- Make the classic-writer cross-check a first-class test gate. It is the only
-  independent validator of the default parser-state model, and in default mode
-  the cross-check is necessarily disabled because the globals *are* the model.
+- Bring the differential sweep into the tests: compile upstream's regression
+  suite with both compilers and compare exit status, messages, and transcripts
+  (see item 11). It is the independent check on parser-visible state.
 
 ## 2. A verified LLVM dialect
 
@@ -443,7 +442,7 @@ shows the additional optimization scope is worthwhile.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
   string, memory effects use private numeric masks with version conditionals,
   and attribute-kind lookup is unchecked. A pass-name or optimized-shape change
-  causes a compile failure in the default no-shadow mode. Retain exact LLVM
+  causes a compile failure. Retain exact LLVM
   error messages instead of consuming them as generic failures.
 - **Measure global-pointer legalization independently.** `unmerge_pointer_
   selects` is a large, optimizer-shape-sensitive surface: its store rewrite
@@ -459,47 +458,24 @@ shows the additional optimization scope is worthwhile.
   surface. Neither is a correctness failure today; typed opaque wrappers and
   indexed lookup tables make module work safer.
 
-## 13. Removal work — last
+## 13. Removal work
 
-Removing the shadow stream and `I6_LLVM_PARSER_WRITER=classic` reduces
-conceptual and code surface but clears none of the three performance limits.
-Expect no compile-time win either: default mode already stores no shadow, and
-LLVM's passes dominate compile time, not the bookkeeping. Do not justify this
-work as a performance item. Classic-writer mode is the only
-way to independently check parser-state semantics, compile valid constructs the
-direct path still rejects, isolate LLVM-version shape drift, and differentially
-diagnose new module-pipeline bugs.
+Remaining, in order. None of it is a performance item.
 
-Gates before deletion:
+1. **Drop `$LLVM` and no-LLVM builds:** the option, `src/llvm_stub.c`,
+   `WITH_LLVM`, and the Visual Studio project and Windows workflow, which only
+   ever build the stub. Tests that use `$LLVM=0` compare against upstream
+   instead.
+2. **Drop eager Glulx emission.** Dead-routine tracking (`$OMIT_UNUSED_ROUTINES`,
+   `$WARN_UNUSED_ROUTINES`) records code addresses at parse time, so it must
+   first work with deferred emission.
+3. **Drop classic Glulx generation:** the Glulx half of `generate_code_from` and
+   its helpers, and the `assembleg_*` calls paired with IR construction in the
+   statement parser. Two things still need it: debug-file builds, which need a
+   decision about sequence points and local-variable locations, and routines
+   parsed after a source error, which use it to maintain parser-visible state.
 
-1. A broad wild-code sweep across many titles under the default writer showing
-   the reject rate is genuinely zero-or-actionable. **Sequencing matters:** the
-   sweep must precede the deletion. Every reject found while the escape hatch
-   still exists is a cheap bug report; afterward it is someone's broken build.
-2. Direct lowerer tests (item 1) and a stable module pipeline (item 8), so the
-   unique coverage classic-writer mode supplies is replaceable.
-3. An explicit language-subset decision for the constructs that still reject
-   under the default writer — custom two-store opcode shapes, the degenerate
-   Z-only statements, and malformed tree shapes — either by giving each an IR
-   representation or by declaring it out of contract.
-
-Then delete the capture seam: shadow events, replay of captured streams,
-`I6_LLVM_PARSER_WRITER`/`I6_LLVM_SHADOW`, the parser-state cross-check, and the
-classic-writer suspension dance.
-
-**What must stay regardless** is the *encoding* replay — the lowerer feeds
-`assembleg_instruction` through the event buffer so the classic encoder's
-branch shortening and backpatching keep working. That leg is load-bearing for
-the IR path itself, and the deletable surface is smaller than it appears.
-
-Product decisions this end state forces, to be taken deliberately rather than
-discovered:
-
-- `$LLVM=0` disappears as the miscompile-bisection escape hatch.
-- No-LLVM builds (the stub) stop producing Glulx at all; LLVM becomes a hard
-  requirement, including surviving LLVM's own breakage.
-- Unrepresented constructs become compile errors until each gets an IR
-  representation.
+The Z-machine generator stays, and so does replay through the encoder.
 
 ---
 
@@ -507,8 +483,8 @@ discovered:
 
 | Concern | Location |
 |---|---|
-| Capture/replay seam overview | `src/asm.c` block comment above the event record |
-| Deferred lowering, routine end, fallback decision | `src/asm.c` |
+| Encoder replay seam overview | `src/asm.c` block comment above the event record |
+| Deferred lowering, routine end | `src/asm.c` |
 | Lowered-product commit and validation | `src/asm.c` |
 | Direct builder, effect model, legalization | `src/llvm_codegen.c` |
 | Symbolic stack and real-stack escalation | `src/llvm_codegen.c` |
@@ -517,6 +493,6 @@ discovered:
 | Lowerer classify/validate (the shape contract) | `src/llvm_lower.c` |
 | Slot assignment and emission | `src/llvm_lower.c` |
 | Statement allowlist | `src/llvm_codegen.c` |
-| Expression-tree rejects and the diagnostics mirror | `src/expressc.c` |
+| Expression-tree rejects and expression diagnostics | `src/expressc.c` |
 
 Line numbers are deliberately omitted; they go stale faster than they help.

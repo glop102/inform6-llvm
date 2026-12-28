@@ -2868,17 +2868,10 @@ static void generate_code_from(int n, int void_flag)
                              if (j>1)
                              {  assembly_operand AO, AO2;
                                 int arg_c, arg_et;
-                                int32 direct_array;
                                 INITAO(&AO);
                                 AO.value = j;
                                 set_constant_ot(&AO);
-                                /* The direct generator may have built
-                                   this call's table already; reuse it
-                                   rather than emitting a duplicate. */
-                                direct_array = llvm_direct_random_array_take();
-                                INITAOTV(&AO2, CONSTANT_OT,
-                                    direct_array >= 0 ? direct_array
-                                        : begin_word_array());
+                                INITAOTV(&AO2, CONSTANT_OT, begin_word_array());
                                 AO2.marker = ARRAY_MV;
 
                                 for (arg_c=0, arg_et = ET[below].right;arg_c<j;
@@ -2886,11 +2879,9 @@ static void generate_code_from(int n, int void_flag)
                                 {   if (ET[arg_et].value.type == LOCALVAR_OT
                                         || ET[arg_et].value.type == GLOBALVAR_OT)
                   error("Only constants can be used as possible 'random' results");
-                                    if (direct_array < 0)
-                                        array_entry(arg_c, FALSE, ET[arg_et].value);
+                                    array_entry(arg_c, FALSE, ET[arg_et].value);
                                 }
-                                if (direct_array < 0)
-                                    finish_array(arg_c, FALSE);
+                                finish_array(arg_c, FALSE);
 
                                 assembleg_2(random_gc, AO, stack_pointer);
                                 assembleg_3(aload_gc, AO2, stack_pointer, Result);
@@ -3258,20 +3249,15 @@ static void generate_code_from(int n, int void_flag)
 /* ------------------------------------------------------------------------- */
 /*   Diagnostics-only walk (Glulx).                                           */
 /*                                                                            */
-/*   When the direct backend is the parser-state writer, classic              */
-/*   generation's instruction stream would be discarded unencoded, so         */
-/*   code_generate skips generate_code_from entirely. The user-facing         */
-/*   diagnostics that live inside that walk must still fire; this walk        */
-/*   mirrors its recursion and reproduces exactly those side effects          */
-/*   (errors, warnings, vivc_flag) and nothing else. Keep it in sync with     */
-/*   the Glulx half of generate_code_from and its helpers                     */
-/*   (access_memory_g, compile_conditional_g).                                */
+/*   While a routine's IR is being built, generate_code_from does not run,    */
+/*   so the user-facing diagnostics inside it come from this walk instead.    */
+/*   It follows the same recursion and issues the same errors and warnings,   */
+/*   in the same order, and does nothing else.                                */
 /*                                                                            */
-/*   Not mirrored, deliberately: the emission-strategy guards that cannot     */
-/*   fire from parsed source ("mixed arguments", "Can't generate yet" --      */
-/*   the direct build rejects those shapes first, which reinstates the        */
-/*   classic walk), and check_nonzero_at_runtime_g's missing-Object/Class     */
-/*   errors (a broken library fails all over the place regardless).           */
+/*   Left out deliberately: guards that cannot fire from parsed source        */
+/*   ("mixed arguments", "Can't generate yet"), and                           */
+/*   check_nonzero_at_runtime_g's missing-Object/Class errors (a broken       */
+/*   library fails all over the place regardless).                            */
 /* ------------------------------------------------------------------------- */
 
 /* The operand a generated child would present to its parent's
@@ -3726,6 +3712,72 @@ static llvm_direct_value direct_random_call(int argument_node,
     }
 }
 
+static llvm_direct_value direct_tree_field(llvm_direct_value object,
+    int field)
+{
+    llvm_direct_value args[2];
+    args[0] = object;
+    args[1] = llvm_direct_constant(field, 0, 0);
+    return llvm_direct_glulx_op("aload", args, 2);
+}
+
+/* youngest(object): the last in its chain of children. elder(object): the
+   sibling just before it. Either is 0 if there is none. Both walk a sibling
+   chain, stopping before 0 or before the object itself. */
+static llvm_direct_value direct_walk_siblings(llvm_direct_value object,
+    int elder)
+{
+    /* Every (value, block) pair that leads to the result. */
+    llvm_direct_value values[4], parent = object, first, cursor, sibling;
+    llvm_direct_block from[4], next, loop, done;
+    int count = 0;
+
+    loop = llvm_direct_new_block();
+    done = llvm_direct_new_block();
+
+    if (elder) {
+        parent = direct_tree_field(object, GOBJFIELD_PARENT());
+        next = llvm_direct_new_block();
+        values[count] = parent;
+        from[count++] = llvm_direct_current_block();
+        llvm_direct_branch(parent, next, done);
+        llvm_direct_bind_block(next);
+    }
+
+    first = direct_tree_field(parent, GOBJFIELD_CHILD());
+    next = llvm_direct_new_block();
+    values[count] = first;
+    from[count++] = llvm_direct_current_block();
+    llvm_direct_branch(first, next, done);
+    llvm_direct_bind_block(next);
+
+    if (elder) {
+        /* The eldest child has no elder. */
+        values[count] = llvm_direct_constant(0, 0, 0);
+        from[count++] = llvm_direct_current_block();
+        llvm_direct_branch(
+            llvm_direct_compare(CONDEQUALS_OP, first, object), done, loop);
+    }
+    else
+        llvm_direct_jump_block(loop);
+
+    llvm_direct_bind_block(loop);
+    cursor = llvm_direct_phi_empty();
+    llvm_direct_phi_add(cursor, first, next);
+    sibling = direct_tree_field(cursor, GOBJFIELD_SIBLING());
+    llvm_direct_phi_add(cursor, sibling, llvm_direct_current_block());
+    values[count] = cursor;
+    from[count++] = llvm_direct_current_block();
+    if (elder)
+        llvm_direct_branch(
+            llvm_direct_compare(CONDEQUALS_OP, sibling, object), done, loop);
+    else
+        llvm_direct_branch(sibling, loop, done);
+
+    llvm_direct_bind_block(done);
+    return llvm_direct_phi_list(values, from, count);
+}
+
 /* A function-call node: the first child is the function (or a system
    function selector), the rest are arguments. Classic Glulx generation
    evaluates every child right to left, with the function address last;
@@ -3763,12 +3815,7 @@ static llvm_direct_value direct_function_call_1(int sysfun,
     case RANDOM_SYSF:
         if (count != 1) {
             /* Multi-argument random: a word array of the constant
-               alternatives, indexed by @random count. The table is
-               built here; under the classic parser-writer its address
-               is handed to classic generation (which walks the same
-               tree right after us), so exactly one table exists
-               whichever backend's stream is kept. Under the flip the
-               classic walk is skipped and the table is ours alone. */
+               alternatives, indexed by @random count. */
             llvm_direct_value args[2], index;
             int32 addr;
             int arg_c;
@@ -3787,8 +3834,6 @@ static llvm_direct_value direct_function_call_1(int sysfun,
             for (arg_c = 0; arg_c < count; arg_c++)
                 array_entry(arg_c, FALSE, ET[nodes[arg_c]].value);
             finish_array(count, FALSE);
-            if (!llvm_parser_writer_flipped())
-                llvm_direct_random_array_set(addr);
             args[0] = llvm_direct_constant(count, 0, 0);
             index = llvm_direct_glulx_op("random", args, 1);
             if (!index) return NULL;
@@ -3868,6 +3913,19 @@ static llvm_direct_value direct_function_call_1(int sysfun,
             llvm_direct_bind_block(done);
             return counter;
         }
+    case YOUNGEST_SYSF:
+    case ELDER_SYSF:
+        if (count != 1) {
+            llvm_direct_reject("invalid object-tree call");
+            return NULL;
+        }
+        if (!direct_evaluate_children(nodes, values, 1)) return NULL;
+        /* Upstream reports YOUNGEST_RTE for both. */
+        if (runtime_error_checking_switch && !veneer_mode)
+            values[0] = direct_checked_object_value(values[0],
+                ET[nodes[0]].down == -1 ? &ET[nodes[0]].value : NULL,
+                YOUNGEST_RTE, FALSE);
+        return direct_walk_siblings(values[0], sysfun == ELDER_SYSF);
     default:
         llvm_direct_reject("unsupported system function");
         return NULL;
@@ -3910,8 +3968,8 @@ static llvm_direct_value direct_function_call(int node)
 /* Mirror of access_memory_g's bounds table for an array recognized from
    its backpatch marker: the permitted index range, the encoded type and
    size the error veneer reports, and the array number. Warnings and
-   errors stay with classic generation, which always runs. FALSE if the
-   array cannot be found. */
+   errors come from diagnose_memory_access_g. FALSE if the array cannot be
+   found. */
 static int direct_array_bounds(int oc, assembly_operand AO1, int32 *low_out,
     int32 *max_out, int32 *type_out, int32 *size_out, int32 *number_out)
 {
@@ -4746,18 +4804,51 @@ static llvm_direct_value direct_expression_value(int node)
     case NOTOFCLASS_OP:
     case PROVIDES_OP:
     case NOTPROVIDES_OP:
-        {   int nodes[2];
-            llvm_direct_value values[2], result;
+        {   int *nodes;
+            llvm_direct_value *values, *results, args[2], result;
+            llvm_direct_block *from, next, join = NULL;
             int opnum = ET[node].operator_number;
             int positive = (opnum == OFCLASS_OP || opnum == PROVIDES_OP);
             int vr = (opnum == OFCLASS_OP || opnum == NOTOFCLASS_OP)
                 ? OC__Cl_VR : OP__Pr_VR;
-            if (!direct_collect_exactly(first, nodes, 2)) {
+            int count = direct_collect_children(first, &nodes), i;
+            if (count < 2) {
                 llvm_direct_reject("invalid class test");
+                free(nodes);
                 return NULL;
             }
-            if (!direct_evaluate_children(nodes, values, 2)) return NULL;
-            result = direct_veneer_call(vr, values, 2);
+            values = malloc((size_t)count * sizeof(*values));
+            results = malloc((size_t)count * sizeof(*results));
+            from = malloc((size_t)count * sizeof(*from));
+            if (!values || !results || !from)
+                fatalerror("Out of memory evaluating direct class test");
+            result = NULL;
+            if (direct_evaluate_children(nodes, values, count)) {
+                /* Try the alternatives of an or-list in turn, stopping at
+                   the first that matches. */
+                if (count > 2) join = llvm_direct_new_block();
+                args[0] = values[0];
+                for (i = 1; i < count; i++) {
+                    args[1] = values[i];
+                    result = direct_veneer_call(vr, args, 2);
+                    if (!join) break;
+                    results[i-1] = result;
+                    from[i-1] = llvm_direct_current_block();
+                    if (i == count - 1) {
+                        llvm_direct_jump_block(join);
+                        break;
+                    }
+                    next = llvm_direct_new_block();
+                    llvm_direct_branch(result, join, next);
+                    llvm_direct_bind_block(next);
+                }
+                if (join) {
+                    llvm_direct_bind_block(join);
+                    result = llvm_direct_phi_list(results, from, count - 1);
+                }
+            }
+            free(nodes); free(values); free(results); free(from);
+            if (!result) return NULL;
             return llvm_direct_compare(
                 positive ? NOTEQUAL_OP : CONDEQUALS_OP,
                 result, llvm_direct_constant(0, 0, 0));
@@ -4879,6 +4970,9 @@ static void direct_expression_condition(int node, llvm_direct_block true_block,
             direct_expression_condition(first, next, false_block, FALSE);
         else
             direct_expression_condition(first, true_block, next, TRUE);
+        /* "... && 0 && ...": by convention, not worth a warning. */
+        if (execution_never_reaches_here)
+            execution_never_reaches_here |= EXECSTATE_NOWARN;
         llvm_direct_bind_block(next);
         direct_expression_condition(second, true_block, false_block,
             branch_on_true);
@@ -5117,17 +5211,15 @@ assembly_operand code_generate(assembly_operand AO, int context, int label)
         show_tree(&AO, TRUE);
     }
 
-    /* While the direct backend is the parser-state writer, classic
-       generation's stream would be discarded unencoded, so the walk is
-       skipped: only its user diagnostics run. The classic result operand
-       therefore doesn't exist; report the stack, which is where any
-       computed value would have landed. (Other contexts -- CONSTANT for
-       switch specs, directive-level ARRAY -- keep the walk, as do
-       error-recovery routines, rejects, and non-flipped modes, for which
-       the predicate is FALSE.) */
+    /* While IR is being built, the caller has already had this expression
+       generated, so only its user diagnostics run here. There is no result
+       operand; report the stack, where a computed value would have landed.
+       (Other contexts -- CONSTANT for switch specs, directive-level ARRAY --
+       still need the walk, as do routines after a source error.) */
     if (glulx_mode && llvm_direct_is_parser_writer()
         && (context == VOID_CONTEXT || context == CONDITION_CONTEXT
             || context == QUANTITY_CONTEXT)) {
+        asm_parser_warn_unreachable();
         diagnose_code_from(AO.value, (context==VOID_CONTEXT));
         return stack_pointer;
     }

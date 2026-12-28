@@ -284,9 +284,9 @@ static void mark_label_used(int label)
     labeluse[label] += 1;
 }
 
-/* Parser-visible assembly bookkeeping. Shadow capture is the sole source-time
-   writer while direct IR is being introduced; final replay recomputes the
-   selected output stream after resetting the encoder state. */
+/* Parser-visible assembly bookkeeping. While a Glulx routine's IR is being
+   built, llvm_codegen.c is its only writer at source time; the encoder
+   recomputes it from scratch when the lowered routine is replayed. */
 extern int asm_parser_take_sequence_point(void)
 {
     if (veneer_mode)
@@ -311,6 +311,42 @@ extern void asm_parser_note_branch(int32 label)
 extern void asm_parser_note_label(void)
 {
     execution_never_reaches_here = EXECSTATE_REACHABLE;
+}
+
+/* TRUE if control flow ended within the statement being parsed, rather than
+   before it. The IR for a statement is built ahead of the assembler calls
+   that go with it, so by the time of those calls "return" has already made
+   its own position unreachable, which is nothing to warn about. */
+static int flow_ended_in_statement;
+
+extern void asm_parser_statement_boundary(void)
+{
+    flow_ended_in_statement = FALSE;
+}
+
+extern void asm_parser_note_flow_end(void)
+{
+    if (execution_never_reaches_here) return;
+    execution_never_reaches_here = EXECSTATE_UNREACHABLE;
+    flow_ended_in_statement = TRUE;
+}
+
+/* Warn, once per unreachable stretch, that code at this position is dead. */
+extern void asm_parser_warn_unreachable(void)
+{
+    if (!execution_never_reaches_here || flow_ended_in_statement
+        || (execution_never_reaches_here & EXECSTATE_NOWARN))
+        return;
+    warning("This statement can never be reached");
+    execution_never_reaches_here |= EXECSTATE_NOWARN;
+}
+
+/* Would assemble_label_no() refuse to compile this label? */
+extern int asm_parser_label_is_dead(int n)
+{
+    int inuse = (n >= 0 && n < labeluse_size && labeluse[n]);
+    return !inuse && (execution_never_reaches_here & EXECSTATE_ENTIRE)
+        && STRIP_UNREACHABLE_LABELS;
 }
 
 /* Decrement the counter. We do this in the transfer_routine phase as
@@ -1053,38 +1089,18 @@ static void make_opcode_syntax_g(opcodeg opco)
 }
 
 /* ------------------------------------------------------------------------- */
-/*   LLVM capture seam (Glulx only).                                          */
+/*   LLVM seam (Glulx only).                                                  */
 /*                                                                            */
-/*   When LLVM_CODEGEN is set, each routine's instruction and label stream    */
-/*   is suppressed instead of being encoded immediately; the direct backend   */
-/*   builds LLVM IR from the same parse in parallel. At                       */
-/*   routine end the LLVM pipeline lowers that IR into a transactional        */
-/*   product, commits it to the event buffer, and replays it through the       */
-/*   classic encoder. If the routine cannot be handled (or the pipeline       */
-/*   is not built in), the                                                    */
-/*   front-end shadow stream retained in the same buffer is replayed          */
-/*   verbatim instead, producing byte-identical classic output.               */
+/*   While a routine is parsed, llvm_codegen.c builds IR for it and nothing   */
+/*   is encoded: the assembler calls made alongside only issue diagnostics.   */
+/*   The routine is later lowered into a complete, validated product, which   */
+/*   llvm_commit_lowered_routine() copies into the event buffer below and     */
+/*   llvm_replay_routine() feeds through the encoder. A routine that cannot   */
+/*   be lowered is a compile error.                                           */
 /*                                                                            */
-/*   The seam separates two concerns:                                         */
-/*                                                                            */
-/*   1. Parser bookkeeping. Statement parsing depends on side effects of      */
-/*      instruction and label emission, so the capture stubs must mirror      */
-/*      them through the backend-independent asm_parser_* helpers:            */
-/*        - consuming sequence_point_follows,                                 */
-/*        - updating execution_never_reaches_here from the opcode's Rf flag,  */
-/*        - counting forward branches in labeluse[] (read back by             */
-/*          assemble_forward_label_no and the label-strip logic).             */
-/*      This bookkeeping runs for every suppressed instruction whether or     */
-/*      not its event is stored, and must have exactly one writer: the        */
-/*      capture stubs at parse time, the encoder at replay time.              */
-/*                                                                            */
-/*   2. Output buffering. Storing the shadow events exists only so a          */
-/*      routine the pipeline rejects can still be emitted classically.        */
-/*      cur_emit.shadow_store gates it; I6_LLVM_SHADOW=0 (a diagnostic mode)      */
-/*      disables retention to prove parsing does not depend on                */
-/*      the stored stream, at the cost of a compile error should any          */
-/*      routine actually fall back. A complete lowered product replaces the   */
-/*      buffer atomically through llvm_commit_lowered_routine().              */
+/*   If the source has already had an error, no IR is built. The assembler    */
+/*   calls then keep the parser-visible state (reachability, label use)       */
+/*   up to date themselves, so that the rest of the source is still checked.  */
 /*                                                                            */
 /*   At replay time the encoder recomputes all bookkeeping; labeluse[] is     */
 /*   reset first so the counts aren't doubled (transfer_routine_g             */
@@ -1092,7 +1108,7 @@ static void make_opcode_syntax_g(opcodeg opco)
 /*   matter).                                                                 */
 /* ------------------------------------------------------------------------- */
 
-/* One captured code-generation event: either an instruction or a label
+/* One lowered code-generation event: either an instruction or a label
    definition. */
 typedef struct llvm_event_s
 {   int is_label;           /* TRUE: label event; FALSE: instruction event   */
@@ -1111,27 +1127,17 @@ typedef struct llvm_event_s
     int custom_no;
 } llvm_event;
 
-/* Per-routine direct-IR capture/emission state, gathered into one
-   container. Today exactly one routine is captured at a time (`cur_emit`,
-   reset at each routine header), so this is a byte-identical regrouping
-   of the former loose statics. The point is the datatype: end-of-pass
-   deferral captures a routine's stream and replays it out of parse
-   order, which becomes a copy of this record rather than wrangling ten
-   globals.
-
-   The parse-visible single-writer flags (execution_never_reaches_here,
-   sequence_point_follows, labeluse[]) deliberately stay loose globals:
-   the parser reads and writes them while generating the rest of the
-   routine, so they are not part of the retainable emission product. */
+/* Emission state of the routine being compiled. The parse-visible flags
+   (execution_never_reaches_here, sequence_point_follows, labeluse[]) stay
+   separate globals, because the parser reads and writes them. */
 typedef struct routine_emission_s {
-    /* The captured/lowered instruction+label stream for this routine. */
+    /* The lowered instruction+label stream for this routine. */
     llvm_event  *events;
     memory_list  events_memlist;
     int          event_count;
     /* Capture/replay control for the current routine. */
     int          capturing;    /* suppressing encoding for this routine   */
     int          replaying;    /* replaying the buffer through the encoder */
-    int          shadow_store; /* retaining shadow events for fallback     */
     /* Whether the direct IR builder ran for this routine, plus the error
        counts at that point (a later error abandons the direct attempt). */
     int          direct_started;
@@ -1146,12 +1152,6 @@ typedef struct routine_emission_s {
 
 /* The one routine currently being captured/emitted. */
 static routine_emission cur_emit;
-
-/* Diagnostic mode: I6_LLVM_SHADOW=0 disables shadow event retention. */
-static int llvm_shadow_enabled(void)
-{   const char *value = getenv("I6_LLVM_SHADOW");
-    return !(value && value[0] && strcmp(value, "0") == 0);
-}
 
 /* Opcode metadata accessors for the LLVM pipeline. The OPFLAG_* bits in
    header.h are defined to match the St/Br/Rf/St2 flag bits used here. */
@@ -1180,7 +1180,7 @@ extern char *llvm_current_routine_name(void)
 {   return current_routine_name.data;
 }
 
-static void llvm_capture_instruction(const assembly_instruction *AI)
+static void llvm_buffer_instruction_event(const assembly_instruction *AI)
 {   llvm_event *ev;
     opcodeg opco = internal_number_to_opcode_g(AI->internal_number);
 
@@ -1206,7 +1206,7 @@ static void llvm_capture_instruction(const assembly_instruction *AI)
 
 }
 
-static void llvm_capture_label(int n)
+static void llvm_buffer_label_event(int n)
 {   llvm_event *ev;
 
     ensure_memory_list_available(&cur_emit.events_memlist, cur_emit.event_count+1);
@@ -1224,8 +1224,8 @@ static void llvm_capture_label(int n)
 }
 
 /* Raw code-byte arrays (@ -> ... / @ --> ...), kept per blob in a
-   compile-lifetime side table so both the shadow stream and the lowered
-   stream can re-emit them verbatim. A word entry may carry a backpatch
+   compile-lifetime side table so the lowered stream can re-emit them
+   verbatim. A word entry may carry a backpatch
    marker on its first byte, exactly as classic emits it. */
 typedef struct code_byte_entry_s {
     int32 value;
@@ -1294,7 +1294,7 @@ static void emit_code_byte_blob(int32 n)
     }
 }
 
-static void llvm_capture_bytes(int32 n)
+static void llvm_buffer_bytes_event(int32 n)
 {   llvm_event *ev;
 
     ensure_memory_list_available(&cur_emit.events_memlist, cur_emit.event_count+1);
@@ -1308,8 +1308,8 @@ static void llvm_capture_bytes(int32 n)
 }
 
 /* The parse-visible side effects of assembling one Glulx instruction,
-   without encoding it. The single writer of this state at parse time. */
-static void shadow_note_instruction(const assembly_instruction *ai,
+   without encoding it. */
+static void note_unencoded_instruction(const assembly_instruction *ai,
     const opcodeg *opco)
 {
     (void) asm_parser_take_sequence_point();
@@ -1377,17 +1377,17 @@ static void llvm_buffer_reset(void)
 
 static void llvm_buffer_append_instruction(const assembly_instruction *AI2)
 {   opcodeg opco = internal_number_to_opcode_g(AI2->internal_number);
-    llvm_capture_instruction(AI2);
-    shadow_note_instruction(AI2, &opco);
+    llvm_buffer_instruction_event(AI2);
+    note_unencoded_instruction(AI2, &opco);
 }
 
 static void llvm_buffer_append_label(int n)
-{   llvm_capture_label(n);
+{   llvm_buffer_label_event(n);
     asm_parser_note_label();
 }
 
 static void llvm_buffer_append_bytes(int n)
-{   llvm_capture_bytes(n);
+{   llvm_buffer_bytes_event(n);
 }
 
 static int llvm_commit_operand_type_valid(int type)
@@ -2057,16 +2057,16 @@ extern void assembleg_instruction(const assembly_instruction *AI)
 
     ASSERT_GLULX();
 
-    /* Single-writer flip (I6_LLVM_PARSER_WRITER=direct): while the direct
-       backend writes the parser state, the classic stream is neither
-       stored (shadow retention is forced off) nor gated on reachability --
-       the direct build has already advanced the state past this
-       instruction's source position, so the gate would misfire. */
-    if (cur_emit.capturing && !cur_emit.replaying
-        && llvm_direct_is_parser_writer()) {
-        if (LLVM_CODEGEN && AI->internal_number == jumpabs_gc)
+    if (cur_emit.capturing && !cur_emit.replaying) {
+        asm_parser_warn_unreachable();
+        if (AI->internal_number == jumpabs_gc)
             warning("LLVM optimization does not preserve generated code "
                 "addresses used by @jumpabs");
+        if (!llvm_direct_is_parser_writer()
+            && !execution_never_reaches_here) {
+            opcodeg unencoded = internal_number_to_opcode_g(AI->internal_number);
+            note_unencoded_instruction(AI, &unencoded);
+        }
         return;
     }
 
@@ -2076,19 +2076,6 @@ extern void assembleg_instruction(const assembly_instruction *AI)
             /* only show the warning once */
             execution_never_reaches_here |= EXECSTATE_NOWARN;
         }
-        return;
-    }
-
-    if (cur_emit.capturing && !cur_emit.replaying) {
-        opcodeg capture_opco = internal_number_to_opcode_g(AI->internal_number);
-        if (LLVM_CODEGEN && AI->internal_number == jumpabs_gc)
-            warning("LLVM optimization does not preserve generated code "
-                "addresses used by @jumpabs");
-        /* Storage first: the event snapshots sequence_point_follows and
-           execution_never_reaches_here before bookkeeping consumes them. */
-        if (cur_emit.shadow_store)
-            llvm_capture_instruction(AI);
-        shadow_note_instruction(AI, &capture_opco);
         return;
     }
 
@@ -2391,27 +2378,20 @@ extern void assembleg_instruction(const assembly_instruction *AI)
 */
 extern void assemble_label_no(int n)
 {
-    int inuse = (n >= 0 && n < labeluse_size && labeluse[n]);
-    
-    if ((!inuse) && (execution_never_reaches_here & EXECSTATE_ENTIRE) && STRIP_UNREACHABLE_LABELS) {
+    if (asm_parser_label_is_dead(n)) {
         /* We're not going to compile this label at all. Set a negative
            offset, which will trip an error if this label is jumped to. */
         set_label_offset(n, -1);
         return;
     }
 
-    if (cur_emit.capturing && !cur_emit.replaying) {
-        if (cur_emit.shadow_store)
-            llvm_capture_label(n);
-    }
-    else {
+    if (!cur_emit.capturing || cur_emit.replaying) {
         if (asm_trace_level > 0)
             printf("%5d  +%05lx    .L%d\n", ErrorReport.line_number,
                 ((long int) zmachine_pc), n);
         set_label_offset(n, zmachine_pc);
     }
-    /* Under the single-writer flip the direct backend's label binds set
-       reachability; classic's internal labels must not clobber it. */
+    /* While IR is being built, only its own label binds set reachability. */
     if (!llvm_direct_is_parser_writer())
         asm_parser_note_label();
 }
@@ -2449,9 +2429,8 @@ extern void define_symbol_label(int symbol)
 /*   Deferred lowering (end-of-pass emission).                               */
 /*                                                                           */
 /*   When active, no routine is written into the code area during parsing.   */
-/*   Each finished routine is stashed -- its captured stream and, for a      */
-/*   direct routine, a handle to its retained IR module -- and the whole     */
-/*   program's routines are lowered, addressed, and emitted in one pass      */
+/*   Each finished routine is stashed with a handle to its retained IR. All  */
+/*   routines are lowered, addressed, and emitted in one pass                */
 /*   after parsing and the veneer are complete. Routine addresses are        */
 /*   therefore assigned at end of pass, which every reference already        */
 /*   resolves through the routine symbol (SYMBOL_MV / ROUTINE_T), so the     */
@@ -2460,8 +2439,6 @@ extern void define_symbol_label(int symbol)
 /*   Gated off for modes whose routines cannot be deferred: Z-code, debug/   */
 /*   infix builds (sequence points don't survive reordering), and dead-      */
 /*   routine stripping (which records emission PCs at parse time).           */
-/*   Asterisk-traced routines (and -g builds) DO defer: their runtime trace  */
-/*   preamble is ordinary captured code, they just take no direct IR.        */
 /*                                                                           */
 /*   The decision is LATCHED once per pass, before Main__ compiles. It must  */
 /*   not be re-derived from the live switches: a mid-source 'Switches'       */
@@ -2502,11 +2479,8 @@ typedef struct deferred_routine_s {
     int    no_locals;
     int    embedded_flag;
     int    stackargs;
-    int    shadow_store;
     int    next_label;          /* label count reached while parsing         */
-    int    ir_handle;           /* retained direct function, or -1 (classic) */
-    llvm_event *events;         /* owned deep copy of the captured stream   */
-    int    event_count;
+    int    ir_handle;           /* retained function, or -1 after an error  */
 } deferred_routine;
 
 static deferred_routine *deferred_routines;
@@ -2528,8 +2502,7 @@ static void emit_glulx_routine_header(int stackargs, int locals)
     cur_emit.header_ha_end = zcode_ha_size;
 }
 
-/* Snapshot the just-parsed routine (its captured stream deep-copied, and a
-   handle to any retained direct IR) for emission at end of pass. */
+/* Record the just-parsed routine for emission at end of pass. */
 static void stash_deferred_routine(int embedded_flag, int ir_handle)
 {
     deferred_routine *d;
@@ -2550,18 +2523,8 @@ static void stash_deferred_routine(int embedded_flag, int ir_handle)
     d->no_locals = no_locals;
     d->embedded_flag = embedded_flag;
     d->stackargs = cur_emit.header_stackargs;
-    d->shadow_store = cur_emit.shadow_store;
     d->next_label = next_label;
     d->ir_handle = ir_handle;
-    d->event_count = cur_emit.event_count;
-    if (cur_emit.event_count > 0) {
-        d->events = malloc((size_t)cur_emit.event_count * sizeof(llvm_event));
-        if (!d->events) fatalerror("Out of memory stashing deferred routine");
-        memcpy(d->events, cur_emit.events,
-            (size_t)cur_emit.event_count * sizeof(llvm_event));
-    } else {
-        d->events = NULL;
-    }
 }
 
 /* "Replace X Y": Y must receive the address of X's *first* definition,
@@ -2607,20 +2570,10 @@ extern void emit_deferred_routines(void)
         ensure_memory_list_available(&current_routine_name, len);
         memcpy(current_routine_name.data, d->name, len);
         routine_symbol = d->routine_symbol;
-        cur_emit.shadow_store = d->shadow_store;
-
-        /* Load the captured stream into the working buffer. */
-        cur_emit.event_count = d->event_count;
-        if (d->event_count > 0) {
-            ensure_memory_list_available(&cur_emit.events_memlist, d->event_count);
-            memcpy(cur_emit.events, d->events,
-                (size_t)d->event_count * sizeof(llvm_event));
-        }
 
         /* Restore per-routine label state. next_label must reach the count
-           parsed so the captured stream's label numbers are allocated (a
-           direct routine's lowering allocates further labels above it, as in
-           eager emission); labeluse[] and the offset list are rebuilt by
+           parsed (lowering allocates its labels above it, as in eager
+           emission); labeluse[] and the offset list are rebuilt by
            replay. Reachability starts true, as assemble_routine_header sets
            it, and is driven per-instruction by the replay thereafter. */
         next_label = d->next_label; next_sequence_point = 0;
@@ -2636,24 +2589,13 @@ extern void emit_deferred_routines(void)
             assign_symbol(d->also_assign_symbol, zmachine_pc, ROUTINE_T);
         emit_glulx_routine_header(d->stackargs, d->no_locals);
 
-        /* Lower the retained direct IR (which refills the buffer with the
-           lowered stream), or fall back to the captured classic stream,
-           then replay and transfer. */
-        {   int lowered = (d->ir_handle >= 0)
-                ? llvm_lower_retained_routine(d->ir_handle) : FALSE;
-            if (!lowered && !cur_emit.shadow_store) {
-                error_named("Routine fell back to classic generation but no "
-                    "shadow stream was retained (set "
-                    "I6_LLVM_PARSER_WRITER=classic to allow fallback):",
-                    d->name);
-                cur_emit.event_count = 0;
-            } else {
-                llvm_replay_routine();
-            }
-        }
+        /* After any error there will be no output file, so don't lower. */
+        cur_emit.event_count = 0;
+        if (d->ir_handle >= 0 && no_errors == 0 && no_compiler_errors == 0)
+            (void)llvm_lower_retained_routine(d->ir_handle);
+        llvm_replay_routine();
         transfer_routine_g();
 
-        free(d->events); d->events = NULL;
         free(d->name);   d->name = NULL;
     }
     deferred_routine_count = 0;
@@ -2852,12 +2794,6 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
         if (LLVM_CODEGEN && llvm_codegen_available()
             && !debugfile_switch && !define_INFIX_switch) {
             cur_emit.capturing = TRUE;
-            cur_emit.shadow_store = llvm_shadow_enabled();
-            /* The flip's direct-written state is synced at direct-build
-               time, not classic-emission time, so shadow event snapshots
-               would be skewed; a fallback replay would be unsound. */
-            if (llvm_parser_writer_flipped())
-                cur_emit.shadow_store = FALSE;
             cur_emit.event_count = 0;
             cur_emit.header_ha_end = zcode_ha_size;
             if (no_errors == 0 && no_compiler_errors == 0) {
@@ -2866,13 +2802,6 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
                 cur_emit.direct_started = TRUE;
                 cur_emit.direct_errors = no_errors;
                 cur_emit.direct_compiler_errors = no_compiler_errors;
-            }
-            else {
-                /* No direct IR will be built (the source already has
-                   errors): the captured stream is this routine's only
-                   output -- not a fallback -- so it must be retained even
-                   when the fallback shadow is disabled (I6_LLVM_SHADOW=0). */
-                cur_emit.shadow_store = TRUE;
             }
         }
 
@@ -2994,11 +2923,17 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
         }
     }
     
-    /* If this routine's encoding was suppressed for the LLVM pipeline,
-       emit it now. llvm_pipeline_routine() returns TRUE when lowering
-       succeeded and the event buffer holds the lowered stream; FALSE
-       when the front-end shadow stream must be replayed verbatim
-       through the classic encoder.                                          */
+    /* A jump to a label dropped as unreachable. (The encoder makes the same
+       check on its own output, but lowered code has no such labels.) */
+    if (cur_emit.capturing) {
+        for (i = 0; i < labeluse_size && i < next_label; i++)
+            if (labeluse[i] && labels[i].never_reaches) {
+                char *lname = "(anon)";
+                if (labels[i].symbol >= 0 && labels[i].symbol < no_symbols)
+                    lname = symbols[labels[i].symbol].name;
+                error_named("Attempt to jump to an unreachable label", lname);
+            }
+    }
 
     if (cur_emit.direct_started) {
         if (no_errors != cur_emit.direct_errors
@@ -3010,30 +2945,19 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
     }
 
     if (deferred_lowering_active() && cur_emit.capturing) {
-        /* Defer: retain the IR (if any) and stash the captured stream for
-           end-of-pass emission. Nothing is written to the code area now,
-           so no address is assigned here. Under an active (latched) gate
+        /* Defer: retain the IR (if any) for end-of-pass emission. Nothing
+           is written to the code area now, so no address is assigned here. Under an active (latched) gate
            every Glulx routine is captured, so the eager branch below runs
            only when deferral is off. */
-        int handle = llvm_retain_direct_routine(routine_symbol); /* -1 classic */
+        int handle = llvm_retain_direct_routine(routine_symbol); /* -1: error */
         stash_deferred_routine(embedded_flag, handle);
         cur_emit.capturing = FALSE;
         cur_emit.event_count = 0;
     }
     else {
         if (cur_emit.capturing) {
-            if (!llvm_pipeline_routine() && !cur_emit.shadow_store) {
-                /* The shadow stream was not retained (I6_LLVM_SHADOW=0), so
-                   the routine cannot be emitted classically. */
-                error_named("Routine fell back to classic generation but no "
-                    "shadow stream was retained (set "
-                    "I6_LLVM_PARSER_WRITER=classic to allow fallback):",
-                    current_routine_name.data);
-                cur_emit.capturing = FALSE;
-                cur_emit.event_count = 0;
-            }
-            else
-                llvm_replay_routine();
+            (void)llvm_pipeline_routine();
+            llvm_replay_routine();
         }
 
         /* Dump the contents of the current routine into longer-term Z-code
@@ -4761,12 +4685,8 @@ S (store), SS (two stores), R (execution never continues)");
             int32 blob = code_byte_blob_note(blob_start,
                 code_byte_entry_count - blob_start);
             if (cur_emit.capturing && !cur_emit.replaying) {
-                /* The bytes ride both streams as a verbatim blob: a
-                   captured event for the shadow, and an opaque
-                   full-barrier anchor (i6.codebytes.<n>) in the IR that
-                   the lowerer re-emits in place. */
-                if (cur_emit.shadow_store)
-                    llvm_capture_bytes(blob);
+                /* The bytes ride the IR as an opaque full-barrier anchor
+                   (i6.codebytes.<n>) that the lowerer re-emits in place. */
                 llvm_direct_code_bytes(blob);
             }
             else {
@@ -4914,7 +4834,6 @@ extern void init_asm_vars(void)
     cur_emit.event_count = 0;
     cur_emit.capturing = FALSE;
     cur_emit.replaying = FALSE;
-    cur_emit.shadow_store = TRUE;
 }
 
 extern void asm_begin_pass(void)
@@ -4929,7 +4848,6 @@ extern void asm_begin_pass(void)
     execution_never_reaches_here = EXECSTATE_REACHABLE;
     cur_emit.capturing = FALSE;
     cur_emit.replaying = FALSE;
-    cur_emit.shadow_store = TRUE;
     cur_emit.event_count = 0;
 }
 

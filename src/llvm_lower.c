@@ -21,7 +21,7 @@
 /*     A. classify + validate + slot assignment;                             */
 /*     B. emit into a self-contained product with local labels.              */
 /*   Neither phase changes assembler state. Only a completely built product  */
-/*   is committed to asm.c, so any failure can still use classic replay.     */
+/*   is committed to asm.c.                                                  */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"

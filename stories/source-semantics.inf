@@ -1,0 +1,87 @@
+! Constructs whose generated code or compiler warnings have gone wrong while
+! upstream handled them. Both the transcript and the compiler's messages must
+! match upstream, so keep the warnings: they are part of the fixture.
+
+Class Foo;
+Class Bar;
+Property baz;
+Property qux;
+Foo a1;
+Bar b1;
+Object c1 with baz 1;
+Object c2 with qux 1;
+
+Object chest;
+Object -> eldest_one;
+Object -> middle;
+Object -> last_one;
+Object loner;
+
+[ OfclassOr x;
+    if (x ofclass Foo or Bar) print "in"; else print "out";
+    if (~~(x ofclass Foo or Bar)) print "-out";
+    print " ";
+];
+[ ProvidesOr x r;
+    r = (x provides baz or qux);
+    print r, " ";
+];
+! Print positions, never addresses: layout differs between the compilers.
+[ Which x;
+    switch (x) {
+        0: print "none ";
+        eldest_one: print "eldest ";
+        middle: print "middle ";
+        last_one: print "last ";
+        default: print "other ";
+    }
+];
+[ Family;
+    Which(youngest(chest)); Which(youngest(loner)); Which(youngest(middle));
+    Which(elder(last_one)); Which(elder(middle)); Which(elder(eldest_one));
+    Which(elder(chest));
+];
+
+! Loops in a block a constant condition removes: no warnings.
+[ DeadLoops j k;
+    if (0) {
+        objectloop (k in chest) j = k;
+        if (j ~= 0) print "x";
+        while (j) { j--; if (j == 2) break; }
+        do { j++; } until (j > 3);
+        for (k = 0: k < 3: k++) j = k;
+        switch (j) { 1: print "y"; default: print "z"; }
+    }
+    print "deadloops ";
+];
+! A label inside dead code that is already jumped to is alive.
+[ JumpInto x;
+    jump Inside;
+    if (x) {
+        print "skipped ";
+        .Inside;
+        print "inside ";
+    }
+    print "after ";
+];
+! One warning each.
+[ AfterReturn x;  if (x) { return 1; print "x"; } else { return 2; } print "y"; ];
+[ AfterJump;      jump Over; print "x"; .Over; return 3; ];
+[ AfterBreak x;   do { x++; break; print "x"; } until (0); return x; ];
+[ AfterForever x; while (1) { x++; if (x > 3) return x; } print "x"; ];
+[ AfterSwitch x;  switch (x) { 1: return 1; print "x"; default: return 5; } print "y"; ];
+[ UntilDead;      do { return 6; } until (0); ];
+
+[ Main win;
+    @setiosys 2 0;
+    @copy 0 sp; @copy 3 sp; @copy 0 sp; @copy 0 sp; @copy 0 sp;
+    @glk $0023 5 win;
+    @copy win sp;
+    @glk $002F 1 win;
+    OfclassOr(a1); OfclassOr(b1); OfclassOr(c1); new_line;
+    ProvidesOr(c1); ProvidesOr(c2); ProvidesOr(a1); new_line;
+    Family(); new_line;
+    DeadLoops(); JumpInto(0); new_line;
+    print AfterReturn(0), AfterReturn(1), AfterJump(), AfterBreak(0),
+        AfterForever(0), AfterSwitch(0), UntilDead(), "^";
+];

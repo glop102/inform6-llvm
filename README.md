@@ -52,21 +52,15 @@ option (Glulx only) and is **on by default**:
 optimizes it, and lowers it to Glulx bytecode. Zero selects classic
 generation; any nonzero value selects direct IR.
 
-Environment knobs, all diagnostic:
+Setting `I6_LLVM_DIAGNOSTICS=1` in the environment prints per-routine backend
+records and dumps the IR.
 
-| Variable | Effect |
-|---|---|
-| `I6_LLVM_DIAGNOSTICS=1` | per-routine backend records and IR dumps |
-| `I6_LLVM_PARSER_WRITER=classic` | classic generation writes parser state; restores the shadow stream, per-routine fallback, and the parser-state cross-check |
-| `I6_LLVM_SHADOW=0` | disables retention of the classic fallback stream in classic-writer mode |
+There is no per-routine fallback: a routine that cannot be represented in IR is
+a compile error naming the routine. The known unsupported construct is a custom
+`@"..."` opcode with two store operands.
 
-Under the default (direct parser writer) there is no retained shadow
-stream, so a routine the direct path refuses is a **compile error**, not a
-silent fallback. `I6_LLVM_PARSER_WRITER=classic` is the escape hatch that
-turns such a refusal back into graceful per-routine classic generation.
-
-Debug-file (`-g`) and Infix (`-X`) builds compile classically: sequence
-points do not survive instruction reordering. The Z-machine target always
+Debug-file (`-k`) builds compile classically: sequence points do not survive
+instruction reordering. The Z-machine target always
 uses the classic path.
 
 ## Architecture
@@ -98,9 +92,7 @@ LLVM cannot safely model the VM effects behind them. Native LLVM operations
 are used only where LLVM and Glulx semantics agree — division and shifts are
 represented natively only under the conditions that make them match.
 
-Granularity is the routine, winner-take-all: a routine is wholly direct-
-lowered or wholly classic. There are no mixed instruction islands inside a
-routine, and the optimization horizon is currently one routine — every call
+Granularity is the routine, and the optimization horizon is currently one routine — every call
 is a full optimization barrier for globals and RAM.
 
 ## Tests
@@ -188,8 +180,8 @@ first.
 - **Frame layout is out of contract.** Catch tokens and raw code-byte blobs
   that hardcode frame slot offsets observe a layout that lowering
   legitimately changes.
-- **Debug-file and Infix builds bypass the pipeline entirely** (sequence
-  points versus instruction reordering).
+- **Debug-file builds bypass the pipeline entirely** (sequence points versus
+  instruction reordering).
 - **Dynamic dispatch count is the primary performance signal, but it is not
   a complete cost model.** Opcode handlers, operand modes, memory behavior,
   Glk work, host branch prediction, and accelerated routines all have

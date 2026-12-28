@@ -1908,7 +1908,6 @@ static void parse_statement_g(int break_label, int continue_label)
     debug_location spare_debug_location1, spare_debug_location2;
 
     ASSERT_GLULX();
-    pre_unreach = execution_never_reaches_here;
 
     if ((token_type == SEP_TT) && (token_value == HASH_SEP))
     {   parse_directive(TRUE);
@@ -2046,7 +2045,6 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case DO_CODE:
-                 if (pre_unreach) llvm_direct_suspend();
                  ln = alloc_label();
                  llvm_direct_bind_label(ln);
                  assemble_label_no(ln);
@@ -2067,7 +2065,6 @@ static void parse_statement_g(int break_label, int continue_label)
 
                  labelexists = assemble_forward_label_no(ln3);
                  llvm_direct_resolve_label(ln3, labelexists);
-                 if (pre_unreach) llvm_direct_resume();
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -2116,7 +2113,6 @@ static void parse_statement_g(int break_label, int continue_label)
             form of a 'for' loop).  It is adequate for now.                  */
 
         case FOR_CODE:
-                 if (pre_unreach) llvm_direct_suspend();
                  match_open_bracket();
                  get_next_token();
 
@@ -2151,7 +2147,6 @@ static void parse_statement_g(int break_label, int continue_label)
                              }
                              labelexists = assemble_forward_label_no(ln2);
                              llvm_direct_resolve_label(ln2, labelexists);
-                             if (pre_unreach) llvm_direct_resume();
                              return;
                          }
                          goto ParseUpdate;
@@ -2279,7 +2274,6 @@ static void parse_statement_g(int break_label, int continue_label)
 
                   labelexists = assemble_forward_label_no(ln3);
                   llvm_direct_resolve_label(ln3, labelexists);
-                  if (pre_unreach) llvm_direct_resume();
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -2383,7 +2377,6 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case IF_CODE:
-                 if (pre_unreach) llvm_direct_suspend();
                  flag = FALSE; /* set if there's an "else" */
                  ln2 = 0;
                  pre_unreach = execution_never_reaches_here;
@@ -2452,8 +2445,7 @@ static void parse_statement_g(int break_label, int continue_label)
                    labelexists = FALSE;
                    if (ln >= 0) {
                        labelexists = assemble_forward_label_no(ln);
-                       if (!pre_unreach)
-                           llvm_direct_resolve_label(ln, labelexists);
+                       llvm_direct_resolve_label(ln, labelexists);
                   }
 
                  if (flag)
@@ -2482,8 +2474,7 @@ static void parse_statement_g(int break_label, int continue_label)
                      /* The post-"else" label */
                        if (ln >= 0) {
                            labelexists = assemble_forward_label_no(ln2);
-                           if (!pre_unreach)
-                               llvm_direct_resolve_label(ln2, labelexists);
+                           llvm_direct_resolve_label(ln2, labelexists);
                       }
                  }
                  else
@@ -2496,7 +2487,6 @@ static void parse_statement_g(int break_label, int continue_label)
                      }
                  }
 
-                 if (pre_unreach) llvm_direct_resume();
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -3064,7 +3054,6 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case SWITCH_CODE:
-                 if (pre_unreach) llvm_direct_suspend();
                  match_open_bracket();
                  AO = parse_expression(QUANTITY_CONTEXT);
                  llvm_direct_switch_begin(AO);
@@ -3077,7 +3066,6 @@ static void parse_statement_g(int break_label, int continue_label)
                  llvm_direct_switch_end();
                  labelexists = assemble_forward_label_no(ln);
                  llvm_direct_resolve_label(ln, labelexists);
-                 if (pre_unreach) llvm_direct_resume();
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -3085,7 +3073,6 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case WHILE_CODE:
-                 if (pre_unreach) llvm_direct_suspend();
                  ln = alloc_label();
                  llvm_direct_bind_label(ln);
                  assemble_label_no(ln);
@@ -3103,7 +3090,6 @@ static void parse_statement_g(int break_label, int continue_label)
                  }
                  labelexists = assemble_forward_label_no(ln2);
                  llvm_direct_resolve_label(ln2, labelexists);
-                 if (pre_unreach) llvm_direct_resume();
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -3144,6 +3130,7 @@ extern void parse_statement(int break_label, int continue_label)
     if (!res)
         return;
 
+    asm_parser_statement_boundary();
     saved_entire_flag = (execution_never_reaches_here & EXECSTATE_ENTIRE);
     if (execution_never_reaches_here)
         execution_never_reaches_here |= EXECSTATE_ENTIRE;
@@ -3153,6 +3140,7 @@ extern void parse_statement(int break_label, int continue_label)
     else
         parse_statement_g(break_label, continue_label);
 
+    asm_parser_statement_boundary();
     if (saved_entire_flag)
         execution_never_reaches_here |= EXECSTATE_ENTIRE;
     else
@@ -3177,6 +3165,7 @@ extern void parse_statement_singleexpr(assembly_operand AO)
     if (!res)
         return;
 
+    asm_parser_statement_boundary();
     saved_entire_flag = (execution_never_reaches_here & EXECSTATE_ENTIRE);
     if (execution_never_reaches_here)
         execution_never_reaches_here |= EXECSTATE_ENTIRE;
@@ -3196,6 +3185,7 @@ extern void parse_statement_singleexpr(assembly_operand AO)
         }
     }
 
+    asm_parser_statement_boundary();
     if (saved_entire_flag)
         execution_never_reaches_here |= EXECSTATE_ENTIRE;
     else

@@ -2273,14 +2273,12 @@ extern int   no_sequence_points;
 extern assembly_instruction AI;
 extern int32 *named_routine_symbols;
 
-/* The LLVM capture seam (asm.c) and pipeline (llvm_codegen.c). The event
+/* The LLVM seam (asm.c) and pipeline (llvm_codegen.c). The event
    buffer itself is private to asm.c. */
 extern const char *glulx_opcode_name(int32 internal_number);
 extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);
 extern int32 glulx_opcode_code(int32 internal_number);
-extern void  llvm_direct_random_array_set(int32 addr);
-extern int32 llvm_direct_random_array_take(void);
 extern char *llvm_current_routine_name(void);
 extern int   llvm_codegen_available(void);
 extern int   llvm_pipeline_routine(void);
@@ -2297,11 +2295,8 @@ extern void  llvm_direct_routine_finish(int embedded_flag,
 extern void  llvm_direct_routine_abandon(void);
 extern void  llvm_direct_reject(const char *reason);
 extern int   llvm_direct_can_generate(void);
-extern void  llvm_direct_suspend(void);
-extern void  llvm_direct_resume(void);
 extern void  llvm_direct_note_statement(int statement_code);
 extern void  llvm_direct_code_bytes(int32 index);
-extern int   llvm_parser_writer_flipped(void);
 extern int   llvm_direct_is_parser_writer(void);
 typedef void *llvm_direct_value;
 typedef void *llvm_direct_block;
@@ -2332,10 +2327,7 @@ extern llvm_direct_value llvm_direct_store_global_value(int destination,
                  llvm_direct_value value);
 extern void  llvm_direct_adjust_variable(int variable, int amount);
 extern void  llvm_direct_return_value(llvm_direct_value value);
-extern void  llvm_direct_store_local_constant(int destination, int32 value);
-extern void  llvm_direct_store_local(int destination, int source);
 extern void  llvm_direct_return_constant(int32 value);
-extern void  llvm_direct_return_local(int source);
 extern void  llvm_direct_jump(int label);
 extern void  llvm_direct_bind_label(int label);
 extern void  llvm_direct_resolve_label(int label, int used);
@@ -2380,6 +2372,10 @@ extern int   asm_parser_take_sequence_point(void);
 extern void  asm_parser_note_opcode(int terminates_flow);
 extern void  asm_parser_note_branch(int32 label);
 extern void  asm_parser_note_label(void);
+extern void asm_parser_statement_boundary(void);
+extern void asm_parser_note_flow_end(void);
+extern void asm_parser_warn_unreachable(void);
+extern int  asm_parser_label_is_dead(int n);
 
 extern void print_operand(const assembly_operand *o, int annotate);
 extern char *variable_name(int32 i);

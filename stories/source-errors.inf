@@ -1,0 +1,11 @@
+! Every error here must be reported exactly as upstream does, with nothing
+! added by the backend.
+
+[ BadJump val;
+    if (0) { .Lab; print "in"; }
+    if (val == 1) jump Lab;
+    return val;
+];
+[ BadName; undefined_thing(3); undeclared = 4; ];
+[ AfterError; font on; return 1; return 2; ];
+[ Main; BadJump(); BadName(); AfterError(); ];

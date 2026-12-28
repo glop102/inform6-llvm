@@ -35,9 +35,7 @@ static LLVMModuleRef  llmod;        /* the one module holding every routine  */
 static FILE *dump_file;             /* diagnostics dump, opened lazily       */
 
 static int no_routines_direct;
-static int no_routines_direct_fallback;
-static int no_routines_direct_build_failed;  /* rejected before lowering     */
-static int no_routines_direct_lower_failed;  /* built IR the lowerer refused */
+static int no_routines_rejected;    /* could not be compiled               */
 
 static int llvm_diagnostics_enabled(void)
 {
@@ -86,11 +84,10 @@ typedef struct routine_unit_s {
     int            local_count;
     LLVMBasicBlockRef *labels;
     int            label_count;
-    LLVMBasicBlockRef *entered;   /* parser-state model: blocks classic's
-                                     stream actually transfers into (branch
-                                     targets and decided folds)             */
+    LLVMBasicBlockRef *entered;   /* blocks reachable source code transfers
+                                     into (branch targets and the decided
+                                     side of folded constant conditions)    */
     int            entered_count, entered_cap;
-    int            suspended;
     const char    *reason;
     LLVMValueRef  *symstack;
     int            symstack_cap;
@@ -98,8 +95,6 @@ typedef struct routine_unit_s {
     int            spilled;      /* values our code left on the real stack */
     int            stack_entry;  /* C0 routine: sp operands are real ops    */
     int            routine_symbol;
-    int            model_unreach; /* parser-state model: execution cannot
-                                     reach the current source position      */
 } routine_unit;
 
 /* The one routine currently being built. */
@@ -111,100 +106,42 @@ static LLVMValueRef direct_opaque_call_ex(const char *name,
 static int direct_symstack_spill(void);
 
 /* ------------------------------------------------------------------------- */
-/*   The parser-state model and the single-writer flip                        */
+/*   Parser-visible reachability                                              */
 /*                                                                            */
 /*   The parser reads two pieces of assembler state while still parsing the   */
 /*   rest of the routine: execution_never_reaches_here (implicit returns,     */
 /*   unreachable-statement handling) and labeluse[] (materializing forward    */
-/*   labels). Today classic generation writes both as a side effect of each   */
-/*   suppressed instruction (shadow_note_instruction in asm.c). To remove     */
-/*   classic generation, the direct backend must be able to answer the same   */
-/*   questions from its own build, so it maintains a parallel model here:     */
+/*   labels). While a routine is building, this module is the only writer of  */
+/*   both: returns, jumps and noreturn opcodes make the position unreachable, */
+/*   binding a label or an entered continuation block makes it reachable, and */
+/*   each reachable branch to a source label counts as a use.                 */
 /*                                                                            */
-/*   - model_unreach mirrors classic's rule (Rf opcodes make the position     */
-/*     unreachable, label definitions make it reachable) driven by direct     */
-/*     events: returns, jumps and noreturn opcodes set it; binding a label    */
-/*     or a continuation block clears it.                                     */
-/*   - label_branched[] answers "was source label L the target of an          */
-/*     explicit branch" (classic's labeluse[] is read only as a boolean at    */
-/*     parse time; the exact counts matter only to the emission-time          */
-/*     recount, which the replay rebuilds from scratch).                      */
-/*                                                                            */
-/*   Sequence points are deliberately out of scope: they only feed shadow     */
-/*   event snapshots, and debug builds never capture.                         */
-/*                                                                            */
-/*   The model is CROSS-CHECKED against the classic-written globals at the    */
-/*   parser's real decision points -- statement dispatch, forward-label       */
-/*   resolution, and the routine-end fallthrough decision. Any mismatch       */
-/*   prints a loud diagnostic line the tests assert absent.                   */
-/*                                                                            */
-/*   The flip is the DEFAULT: while the direct build is active, classic's     */
-/*   bookkeeping writes (shadow_note_instruction and asm_parser_note_label)   */
-/*   are disabled and the model writes the globals instead. Shadow retention  */
-/*   is forced off in that mode -- the shadow event snapshots assume          */
-/*   classic-timed writes, so a fallback replay would be unsound -- which     */
-/*   makes any remaining fallback a compile error.                            */
-/*   I6_LLVM_PARSER_WRITER=classic restores the classic writer (and with it   */
-/*   the shadow stream and graceful fallback); the cross-check runs in that   */
-/*   mode, and the tests pin both writers byte-identical.                     */
+/*   Reachability here is the source language's notion, which folds literal   */
+/*   constant conditions; the IR keeps both sides of those. Code the parser   */
+/*   considers unreachable may therefore still be built, for LLVM to delete.  */
+/*   It must not mark anything as used or reachable.                          */
 /* ------------------------------------------------------------------------- */
 
-static int crosscheck_mismatches;
-
-/* Is the writer flipped (the default)? I6_LLVM_PARSER_WRITER=classic
-   restores classic generation as the parser-state writer, which also
-   restores the shadow stream and graceful fallback -- needed by any
-   story still using an unrepresented construct (box, raw code bytes). */
-extern int llvm_parser_writer_flipped(void)
-{
-    static int cached = -1;
-    if (cached < 0) {
-        const char *v = getenv("I6_LLVM_PARSER_WRITER");
-        cached = !(v && strcmp(v, "classic") == 0);
-    }
-    return cached;
-}
-
-/* Is the direct backend the parser-state writer right now? TRUE only in
-   flip mode while a routine is actively building; on rejection or between
-   routines the classic stubs resume writing. */
+/* Is the direct backend the parser-state writer right now? After a
+   rejection, and between routines, asm.c keeps the state instead. */
 extern int llvm_direct_is_parser_writer(void)
 {
-    return llvm_parser_writer_flipped()
-        && direct_ru.state == DIRECT_BUILDING && !direct_ru.suspended;
-}
-
-/* Push the model into the parser-visible global (flip mode only). A
-   transition to reachable clears every bit, as asm_parser_note_label
-   does; while unreachable, the parser-owned NOWARN/ENTIRE bits are
-   preserved. */
-static void direct_writer_sync(void)
-{
-    if (!llvm_direct_is_parser_writer())
-        return;
-    if (!direct_ru.model_unreach)
-        execution_never_reaches_here = EXECSTATE_REACHABLE;
-    else if (!execution_never_reaches_here)
-        execution_never_reaches_here = EXECSTATE_UNREACHABLE;
+    return direct_ru.state == DIRECT_BUILDING;
 }
 
 static void direct_model_close(void)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
-        return;
-    direct_ru.model_unreach = TRUE;
-    direct_writer_sync();
+    if (direct_ru.state == DIRECT_BUILDING)
+        asm_parser_note_flow_end();
 }
 
 static void direct_model_open(void)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
-        return;
-    direct_ru.model_unreach = FALSE;
-    direct_writer_sync();
+    if (direct_ru.state == DIRECT_BUILDING)
+        asm_parser_note_label();
 }
 
-/* Is bb in the classically-entered set? */
+/* Does reachable code transfer into bb? */
 static int direct_model_entered(LLVMBasicBlockRef bb)
 {
     int i;
@@ -214,14 +151,15 @@ static int direct_model_entered(LLVMBasicBlockRef bb)
     return FALSE;
 }
 
-/* Record that classic's stream transfers into bb (a branch target, or
-   the decided side of a folded constant condition). If bb is a source
-   label's block, this is also the labeluse[] boolean; in flip mode the
-   real counter is fed here, as classic's branches feed it today. */
+/* Record that control transfers into bb (a branch target, or the decided
+   side of a folded constant condition). If bb is a source label's block,
+   this is also a use of the label. Branches out of unreachable code do not
+   count. */
 static void direct_model_branch_block(LLVMBasicBlockRef bb)
 {
     int i;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended || !bb)
+    if (direct_ru.state != DIRECT_BUILDING || !bb
+        || execution_never_reaches_here)
         return;
     if (!direct_model_entered(bb)) {
         if (direct_ru.entered_count >= direct_ru.entered_cap) {
@@ -235,7 +173,7 @@ static void direct_model_branch_block(LLVMBasicBlockRef bb)
         }
         direct_ru.entered[direct_ru.entered_count++] = bb;
     }
-    if (llvm_direct_is_parser_writer() && direct_ru.labels)
+    if (direct_ru.labels)
         for (i = 0; i < direct_ru.label_count; i++)
             if (direct_ru.labels[i] == bb) {
                 asm_parser_note_branch(i);
@@ -246,34 +184,10 @@ static void direct_model_branch_block(LLVMBasicBlockRef bb)
 /* Record an explicit branch to source label n. */
 static void direct_model_branch_label(int n)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
     if (n >= 0 && n < direct_ru.label_count && direct_ru.labels)
         direct_model_branch_block(direct_ru.labels[n]);
-}
-
-static void crosscheck_report(const char *site, int classic, int model)
-{
-    crosscheck_mismatches++;
-    if (crosscheck_mismatches <= 25)
-        printf("LLVM: parser-crosscheck mismatch routine=%s site=%s "
-               "classic=%d direct=%d\n",
-            llvm_current_routine_name(), site, classic, model);
-}
-
-/* Compare the model against the classic-written state. Runs only while
-   the classic stubs are the writer -- in flip mode the globals ARE the
-   model, so there is nothing independent to compare. */
-static void direct_crosscheck_reach(const char *site)
-{
-    int classic;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
-        return;
-    if (llvm_parser_writer_flipped())
-        return;
-    classic = (execution_never_reaches_here != 0);
-    if (classic != (direct_ru.model_unreach != 0))
-        crosscheck_report(site, classic, direct_ru.model_unreach != 0);
 }
 
 /* Escalate the routine to real-stack mode mid-build: once every
@@ -696,7 +610,7 @@ static void direct_dispose_ir(void)
 
 extern void llvm_direct_reject(const char *reason)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
     direct_ru.reason = reason;
     direct_dispose_ir();
@@ -709,10 +623,8 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
     (void)embedded_flag;
     direct_ru.state = DIRECT_INACTIVE;
     direct_ru.reason = NULL;
-    direct_ru.suspended = 0;
     direct_ru.symstack_depth = 0;
     direct_ru.spilled = 0;
-    direct_ru.model_unreach = FALSE;   /* routine entry is reachable */
     /* Stack-argument (C0) routines: the header pops the caller's count
        into _vararg_count (local 1, so param 0 models it like any other
        initial local value) and the arguments stay on the VM stack, so
@@ -772,12 +684,6 @@ extern void llvm_direct_routine_finish(int embedded_flag,
     LLVMBasicBlockRef bb;
     if (direct_ru.state != DIRECT_BUILDING)
         return;
-    /* The implicit-return decision: classic answered from
-       execution_never_reaches_here before emitting the return. */
-    if (!direct_ru.suspended && !llvm_parser_writer_flipped()
-        && (fallthrough_reachable != 0) != (direct_ru.model_unreach == 0))
-        crosscheck_report("routine-end", fallthrough_reachable != 0,
-            direct_ru.model_unreach == 0);
     bb = LLVMGetInsertBlock(direct_ru.bld);
     if (fallthrough_reachable) {
         if (!bb || LLVMGetBasicBlockTerminator(bb)) {
@@ -812,9 +718,8 @@ extern void llvm_direct_routine_finish(int embedded_flag,
 extern void llvm_direct_routine_abandon(void)
 {
     if (LLVM_CODEGEN && direct_ru.state != DIRECT_INACTIVE) {
-        no_routines_direct_fallback++;
         if (llvm_diagnostics_enabled())
-            printf("LLVM-BACKEND\tname=%s\tbackend=classic-fallback"
+            printf("LLVM-BACKEND\tname=%s\tbackend=none"
                    "\tstage=direct-abandon\tinput=-1\temitted=-1"
                    "\treason=source-errors\n",
                 llvm_current_routine_name());
@@ -827,7 +732,7 @@ extern void llvm_direct_routine_abandon(void)
 static int direct_can_emit(void)
 {
     LLVMBasicBlockRef bb;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return FALSE;
     bb = LLVMGetInsertBlock(direct_ru.bld);
     if (!bb || LLVMGetBasicBlockTerminator(bb)) {
@@ -842,7 +747,7 @@ static int direct_can_emit(void)
 extern int llvm_direct_can_generate(void)
 {
     LLVMBasicBlockRef bb;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return FALSE;
     bb = LLVMGetInsertBlock(direct_ru.bld);
     if (!bb)
@@ -850,18 +755,6 @@ extern int llvm_direct_can_generate(void)
     if (!LLVMGetBasicBlockTerminator(bb))
         return TRUE;
     return !execution_never_reaches_here;
-}
-
-extern void llvm_direct_suspend(void)
-{
-    if (direct_ru.state == DIRECT_BUILDING)
-        direct_ru.suspended++;
-}
-
-extern void llvm_direct_resume(void)
-{
-    if (direct_ru.state == DIRECT_BUILDING && direct_ru.suspended > 0)
-        direct_ru.suspended--;
 }
 
 static LLVMValueRef direct_global_var(int32 index)
@@ -1200,39 +1093,6 @@ extern void llvm_direct_adjust_variable(int variable, int amount)
     LLVMBuildStore(direct_ru.bld, value, pointer);
 }
 
-/* Word arrays built by the direct generator for multi-argument
-   random(), queued for classic generation of the same expression tree
-   to reuse instead of building duplicates. Direct build strictly
-   precedes classic generation per statement, and an aborted direct
-   build stops before pushing, so consumption stays aligned. */
-static int32 *direct_random_arrays;
-static int direct_random_array_count, direct_random_array_cap;
-
-extern void llvm_direct_random_array_set(int32 addr)
-{
-    if (direct_random_array_count >= direct_random_array_cap) {
-        int nc = direct_random_array_cap ? direct_random_array_cap * 2 : 16;
-        int32 *n = realloc(direct_random_arrays, (size_t)nc * sizeof(*n));
-        if (!n)
-            fatalerror("Out of memory growing random array queue");
-        direct_random_arrays = n;
-        direct_random_array_cap = nc;
-    }
-    direct_random_arrays[direct_random_array_count++] = addr;
-}
-
-extern int32 llvm_direct_random_array_take(void)
-{
-    int i;
-    int32 addr;
-    if (direct_random_array_count == 0) return -1;
-    addr = direct_random_arrays[0];
-    for (i = 1; i < direct_random_array_count; i++)
-        direct_random_arrays[i - 1] = direct_random_arrays[i];
-    direct_random_array_count--;
-    return addr;
-}
-
 /* Anything still pending on the symbolic stack dies with the call
    frame, exactly as classic's physically pushed values would. */
 static void direct_discard_symstack(void)
@@ -1251,9 +1111,8 @@ extern void llvm_direct_return_value(llvm_direct_value value)
 
 extern void llvm_direct_note_statement(int statement_code)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
-    direct_crosscheck_reach("statement");
     if (statement_code != RETURN_CODE && statement_code != BOX_CODE
         && statement_code != RTRUE_CODE
         && statement_code != RFALSE_CODE && statement_code != JUMP_CODE
@@ -1272,49 +1131,11 @@ extern void llvm_direct_note_statement(int statement_code)
         llvm_direct_reject("unsupported statement");
 }
 
-extern void llvm_direct_store_local_constant(int destination, int32 value)
-{
-    if (!direct_can_emit()) return;
-    if (destination < 1 || destination > direct_ru.local_count) {
-        llvm_direct_reject("invalid local assignment");
-        return;
-    }
-    LLVMBuildStore(direct_ru.bld, LLVMConstInt(i32t, (uint32_t)value, FALSE),
-        direct_ru.locals[destination]);
-}
-
-extern void llvm_direct_store_local(int destination, int source)
-{
-    LLVMValueRef value;
-    if (!direct_can_emit()) return;
-    if (destination < 1 || destination > direct_ru.local_count
-        || source < 1 || source > direct_ru.local_count) {
-        llvm_direct_reject("invalid local assignment");
-        return;
-    }
-    value = LLVMBuildLoad2(direct_ru.bld, i32t, direct_ru.locals[source], "value");
-    LLVMBuildStore(direct_ru.bld, value, direct_ru.locals[destination]);
-}
-
 extern void llvm_direct_return_constant(int32 value)
 {
     if (!direct_can_emit()) return;
     direct_discard_symstack();
     LLVMBuildRet(direct_ru.bld, LLVMConstInt(i32t, (uint32_t)value, FALSE));
-    direct_model_close();
-}
-
-extern void llvm_direct_return_local(int source)
-{
-    LLVMValueRef value;
-    if (!direct_can_emit()) return;
-    if (source < 1 || source > direct_ru.local_count) {
-        llvm_direct_reject("invalid local return");
-        return;
-    }
-    value = LLVMBuildLoad2(direct_ru.bld, i32t, direct_ru.locals[source], "value");
-    direct_discard_symstack();
-    LLVMBuildRet(direct_ru.bld, value);
     direct_model_close();
 }
 
@@ -1344,14 +1165,14 @@ static LLVMBasicBlockRef direct_label_block(int label)
 
 extern llvm_direct_block llvm_direct_new_block(void)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return NULL;
     return LLVMAppendBasicBlockInContext(llctx, direct_ru.fn, "control");
 }
 
 extern llvm_direct_block llvm_direct_source_block(int label)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return NULL;
     return direct_label_block(label);
 }
@@ -1359,7 +1180,7 @@ extern llvm_direct_block llvm_direct_source_block(int label)
 extern void llvm_direct_bind_block(llvm_direct_block block)
 {
     LLVMBasicBlockRef current;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended || !block)
+    if (direct_ru.state != DIRECT_BUILDING || !block)
         return;
     current = LLVMGetInsertBlock(direct_ru.bld);
     if (current && !LLVMGetBasicBlockTerminator(current))
@@ -1368,7 +1189,7 @@ extern void llvm_direct_bind_block(llvm_direct_block block)
     /* Classic reaches this position by falling through (model open) or
        because its stream transfers here; a continuation only entered
        through folded-away branches stays unreachable. */
-    if (!direct_ru.model_unreach || direct_model_entered(block))
+    if (!execution_never_reaches_here || direct_model_entered(block))
         direct_model_open();
 }
 
@@ -1428,7 +1249,7 @@ extern void llvm_direct_branch_leaf(const assembly_operand *leaf,
 
 extern llvm_direct_block llvm_direct_current_block(void)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return NULL;
     return LLVMGetInsertBlock(direct_ru.bld);
 }
@@ -1464,7 +1285,7 @@ extern void llvm_direct_phi_add(llvm_direct_value phi,
 {
     LLVMValueRef v = value;
     LLVMBasicBlockRef b = block;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended
+    if (direct_ru.state != DIRECT_BUILDING
         || !phi || !value || !block)
         return;
     LLVMAddIncoming(phi, &v, &b, 1);
@@ -1501,7 +1322,7 @@ extern void llvm_direct_jump(int label)
 extern void llvm_direct_bind_label(int label)
 {
     LLVMBasicBlockRef current, target;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
     if (!direct_symstack_spill()) return;
     target = direct_label_block(label);
@@ -1510,24 +1331,18 @@ extern void llvm_direct_bind_label(int label)
     if (current && !LLVMGetBasicBlockTerminator(current))
         LLVMBuildBr(direct_ru.bld, target);
     LLVMPositionBuilderAtEnd(direct_ru.bld, target);
-    direct_model_open();
+    /* A label inside a wholly unreachable statement that nothing has
+       jumped to does not make its position reachable. */
+    if (!asm_parser_label_is_dead(label))
+        direct_model_open();
 }
 
 extern void llvm_direct_resolve_label(int label, int used)
 {
     LLVMBasicBlockRef target;
     LLVMBuilderRef builder;
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
-    /* The shared materialization decision: classic answered from
-       labeluse[], the model from its own branch tracking. */
-    if (!llvm_parser_writer_flipped()) {
-        int model = (label >= 0 && label < direct_ru.label_count
-            && direct_ru.labels
-            && direct_model_entered(direct_ru.labels[label]));
-        if ((used != 0) != model)
-            crosscheck_report("forward-label", used != 0, model);
-    }
     if (used) {
         llvm_direct_bind_label(label);
         return;
@@ -2142,7 +1957,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
    straddle pending symbolic stack values; see the empty-stack rule. */
 extern void llvm_direct_note_control_flow(void)
 {
-    if (direct_ru.state != DIRECT_BUILDING || direct_ru.suspended)
+    if (direct_ru.state != DIRECT_BUILDING)
         return;
     (void)direct_symstack_spill();
 }
@@ -2262,24 +2077,22 @@ static void report_backend(const char *backend, const char *stage,
         llvm_current_routine_name(), backend, stage, insts_in, insts_out);
 }
 
-static void direct_fallback(const char *stage, const char *detail)
+/* Report that the current routine cannot be compiled. There is no other
+   Glulx code generator to hand it to, so this is a compile error. */
+static void direct_failed(const char *stage, const char *detail)
 {
     const char *p = detail ? detail : "unknown";
-    no_routines_direct_fallback++;
-    if (strcmp(stage, "direct-lower") == 0)
-        no_routines_direct_lower_failed++;
-    else
-        no_routines_direct_build_failed++;
+    no_routines_rejected++;
     if (llvm_diagnostics_enabled()) {
-        printf("LLVM-BACKEND\tname=%s\tbackend=classic-fallback\tstage=%s"
+        printf("LLVM-BACKEND\tname=%s\tbackend=rejected\tstage=%s"
                "\tinput=-1\temitted=-1\treason=",
             llvm_current_routine_name(), stage);
         for (; *p; p++)
             putchar((*p == '\t' || *p == '\n' || *p == '\r') ? ' ' : *p);
         putchar('\n');
-        printf("! LLVM direct: bailed on %s: %s\n",
-            llvm_current_routine_name(), detail ? detail : "unknown");
     }
+    error_fmt("Routine \"%s\" cannot be compiled for Glulx (%s: %s)",
+        llvm_current_routine_name(), stage, detail ? detail : "unknown");
     direct_dispose_ir();
     direct_ru.state = DIRECT_INACTIVE;
     direct_ru.reason = NULL;
@@ -2288,7 +2101,7 @@ static void direct_fallback(const char *stage, const char *detail)
 /* The per-routine pipeline: verify the function, run LLVM's function
    passes over it, legalize the result into shapes the lowerer accepts,
    and lower it into the event buffer. Returns FALSE with a stage/reason
-   on any failure, leaving fallback logging to the caller. */
+   on any failure, having reported the error. */
 static int process_direct_routine(void)
 {
     const char *stage = NULL, *why = NULL;
@@ -2333,7 +2146,7 @@ static int process_direct_routine(void)
         }
     }
     if (!ok) {
-        direct_fallback(stage, why);
+        direct_failed(stage, why);
         return FALSE;
     }
     report_backend("direct", "lower", insts_in, insts_out);
@@ -2347,19 +2160,17 @@ static int process_direct_routine(void)
     return TRUE;
 }
 
-/* Verify, optimize, and lower the directly generated routine. Returns
-   TRUE when lowering succeeded and the event buffer holds the lowered
-   stream; FALSE when asm.c must replay the front-end shadow stream
-   instead. Either way the buffer is replayed through the classic
-   encoder by asm.c. */
+/* Verify, optimize, and lower the routine just built. TRUE when the event
+   buffer holds the lowered stream for asm.c to encode; FALSE when there is
+   no code for this routine, in which case an error has been reported. */
 extern int llvm_pipeline_routine(void)
 {
     if (direct_ru.state == DIRECT_READY)
         return process_direct_routine();
     if (direct_ru.state == DIRECT_REJECTED)
-        direct_fallback("direct-build", direct_ru.reason);
+        direct_failed("direct-build", direct_ru.reason);
     else if (direct_ru.state == DIRECT_BUILDING)
-        direct_fallback("direct-finish", "builder was not finalized");
+        direct_failed("direct-finish", "builder was not finalized");
     return FALSE;
 }
 
@@ -2368,22 +2179,20 @@ extern int llvm_pipeline_routine(void)
    time. Its function stays in the shared module, tracked in a retained
    array keyed by handle, and the build state resets so the next routine
    builds cleanly. At end of pass asm.c restores each handle and runs the
-   normal pipeline. Rejected/absent IR retains nothing (-1); the routine
-   then replays its shadow stream. */
+   normal pipeline. A routine without usable IR retains nothing (-1). */
 static routine_unit *retained_units;
 static int retained_unit_count, retained_unit_cap;
 
 extern int llvm_retain_direct_routine(int routine_symbol)
 {
     if (direct_ru.state != DIRECT_READY) {
-        /* No lowerable IR: log the build fallback now so end-of-pass
-           totals are right. The routine's captured shadow stream is
-           replayed at end of pass. A classic (INACTIVE) routine had no
-           direct attempt and was already noted, so it logs nothing. */
+        /* Report a rejection now, while the source position is still at
+           the routine. An INACTIVE routine was abandoned because of
+           source errors, which have already been reported. */
         if (direct_ru.state == DIRECT_REJECTED)
-            direct_fallback("direct-build", direct_ru.reason);
+            direct_failed("direct-build", direct_ru.reason);
         else if (direct_ru.state == DIRECT_BUILDING)
-            direct_fallback("direct-finish", "builder was not finalized");
+            direct_failed("direct-finish", "builder was not finalized");
         return -1;
     }
     if (retained_unit_count >= retained_unit_cap) {
@@ -2440,27 +2249,12 @@ extern void llvm_codegen_free(void)
     free(unm_globals); unm_globals = NULL;
     unm_node_cap = unm_tag_cap = unm_global_cap = 0;
     unm_node_count = unm_global_count = 0;
-    free(direct_random_arrays);
-    direct_random_arrays = NULL;
-    direct_random_array_cap = direct_random_array_count = 0;
-    if (no_routines_direct || no_routines_direct_fallback) {
-        printf("LLVM: backends direct=%d fallback=%d\n",
-            no_routines_direct, no_routines_direct_fallback);
-    }
-    if (no_routines_direct_build_failed || no_routines_direct_lower_failed) {
-        printf("LLVM: direct fallbacks build=%d lower=%d\n",
-            no_routines_direct_build_failed,
-            no_routines_direct_lower_failed);
-    }
-    if (crosscheck_mismatches) {
-        printf("LLVM: parser-crosscheck mismatches=%d\n",
-            crosscheck_mismatches);
-    }
-    crosscheck_mismatches = 0;
+    if (llvm_diagnostics_enabled()
+        && (no_routines_direct || no_routines_rejected))
+        printf("LLVM: backends direct=%d rejected=%d\n",
+            no_routines_direct, no_routines_rejected);
     no_routines_direct = 0;
-    no_routines_direct_fallback = 0;
-    no_routines_direct_build_failed = 0;
-    no_routines_direct_lower_failed = 0;
+    no_routines_rejected = 0;
     if (dump_file) {
         fclose(dump_file);
         dump_file = NULL;

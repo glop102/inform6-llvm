@@ -38,13 +38,8 @@ extern void llvm_direct_routine_abandon(void)
 }
 
 extern void llvm_direct_reject(const char *reason) { (void)reason; }
-extern void llvm_direct_random_array_set(int32 addr) { (void)addr; }
-extern int32 llvm_direct_random_array_take(void) { return -1; }
 extern int llvm_direct_can_generate(void) { return FALSE; }
-extern void llvm_direct_suspend(void) { }
-extern int llvm_parser_writer_flipped(void) { return FALSE; }
 extern int llvm_direct_is_parser_writer(void) { return FALSE; }
-extern void llvm_direct_resume(void) { }
 extern void llvm_direct_note_statement(int statement_code)
 { (void)statement_code; }
 extern llvm_direct_value llvm_direct_constant(int32 value, int marker,
@@ -88,12 +83,7 @@ extern llvm_direct_value llvm_direct_store_global_value(int destination,
 extern void llvm_direct_adjust_variable(int variable, int amount)
 { (void)variable; (void)amount; }
 extern void llvm_direct_return_value(llvm_direct_value value) { (void)value; }
-extern void llvm_direct_store_local_constant(int destination, int32 value)
-{ (void)destination; (void)value; }
-extern void llvm_direct_store_local(int destination, int source)
-{ (void)destination; (void)source; }
 extern void llvm_direct_return_constant(int32 value) { (void)value; }
-extern void llvm_direct_return_local(int source) { (void)source; }
 extern void llvm_direct_jump(int label) { (void)label; }
 extern void llvm_direct_bind_label(int label) { (void)label; }
 extern void llvm_direct_resolve_label(int label, int used)

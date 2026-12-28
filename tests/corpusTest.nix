@@ -56,13 +56,9 @@ writeShellApplication {
     fail=0
 
     check_coverage() {
-        if ! grep -aqE '^LLVM: backends direct=[0-9]+ fallback=0$' "$2/compile.log"; then
+        if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' "$2/compile.log"; then
             echo "FAIL  corpus ($1 did not compile entirely through LLVM)"
             grep -a '^LLVM: ' "$2/compile.log" || true
-            fail=1
-        fi
-        if grep -aq $'backend=classic\t' "$2/compile.log"; then
-            echo "FAIL  corpus ($1 has a routine that opted out of LLVM)"
             fail=1
         fi
     }

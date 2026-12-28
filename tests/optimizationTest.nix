@@ -43,7 +43,7 @@ writeShellApplication {
         fail=1
     fi
 
-    if ! grep -aqE '^LLVM: backends direct=[0-9]+ fallback=0$' ${compileLog}; then
+    if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' ${compileLog}; then
         echo "FAIL  optimization (a routine did not use the LLVM backend)"
         fail=1
     fi
