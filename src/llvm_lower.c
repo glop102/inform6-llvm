@@ -14,7 +14,8 @@
 /*   branched on, and how to spell operations Glulx has no opcode for.       */
 /*                                                                           */
 /*   Every SSA value lives in a Glulx local slot, or in an Inform global     */
-/*   which holds the same value anyway. Values which are never needed at the */
+/*   which holds the same value anyway, or on the VM stack from where it is   */
+/*   computed to its only use. Values which are never needed at the          */
 /*   same time can share a slot. A phi and the values flowing into it share  */
 /*   one whenever they can, because then there is nothing to copy.           */
 /*                                                                           */
@@ -44,6 +45,7 @@
 typedef enum valkind_e {
     VK_SLOT,        /* value lives in a Glulx local slot                    */
     VK_GLOBAL,      /* value is read from an i6 variable at each use        */
+    VK_STACK,       /* value is pushed when computed, popped by its user    */
     VK_FUSED,       /* part of the condition its only user tests            */
     VK_ALIAS,       /* same runtime representation as another value         */
     VK_SKIP         /* no runtime representation (i6.sym calls, void        */
@@ -67,6 +69,10 @@ typedef struct valinfo_s {
                             /*   one the result is put in (VK_GLOBAL)       */
     int effects;            /* FX_ flags, for calls                         */
     int omit;               /* emit nothing for this load or store          */
+    int uses_stack;         /* the VM stack is not the same after it        */
+    int lowest;             /* the first value on the stack which this      */
+                            /*   pops, as an index into vals[]              */
+    int swap;               /* take the two operands in the other order     */
     int pos;                /* where it is defined (see "Liveness")         */
     int blk;                /* index of containing block                    */
     int first_read;         /* index into reads[], or -1                    */
@@ -123,7 +129,7 @@ static LLVMValueRef cur_fn;
 static int   n_params;
 static int   has_homes;      /* has locals kept in memory (see home_index) */
 static int   has_raw_code;   /* contains code bytes, which may name slots  */
-static int   has_catch;      /* contains a @catch: share no slots           */
+static int   has_catch;      /* contains a @catch                           */
 static int   next_slot;      /* next free local slot                        */
 static int   n_slots;        /* how many the frame needs: the interpreter   */
                              /*   drops arguments which do not fit          */
@@ -270,7 +276,8 @@ static valinfo *underlying(LLVMValueRef v)
 
 /* Does the value have a place of its own at runtime? */
 static int has_place(const valinfo *vi)
-{   return vi->kind == VK_SLOT || vi->kind == VK_GLOBAL;
+{   return vi->kind == VK_SLOT || vi->kind == VK_GLOBAL
+        || vi->kind == VK_STACK;
 }
 
 /* Is v part of the condition its user tests, instead of a value? */
@@ -459,6 +466,68 @@ static int parse_verbatim_name(const char *name, int32 *opnum, int32 *code,
     return TRUE;
 }
 
+/* An opaque Glulx opcode call: "i6.<opcode>", perhaps with a suffix. */
+typedef struct opaque_s {
+    int32 opnum;            /* negative if there is no such opcode          */
+    int flags;
+    int n_operands;
+    int n_src;              /* operands read, not counting those below      */
+    int has_stack;          /* ".s": any more arguments go on the VM stack  */
+    int is_branch;          /* ".br": the result is whether it branches     */
+    int is_ss2;             /* ".ss2": pushes its two results               */
+} opaque;
+
+static opaque parse_opaque_name(const char *name)
+{
+    opaque o;
+    char base[64];
+    size_t len = strlen(name + 3);
+
+    memset(&o, 0, sizeof(o));
+    o.opnum = -1;
+    if (len >= sizeof(base)) return o;
+    strcpy(base, name + 3);
+    if (len > 4 && strcmp(base + len - 4, ".ss2") == 0) {
+        o.is_ss2 = TRUE;
+        base[len - 4] = 0;
+    }
+    else if (len > 3 && strcmp(base + len - 3, ".br") == 0) {
+        o.is_branch = TRUE;
+        base[len - 3] = 0;
+    }
+    else if (len > 2 && strcmp(base + len - 2, ".s") == 0) {
+        o.has_stack = TRUE;
+        base[len - 2] = 0;
+    }
+    o.opnum = glulx_opcode_by_name(base);
+    if (o.opnum < 0) return o;
+    o.flags = glulx_opcode_flags(o.opnum);
+    o.n_operands = glulx_opcode_operand_count(o.opnum);
+    o.n_src = o.n_operands - ((o.flags & OPFLAG_BRANCH) ? 1 : 0);
+    if (o.is_ss2) o.n_src -= 2;
+    else if (o.flags & OPFLAG_STORE) o.n_src -= 1;
+    return o;
+}
+
+/* Does the call do more with the VM stack than to take the arguments listed?
+   An opcode which calls something is told how many there are. In a routine
+   which uses the stack explicitly, they can be there already. */
+static int opaque_uses_stack(LLVMValueRef call, const opaque *o)
+{
+    LLVMValueRef count;
+    switch (o->opnum) {
+    case stkcount_gc: case stkpeek_gc: case stkswap_gc: case stkroll_gc:
+    case stkcopy_gc:
+        return TRUE;
+    case call_gc: case tailcall_gc: case glk_gc:
+        count = LLVMGetOperand(call, 1);
+        return !LLVMIsAConstantInt(count) || const_int_value(count)
+            != (int)LLVMGetNumArgOperands(call) - o->n_src;
+    default:
+        return FALSE;
+    }
+}
+
 /* The effects of calling a function on RAM and the i6 variables, according to
    its "memory" attribute: a Ref (1) and a Mod (2) bit for each of several
    kinds of memory. The second kind is memory inaccessible to the program. */
@@ -495,6 +564,9 @@ static void classify(LLVMValueRef in, valinfo *vi)
     vi->var = NULL;
     vi->effects = 0;
     vi->omit = FALSE;
+    vi->uses_stack = FALSE;
+    vi->lowest = n_vals;
+    vi->swap = FALSE;
     vi->first_read = -1;
 
     switch (opc) {
@@ -692,11 +764,13 @@ static void classify(LLVMValueRef in, valinfo *vi)
 
             if (strcmp(name, "i6.stkpush") == 0) {
                 /* A symbolic stack value spilled to the real stack. */
+                vi->uses_stack = TRUE;
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("stkpush arg count");
                 return;
             }
             if (strcmp(name, "i6.stkpop") == 0) {
+                vi->uses_stack = TRUE;
                 if (LLVMGetNumArgOperands(in) != 0)
                     lfail("stkpop arg count");
                 if (LLVMGetFirstUse(in))
@@ -716,6 +790,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 valinfo *tok;
                 const char *tokname;
                 has_catch = TRUE;
+                vi->uses_stack = TRUE;      /* a throw comes back to it */
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("catchflag arg count");
                 if (lower_failed) return;
@@ -731,6 +806,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
             }
             if (name_has_prefix(name, "i6.codebytes.")) {
                 has_raw_code = TRUE;
+                vi->uses_stack = TRUE;
                 /* A raw code-byte blob anchor: no operands, no value. */
                 if (LLVMGetNumArgOperands(in) != 0)
                     lfail("codebytes arg count");
@@ -743,6 +819,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
                     vforms, &vbr)) {
                     int expect = 0, j;
                     if (vopnum == -2) return;  /* lfailed */
+                    vi->uses_stack = TRUE;
                     if ((int)strlen(vforms) + (vbr ? 1 : 0) > 8) {
                         lfail("verbatim operand count exceeds encoder limit");
                         return;
@@ -761,49 +838,23 @@ static void classify(LLVMValueRef in, valinfo *vi)
             }
             if (name_has_prefix(name, "i6.")) {
                 /* An opaque Glulx opcode. Validate the name and shape. */
-                char base[64];
-                size_t blen = strlen(name + 3);
-                int has_stack = FALSE, is_branch = FALSE, is_ss2 = FALSE;
-                int32 opnum;
-                int flags, opct, n_src, nargs;
-
-                if (blen >= sizeof(base)) { lfail("opcode name too long"); return; }
-                strcpy(base, name + 3);
-                if (blen > 4 && strcmp(base + blen - 4, ".ss2") == 0) {
-                    is_ss2 = TRUE;
-                    base[blen - 4] = 0;
-                }
-                else if (blen > 3 && strcmp(base + blen - 3, ".br") == 0) {
-                    is_branch = TRUE;
-                    base[blen - 3] = 0;
-                }
-                else if (blen > 2 && strcmp(base + blen - 2, ".s") == 0) {
-                    has_stack = TRUE;
-                    base[blen - 2] = 0;
-                }
-                opnum = glulx_opcode_by_name(base);
-                if (opnum < 0) { lfail("unknown opcode call"); return; }
-                flags = glulx_opcode_flags(opnum);
-                opct  = glulx_opcode_operand_count(opnum);
-                if (!is_ss2 != !(flags & OPFLAG_STORE2)) {
+                opaque o = parse_opaque_name(name);
+                int nargs = (int)LLVMGetNumArgOperands(in);
+                if (o.opnum < 0) { lfail("unknown opcode call"); return; }
+                if (!o.is_ss2 != !(o.flags & OPFLAG_STORE2)) {
                     lfail("two-store opcode");
                     return;
                 }
-                if (!is_branch != !(flags & OPFLAG_BRANCH)) {
+                if (!o.is_branch != !(o.flags & OPFLAG_BRANCH)) {
                     lfail("branch opcode call");
                     return;
                 }
-                n_src = opct - ((flags & OPFLAG_BRANCH) ? 1 : 0);
-                if (is_ss2)
-                    n_src -= 2;
-                else if (flags & OPFLAG_STORE)
-                    n_src -= 1;
-                nargs = (int)LLVMGetNumArgOperands(in);
-                if (has_stack ? (nargs < n_src) : (nargs != n_src)) {
+                if (o.has_stack ? (nargs < o.n_src) : (nargs != o.n_src)) {
                     lfail("opcode call arg count mismatch");
                     return;
                 }
-                if (!is_ss2 && (flags & (OPFLAG_STORE | OPFLAG_BRANCH))
+                vi->uses_stack = o.is_ss2 || opaque_uses_stack(in, &o);
+                if (!o.is_ss2 && (o.flags & (OPFLAG_STORE | OPFLAG_BRANCH))
                     && LLVMGetFirstUse(in))
                     vi->kind = VK_SLOT;
                 return;  /* VK_SKIP if result unused or void */
@@ -1199,7 +1250,205 @@ static void global_pass(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/*   Phase A, pass 5: liveness and slot assignment                           */
+/*   Phase A, pass 5: values which can be passed on the VM stack             */
+/*                                                                           */
+/*   A value which is read once, later in the same block, can be pushed by   */
+/*   the instruction computing it and popped by the one reading it. Then it  */
+/*   needs no room in the frame, and none at all once it is used. It takes   */
+/*   as many instructions as a slot does, or fewer if the value is wanted on */
+/*   the stack anyway.                                                       */
+/*                                                                           */
+/*   Whatever is pushed later has to be popped earlier, and nothing else may */
+/*   use the stack in between. Calls are no problem: they take away just the */
+/*   arguments pushed for them, and leave alone what is below.               */
+/* ------------------------------------------------------------------------- */
+
+/* Does the instruction write its result exactly once, whatever happens? */
+static int writes_once(const valinfo *vi)
+{
+    if (vi->early) return FALSE;
+    if (int_width(vi->v) == 1 && value_by_testing(vi->v)) return FALSE;
+    if (LLVMIsACallInst(vi->v)) {
+        const char *name = called_fn_name(vi->v);
+        return strcmp(name, "i6.catchflag") == 0
+            || (!name_has_prefix(name, "llvm.") && !is_verbatim(vi->v));
+    }
+    return !LLVMIsAPHINode(vi->v) && !LLVMIsASelectInst(vi->v);
+}
+
+/* The operands an instruction reads exactly once whatever happens, in order.
+   Those from first_arg on are not read, but have to be on the stack. */
+typedef struct popinfo_s {
+    LLVMValueRef v[2], call;    /* the operands, unless it is a call        */
+    int count, first_arg;
+    valinfo *swappable;         /* can set swap here for the other order    */
+} popinfo;
+
+static void pops_one(popinfo *pi, LLVMValueRef v)
+{
+    pi->v[0] = v;
+    pi->count = pi->first_arg = 1;
+}
+
+static void pops_two(popinfo *pi, LLVMValueRef in, int swappable)
+{
+    pi->v[0] = LLVMGetOperand(in, 0);
+    pi->v[1] = LLVMGetOperand(in, 1);
+    pi->count = pi->first_arg = 2;
+    if (swappable) pi->swappable = lookup(in);
+}
+
+/* The part of a condition which is tested first is the only one certain to be
+   tested. root is set if v is not fused, but is being tested regardless. */
+static void pops_condition(popinfo *pi, LLVMValueRef v, int root)
+{
+    LLVMValueRef x, y, z;
+    int not_x;
+    while (LLVMIsAInstruction(v) && (root || is_fused(v))) {
+        if (LLVMIsAICmpInst(v)) {
+            pops_two(pi, v, TRUE);
+            return;
+        }
+        if (condition_parts(v, &x, &not_x, &y, &z) == COND_LEAF) return;
+        v = x;
+        root = FALSE;
+    }
+    pops_one(pi, v);
+}
+
+static popinfo find_pops(LLVMValueRef in)
+{
+    popinfo pi;
+    valinfo *vi = lookup(in);
+    LLVMOpcode opc = LLVMGetInstructionOpcode(in);
+
+    memset(&pi, 0, sizeof(pi));
+    if (vi->kind == VK_FUSED || vi->kind == VK_ALIAS || vi->omit) return pi;
+    if (has_place(vi) && int_width(in) == 1 && value_by_testing(in)) {
+        pops_condition(&pi, in, TRUE);
+        return pi;
+    }
+    switch (opc) {
+    case LLVMAdd: case LLVMMul: case LLVMAnd: case LLVMOr: case LLVMXor:
+        pops_two(&pi, in, TRUE);
+        break;
+    case LLVMSub: case LLVMSDiv: case LLVMSRem:
+    case LLVMShl: case LLVMLShr: case LLVMAShr:
+        pops_two(&pi, in, FALSE);
+        break;
+    case LLVMZExt: case LLVMSExt:
+        {   LLVMValueRef src = LLVMGetOperand(in, 0);
+            pops_one(&pi, int_width(src) == 1 ? src : LLVMGetOperand(src, 0));
+        }
+        break;
+    case LLVMTrunc:
+        if (int_width(in) == 1) pops_one(&pi, LLVMGetOperand(in, 0));
+        break;
+    case LLVMStore:
+    case LLVMRet:
+        pops_one(&pi, LLVMGetOperand(in, 0));
+        break;
+    case LLVMSelect:
+        pops_condition(&pi, LLVMGetOperand(in, 0), FALSE);
+        break;
+    case LLVMBr:
+        if (!LLVMIsConditional(in)) {
+            LLVMBasicBlockRef succ = LLVMGetSuccessor(in, 0);
+            if (block_info(succ)->ret_only)
+                pops_one(&pi, edge_return_value(blkinfo[vi->blk].bb, succ));
+        }
+        else if (LLVMGetSuccessor(in, 0) != LLVMGetSuccessor(in, 1))
+            pops_condition(&pi, LLVMGetCondition(in), FALSE);
+        break;
+    case LLVMSwitch:
+        if (LLVMGetNumSuccessors(in) == 2)
+            pops_one(&pi, LLVMGetOperand(in, 0));
+        break;
+    case LLVMCall:
+        {   const char *name = called_fn_name(in);
+            if (strcmp(name, "i6.deref.store") == 0)
+                pops_one(&pi, LLVMGetOperand(in, 1));
+            else if (strcmp(name, "i6.stkpush") == 0) {
+                pops_one(&pi, LLVMGetOperand(in, 0));
+                pi.first_arg = 0;
+            }
+            else if (strcmp(name, "i6.sym") != 0
+                && strcmp(name, "i6.deref") != 0
+                && strcmp(name, "i6.stkpop") != 0
+                && !name_has_prefix(name, "i6.codebytes.")
+                && !name_has_prefix(name, "llvm.") && !is_verbatim(in)) {
+                pi.call = in;
+                pi.count = (int)LLVMGetNumArgOperands(in);
+                pi.first_arg = parse_opaque_name(name).n_src;
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return pi;
+}
+
+/* Can the value of def be on the stack until instruction user? Users are gone
+   through in order, so any value already there is popped by then. */
+static int stack_is_free(int def, int user)
+{
+    int p;
+    for (p = def + 1; p < user; p++)
+        if (vals[p].uses_stack || vals[p].lowest < def) return FALSE;
+    return TRUE;
+}
+
+/* The instruction computing an operand of user, if it could push it. */
+static int pushable(LLVMValueRef v, int user)
+{
+    valinfo *vi = LLVMIsAInstruction(v) ? underlying(v) : NULL;
+    if (!vi || vi->kind != VK_SLOT || vi->blk != vals[user].blk
+        || vi - vals >= user || vi->first_read < 0
+        || reads[vi->first_read].next >= 0 || !writes_once(vi))
+        return -1;
+    return (int)(vi - vals);
+}
+
+static void pass_on_stack(int def, int user)
+{
+    vals[def].kind = VK_STACK;
+    if (def < vals[user].lowest) vals[user].lowest = def;
+}
+
+static void stack_pass(void)
+{
+    int p, k, def, above;
+    for (p = 0; p < n_vals; p++) {
+        popinfo pi = find_pops(vals[p].v);
+        if (pi.swappable) {
+            /* Whichever is computed last is the first operand. */
+            int x = pushable(pi.v[0], p), y = pushable(pi.v[1], p);
+            int last = x > y ? x : y, first = x > y ? y : x;
+            if (last >= 0 && stack_is_free(last, p)) pass_on_stack(last, p);
+            if (first >= 0 && stack_is_free(first, p)) pass_on_stack(first, p);
+            pi.swappable->swap = x >= 0 && y > x && vals[x].kind == VK_STACK
+                && vals[y].kind == VK_STACK;
+            continue;
+        }
+        /* The last operand is lowest on the stack. The arguments which a call
+           wants there have to be complete up to the last one pushed early,
+           because the others are only pushed by the call itself. */
+        above = -1;
+        for (k = pi.count - 1; k >= 0; k--) {
+            def = pushable(pi.call ? LLVMGetOperand(pi.call, (unsigned)k)
+                : pi.v[k], p);
+            if (def > above && stack_is_free(def, p)) {
+                pass_on_stack(def, p);
+                above = def;
+            }
+            else if (k >= pi.first_arg) break;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/*   Phase A, pass 6: liveness and slot assignment                           */
 /*                                                                           */
 /*   Positions count up through the routine in layout order. An instruction  */
 /*   reads its operands at an even position, vals[].pos, and writes its      */
@@ -1295,6 +1544,28 @@ static int find_class(int node)
         node = nodes[node].parent;
     }
     return node;
+}
+
+/* A throw goes back to just after the @catch, from anywhere: control can leave
+   any call that way, and need not come back. So whatever is live at a @catch
+   is needed for as long as the routine runs. So is the slot which the token is
+   put in, because that is where the throw puts its value. */
+static void extend_over_throws(void)
+{
+    int p, i, k;
+    for (p = 0; p < n_vals; p++) {
+        const char *name = LLVMIsACallInst(vals[p].v)
+            ? called_fn_name(vals[p].v) : NULL;
+        if (!name || strcmp(name, "i6.catchflag") != 0) continue;
+        for (i = 0; i < n_nodes; i++)
+            for (k = 0; k < nodes[i].n_ranges; k++)
+                if (nodes[i].ranges[k].from <= vals[p].pos
+                    && nodes[i].ranges[k].to >= vals[p].pos) {
+                    nodes[i].ranges[0].from = 0;
+                    nodes[i].ranges[0].to = n_positions - 1;
+                    nodes[i].n_ranges = 1;
+                }
+    }
 }
 
 /* Put two nodes in one class, unless they are ever live together. */
@@ -1413,9 +1684,11 @@ static void assign_slots(void)
             vi->first_read);
     }
 
+    if (has_catch) extend_over_throws();
+
     /* Save copies by sharing slots. When there is a choice, the edge back to
        the start of a loop matters most. */
-    for (pass = 0; pass < 2 && !has_catch; pass++)
+    for (pass = 0; pass < 2; pass++)
         for (p = 0; p < n_vals; p++) {
             LLVMValueRef in = vals[p].v;
             if (vals[p].kind != VK_SLOT || blkinfo[vals[p].blk].ret_only)
@@ -1453,8 +1726,7 @@ static void assign_slots(void)
     qsort(order, (size_t)n_order, sizeof(int), compare_nodes);
     for (i = 0; i < n_order; i++) {
         nodeinfo *n = &nodes[order[i]];
-        int slot = 1;
-        if (has_catch) slot = next_slot;
+        int slot = has_homes ? n_params + 1 : 1;
         while (slot < next_slot && !slot_is_free(slot, n)) slot++;
         if (slot == next_slot) new_slot();
         take_slot(slot, n);
@@ -1520,7 +1792,8 @@ static assembly_operand global_op(LLVMValueRef ptr)
 
 /* Where a value lives. */
 static assembly_operand place_op(const valinfo *vi)
-{   return vi->kind == VK_GLOBAL ? global_op(vi->var) : slot_op(vi->slot);
+{   return vi->kind == VK_GLOBAL ? global_op(vi->var)
+        : vi->kind == VK_STACK ? stack_op() : slot_op(vi->slot);
 }
 
 static int same_place(assembly_operand a, assembly_operand b)
@@ -1713,6 +1986,22 @@ static LLVMIntPredicate inverse_predicate(LLVMIntPredicate p)
     }
 }
 
+/* The predicate with the same answer when the operands change places. */
+static LLVMIntPredicate swapped_predicate(LLVMIntPredicate p)
+{
+    switch (p) {
+    case LLVMIntSLT: return LLVMIntSGT;
+    case LLVMIntSGT: return LLVMIntSLT;
+    case LLVMIntSLE: return LLVMIntSGE;
+    case LLVMIntSGE: return LLVMIntSLE;
+    case LLVMIntULT: return LLVMIntUGT;
+    case LLVMIntUGT: return LLVMIntULT;
+    case LLVMIntULE: return LLVMIntUGE;
+    case LLVMIntUGE: return LLVMIntULE;
+    default:         return p;
+    }
+}
+
 /* Emit "branch to <label> if <cond> is true", or false if inverted. Otherwise
    control goes on after it, or to <other> if that is not 0: the caller is
    about to emit a jump there, which can be skipped if the answer is known
@@ -1722,6 +2011,7 @@ static void gen_cond_branch(LLVMValueRef cond, int label, int invert,
 {
     LLVMValueRef x, y, z;
     int not_x, skip, end;
+    unsigned i;
     condop op;
 
     if (LLVMIsAConstantInt(cond)) {
@@ -1735,9 +2025,11 @@ static void gen_cond_branch(LLVMValueRef cond, int label, int invert,
     if (LLVMIsAICmpInst(cond)) {
         LLVMIntPredicate p = LLVMGetICmpPredicate(cond);
         if (invert) p = inverse_predicate(p);
+        i = lookup(cond)->swap ? 1 : 0;
+        if (i) p = swapped_predicate(p);
         gen_branch2(pred_branch_opcode(p),
-            resolve(LLVMGetOperand(cond, 0)),
-            resolve(LLVMGetOperand(cond, 1)),
+            resolve(LLVMGetOperand(cond, i)),
+            resolve(LLVMGetOperand(cond, 1 - i)),
             label);
         return;
     }
@@ -2051,55 +2343,29 @@ static void emit_abs(LLVMValueRef in, valinfo *vi)
    the opcode branches over the value construction. */
 static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
 {
-    char base[64];
-    size_t blen = strlen(name + 3);
-    int has_stack = FALSE, is_branch = FALSE, is_ss2 = FALSE;
-    int32 opnum;
-    int flags, opct, n_src, nargs, i;
+    opaque o = parse_opaque_name(name);
+    int nargs = (int)LLVMGetNumArgOperands(in), n_src = o.n_src, i;
     assembly_operand ops[8];
 
-    strcpy(base, name + 3);
-    if (blen > 4 && strcmp(base + blen - 4, ".ss2") == 0) {
-        is_ss2 = TRUE;
-        base[blen - 4] = 0;
-    }
-    else if (blen > 3 && strcmp(base + blen - 3, ".br") == 0) {
-        is_branch = TRUE;
-        base[blen - 3] = 0;
-    }
-    else if (blen > 2 && strcmp(base + blen - 2, ".s") == 0) {
-        has_stack = TRUE;
-        base[blen - 2] = 0;
-    }
-    opnum = glulx_opcode_by_name(base);
-    flags = glulx_opcode_flags(opnum);
-    opct  = glulx_opcode_operand_count(opnum);
-    n_src = opct - ((flags & OPFLAG_BRANCH) ? 1 : 0);
-    if (is_ss2)
-        n_src -= 2;
-    else if (flags & OPFLAG_STORE)
-        n_src -= 1;
-    nargs = (int)LLVMGetNumArgOperands(in);
-
     /* Stack args: listed in runtime pop order (arg n_src is the top of
-       the stack), so push them in reverse to rebuild it. */
-    if (has_stack)
-        for (i = nargs - 1; i >= n_src; i--)
-            gen2(copy_gc, resolve(LLVMGetOperand(in, i)), stack_pointer);
+       the stack), so push them in reverse to rebuild it, except those
+       which are there already. */
+    for (i = nargs - 1; i >= n_src; i--)
+        gen_copy(resolve(LLVMGetOperand(in, i)), stack_op());
 
     for (i = 0; i < n_src; i++)
         ops[i] = resolve(LLVMGetOperand(in, i));
-    if (is_ss2) {
+    if (o.is_ss2) {
         /* Both stores push: first store below, second on top. */
         ops[n_src] = stack_op();
         ops[n_src + 1] = stack_op();
-        genop(opnum, opct, ops);
+        genop(o.opnum, o.n_operands, ops);
         return;
     }
-    if (is_branch) {
+    if (o.is_branch) {
         int taken = lower_alloc_label();
         ops[n_src] = branch_op(taken);
-        genop(opnum, opct, ops);
+        genop(o.opnum, o.n_operands, ops);
         if (has_place(vi)) {
             int done = lower_alloc_label();
             gen_copy(const_op(0), place_op(vi));
@@ -2112,11 +2378,11 @@ static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
             gen_label(taken);   /* both outcomes converge at once */
         return;
     }
-    if (flags & OPFLAG_STORE)
+    if (o.flags & OPFLAG_STORE)
         ops[n_src] = (has_place(vi))
             ? place_op(vi)
             : mkop(ZEROCONSTANT_OT, 0);   /* discard */
-    genop(opnum, opct, ops);
+    genop(o.opnum, o.n_operands, ops);
 }
 
 static void emit_instruction(LLVMValueRef in)
@@ -2330,8 +2596,8 @@ static void emit_instruction(LLVMValueRef in)
         lfail("emit of unhandled instruction");
         return;
     }
-    gen3(op, resolve(LLVMGetOperand(in, 0)), resolve(LLVMGetOperand(in, 1)),
-        place_op(vi));
+    gen3(op, resolve(LLVMGetOperand(in, vi->swap ? 1 : 0)),
+        resolve(LLVMGetOperand(in, vi->swap ? 0 : 1)), place_op(vi));
 }
 
 /* ---- terminator emission ------------------------------------------------ */
@@ -2719,6 +2985,7 @@ static void plan_routine(void)
     }
     flow_pass();
     global_pass();
+    stack_pass();
     assign_slots();
 }
 

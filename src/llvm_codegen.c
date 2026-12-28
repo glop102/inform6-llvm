@@ -15,6 +15,9 @@
 #include "llvm_codegen.h"
 
 #include <llvm-c/Core.h>
+#ifdef LOWERER_TEST
+#include <llvm-c/IRReader.h>
+#endif
 #include <llvm-c/Analysis.h>
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
@@ -2662,6 +2665,46 @@ static void direct_failed(const char *stage, const char *detail)
     direct_ru.reason = NULL;
 }
 
+#ifdef LOWERER_TEST
+/* For tests/lowerer.py only, and not part of a normal build. The routines
+   defined in the IR file which $LOWERER_TEST_IR names replace those of the same
+   name in the program, and go to the lowerer as they are. Any global in the
+   file not called "i6..." means the program's variable of that name. */
+static LLVMModuleRef test_module;
+
+static LLVMValueRef test_routine(const char *routine_name)
+{
+    const char *path = getenv("LOWERER_TEST_IR");
+    LLVMValueRef fn, var;
+    if (!path) return NULL;
+    if (!test_module) {
+        LLVMMemoryBufferRef text;
+        char *message = NULL;
+        if (LLVMCreateMemoryBufferWithContentsOfFile(path, &text, &message)
+            || LLVMParseIRInContext(llctx, text, &test_module, &message))
+            fatalerror(message);
+        for (var = LLVMGetFirstGlobal(test_module); var;
+             var = LLVMGetNextGlobal(var)) {
+            size_t len;
+            char name[64];
+            int symbol;
+            if (strncmp(LLVMGetValueName2(var, &len), "i6.", 3) == 0) continue;
+            snprintf(name, sizeof(name), "%s", LLVMGetValueName2(var, &len));
+            symbol = get_symbol_index(name);
+            if (symbol < 0 || symbols[symbol].type != GLOBAL_VARIABLE_T)
+                fatalerror("Test IR uses an unknown global variable");
+            snprintf(name, sizeof(name), "i6.g%d",
+                (int)symbols[symbol].value - MAX_LOCAL_VARIABLES);
+            LLVMSetValueName2(var, name, strlen(name));
+        }
+    }
+    fn = LLVMGetNamedFunction(test_module, routine_name);
+    if (!fn || LLVMIsDeclaration(fn)) return NULL;
+    printf("LOWERER-TEST %s\n", routine_name);
+    return fn;
+}
+#endif
+
 /* The per-routine pipeline: verify the function, run LLVM's function
    passes over it, legalize the result into shapes the lowerer accepts,
    and lower it into the encoder. Returns FALSE on any failure, having
@@ -2671,17 +2714,22 @@ static int process_direct_routine(void)
     const char *stage = NULL, *why = NULL;
     int insts_in = 0, insts_out = 0;
     int ok = TRUE;
+    LLVMValueRef fn = direct_ru.fn, given = NULL;
 
-    if (LLVMVerifyFunction(direct_ru.fn, LLVMReturnStatusAction)) {
+#ifdef LOWERER_TEST
+    given = test_routine(llvm_current_routine_name());
+    if (given) fn = given;
+#endif
+    if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
         stage = "direct-verify";
         why = "verification failed";
         ok = FALSE;
     }
-    if (ok) {
-        dump_fn(direct_ru.fn, "direct-pre-opt");
-        insts_in = count_fn_instructions(direct_ru.fn);
+    if (ok && !given) {
+        dump_fn(fn, "direct-pre-opt");
+        insts_in = count_fn_instructions(fn);
         {   LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
-            LLVMErrorRef err = LLVMRunPassesOnFunction(direct_ru.fn,
+            LLVMErrorRef err = LLVMRunPassesOnFunction(fn,
                 LLVM_PASS_PIPELINE, NULL, opts);
             LLVMDisposePassBuilderOptions(opts);
             if (err) {
@@ -2692,25 +2740,25 @@ static int process_direct_routine(void)
             }
         }
     }
-    if (ok) {
-        unmerge_pointer_selects(direct_ru.fn);
-        expand_intrinsics(direct_ru.fn);
-        split_pair_tests(direct_ru.fn);
-        sink_comparisons(direct_ru.fn);
-        if (!widen_narrow_integers(direct_ru.fn)) {
+    if (ok && !given) {
+        unmerge_pointer_selects(fn);
+        expand_intrinsics(fn);
+        split_pair_tests(fn);
+        sink_comparisons(fn);
+        if (!widen_narrow_integers(fn)) {
             stage = "direct-legalize";
             why = "unsupported integer width";
             ok = FALSE;
         }
-        else if (LLVMVerifyFunction(direct_ru.fn, LLVMReturnStatusAction)) {
+        else if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
             stage = "direct-post-verify";
             why = "post-optimization verification failed";
             ok = FALSE;
         }
     }
     if (ok) {
-        dump_fn(direct_ru.fn, "direct-post-opt");
-        if (!llvm_lower_routine(direct_ru.fn, &why,
+        dump_fn(fn, "direct-post-opt");
+        if (!llvm_lower_routine(fn, &why,
                 &insts_out)) {
             stage = "direct-lower";
             if (!why) why = "lowering failed";
@@ -2825,6 +2873,10 @@ extern void llvm_codegen_free(void)
         dibuilder = NULL;
         difile = difntype = NULL;
     }
+#ifdef LOWERER_TEST
+    if (test_module) LLVMDisposeModule(test_module);
+    test_module = NULL;
+#endif
     if (llctx) {
         if (llmod) {
             LLVMDisposeModule(llmod);

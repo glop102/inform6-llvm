@@ -67,7 +67,9 @@ Glulx instructions are selected. At routine end:
 3. `src/llvm_lower.c` validates the optimized shape, decides where each value
    lives, and builds a complete lowered routine product. Values never needed at
    the same time share a frame slot, above all a phi and its incoming values,
-   which saves the copies between them. An Inform global is used directly as an
+   which saves the copies between them. A value used once, later in the same
+   block, is passed on the VM stack instead if nothing in between is in the way.
+   An Inform global is used directly as an
    operand or destination while it holds the right value. Glulx can only
    compare by branching, so a condition of any size becomes a chain of branches
    which stops once the answer is known. Blocks are ordered to need few jumps,
@@ -125,6 +127,10 @@ The tests:
 - `tests/fuzzTest.nix` — random programs, whose routines call each other and
   share globals, arrays and properties, behave as they do upstream. To try
   others, give a first seed and a count: `nix run .#testApps.fuzz -- 5000 2000`.
+- `tests/lowererTest.nix` — hand-written and random IR given directly to the
+  lowerer, in a build made for this test, does the same as an equivalent routine
+  in Inform compiled by upstream; and IR which it cannot handle is refused. Like
+  the fuzzer it takes a first seed and a count for the random part.
 - `tests/recursionTest.nix` — routines can call themselves as deep as when
   compiled by upstream before a stack of upstream's default size is full. Those
   which cannot yet are listed in `tests/recursion.py`.

@@ -9,6 +9,7 @@ let
     };
     directIr = final.callPackage ./tests/directIrTest.nix { };
     fuzz = final.callPackage ./tests/fuzzTest.nix { };
+    lowerer = final.callPackage ./tests/lowererTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
     recursion = final.callPackage ./tests/recursionTest.nix { };
   };

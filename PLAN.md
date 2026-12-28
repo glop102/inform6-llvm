@@ -50,7 +50,11 @@ Applies to every item below.
    operation which touches memory is listed in `stories/memory-effects.py`, and
    giving one a freer rule needs a test there or in `stories/vm-state.inf` which
    fails if the rule is too free.
-7. Symbolic VM-stack values do not cross control-flow boundaries.
+7. Symbolic VM-stack values do not cross control-flow boundaries. Neither do
+   values which the lowerer passes on the VM stack: they are pushed once and
+   popped once in one block. An operation which does anything to the stack but
+   take the arguments listed for it has to be marked in `src/llvm_lower.c`
+   (`uses_stack`), with a shape for it in `tests/lowerer.py`.
 8. All optimized shapes are accepted or rejected before output replacement;
    lowering commits a complete validated product or nothing.
 9. Phi edge copies implement parallel assignment.
@@ -83,40 +87,11 @@ work, which is neither safe nor measurable until they exist.
 
 ---
 
-## 1. Lowerer tests and upstream's regression suite
+## 1. Upstream's regression suite
 
-Both go in this repository's tests. They check correctness only.
-
-**Direct lowerer tests.** Feed hand-written LLVM IR to the lowerer, without the
-parser or the optimizer. Inform source reaches many shapes only by chance, and
-some not at all, so neither the stories nor the fuzzer can cover them.
-
-- A test-only entry point parses IR text, prepares a routine context, runs the
-  lowerer, and either assembles the result into a story which can be run or
-  prints the lowered events. Prefer running it: the result is what matters, not
-  which instructions were chosen.
-- Phis: swaps and longer cycles, one value going to several phis, critical
-  edges, a switch with several cases to one block, values live across blocks
-  which are not laid out next to each other.
-- Globals used in place: a store, a call, or a read by address between the load
-  and its uses, on one path only and around a loop; a store which cannot be done
-  early because something in between reads or changes the global.
-- Conditions: every way to write "and", "or" and "not" as a `select`, including
-  the inverted ones which LLVM rarely produces; constant and undefined parts; a
-  result which goes where one of the operands is.
-- `@catch`: a value computed before the catch and needed only after a throw,
-  while other values want its slot. Find out from this whether such routines
-  really have to go without sharing slots.
-- Rejection: a malformed `catchtok`/`catchflag` pair, unknown helpers, unsupported
-  widths and wrong operand kinds are refused with a reason, and nothing reaches
-  assembler state.
-- Check that the tests work by breaking the lowerer on purpose: ignore
-  interference when sharing slots, do phi copies one after the other, invert one
-  `select` form. Each must make a test fail.
-
-**Upstream's regression suite**,
-[erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing), which
-is already a flake input. Compile its programs with both compilers and compare.
+[erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing) is
+already a flake input. Compile its programs with both compilers and compare. This
+goes in this repository's tests, and checks correctness only.
 
 - Take the list of programs, options, include paths, defines and memory settings
   from the suite's own `runtest.py`, so that updating the input updates the test.
@@ -257,21 +232,17 @@ Rank by measuring executed instructions of each kind, not by reading listings.
   nonnegative dividends. Glulx has no unsigned divide, so the expansion costs
   several instructions per site. Legalization would have to recognize and
   reverse the shape, or the pipeline must change where it happens.
-- **Pass short-lived values on the VM stack.** Most temporaries which get a slot
-  are used once, soon after, in the same block. On the VM stack they would take
-  space only while needed, as upstream does it, and at the same number of
-  instructions. A value qualifies if nothing in between uses the stack in
-  another way and values are popped in the reverse order of being pushed. A
-  reader must pop it exactly once on every path, which excludes most conditions,
-  selects, and expansions which read an operand twice. A mistake corrupts the
-  stack silently, so do this together with the direct lowerer tests of item 1,
-  and give them shapes for it: operands in the wrong order, a call or a stack
-  opcode in between, a condition which stops early.
-- **Smaller frames otherwise.** `tests/recursion.py` lists the routines which
-  recurse less deep than with upstream, and why. Besides the above: share slots
-  in routines with `@catch`, if item 1 shows that to be safe for values needed
-  after a throw; and consider computing a cheap value again instead of keeping it
-  across a call, which costs instructions and so needs measuring.
+- **Arguments pushed as they are computed.** A call with more arguments than fit
+  in `callfiii` takes them from the VM stack. The lowerer leaves computed ones
+  there only up to the first which is a constant, a local or a global, because it
+  pushes those at the call. Pushing them earlier, just before the next argument
+  is computed, would save a copy for each argument after that. It is only right
+  if the value cannot change in between, and nothing else uses the stack.
+- **The last of `@catch`.** A routine with `@catch` still keeps the token in a
+  slot of its own besides the local it is stored to, and turns whether the catch
+  branched into a value which it then tests. Store straight to the local, and
+  branch straight from the `@catch`. `tests/recursion.py` lists the routine which
+  recurses less deep than with upstream because of it.
 - **Encoding-aware slot assignment.** Slots below 64 take a one-byte offset.
   The most used values should get them.
 

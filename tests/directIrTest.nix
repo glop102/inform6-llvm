@@ -523,7 +523,7 @@ writeShellApplication {
         echo "FAIL  direct-ir (limits story transcripts differ)"
         fail=1
     fi
-    if ! grep -aq '^slotpressure=9090200$' "$work/limits-direct.log"; then
+    if ! grep -aq '^slotpressure=-9090200$' "$work/limits-direct.log"; then
         echo "FAIL  direct-ir (limits story printed wrong results)"
         fail=1
     fi

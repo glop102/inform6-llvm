@@ -20,11 +20,7 @@ ROUTINES = {
 # These do not get as deep as upstream yet. PLAN.md ("Better target shapes") has
 # the work which would change that; remove them from here as it is done.
 NOT_YET = {
-    "f": "temporary values have slots, instead of being passed on the VM stack",
-    "g": "the same",
-    "h": "the same",
-    "i": "a value is kept across the call, where upstream computes it again",
-    "j": "routines with @catch do not share slots",
+    "j": "the token of @catch has a slot besides the local it is stored to",
 }
 
 
