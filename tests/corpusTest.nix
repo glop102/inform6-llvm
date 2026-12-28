@@ -26,6 +26,13 @@ let
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
+  # The same without diagnostics.
+  cloakPlain = runCommand "corpus-cloak-plain.ulx" { } ''
+    ${lib.getExe inform6-llvm} -G ${cloakArgs} ${../stories/cloak.inf} "$out"
+  '';
+  glulxercisePlain = runCommand "corpus-glulxercise-plain.ulx" { } ''
+    ${lib.getExe inform6-llvm} -G ${../stories/glulxercise.inf} "$out"
+  '';
   debugPlain = runCommand "corpus-debug-plain.ulx" { } ''
     ${lib.getExe inform6-llvm} -G ${../stories/direct-ir-phase1.inf} "$out"
   '';
@@ -62,6 +69,30 @@ writeShellApplication {
     check_coverage glulxercise ${glulxerciseDirect}
 
     check_coverage debug-file ${debugDirect}
+
+    # Measuring routines, optimized or not, leaves no trace in the story file.
+    # The compiler itself checks that each comes out as it was measured.
+    check_costs() {
+        if ! cmp "$2/story.ulx" "$3"; then
+            echo "FAIL  corpus ($1: diagnostics change the story file)"
+            fail=1
+        fi
+        routines=$(grep -ac $'^LLVM-BACKEND\t.*\tbackend=direct\t' "$2/compile.log" || true)
+        for stage in pre post; do
+            costs=$(grep -acP "^LLVM-COST\t.*\tstage=$stage\t" "$2/compile.log" || true)
+            if [ "$costs" -ne "$routines" ]; then
+                echo "FAIL  corpus ($1: $costs costs for stage $stage of $routines routines)"
+                fail=1
+            fi
+        done
+        if grep -aP '^LLVM-COST\t.*\tstage=pre\tfailed=' "$2/compile.log" \
+            | grep -avP '\tfailed=undefined address$'; then
+            echo "FAIL  corpus ($1: unoptimized routines cannot be measured)"
+            fail=1
+        fi
+    }
+    check_costs cloak ${cloakDirect} ${cloakPlain}
+    check_costs glulxercise ${glulxerciseDirect} ${glulxercisePlain}
 
     # Asking for a debugging file must not change the generated code.
     if ! cmp ${debugDirect}/story.ulx ${debugPlain}; then

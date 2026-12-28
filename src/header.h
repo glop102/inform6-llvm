@@ -935,6 +935,26 @@ typedef struct llvm_lowered_routine_s {
     int required_local_count;
 } llvm_lowered_routine;
 
+/* What a routine comes to in the story file, once the encoder has chosen the
+   widths of branches and deleted the needless jumps. */
+#define LLVM_COST_OPCODES 256
+typedef struct llvm_target_cost_s {
+    int opcodes;            /* instructions, except any in raw code bytes    */
+    int of_opcode[LLVM_COST_OPCODES + 1];
+                            /* how many of each, by internal number. Custom  */
+                            /*   ones are all counted in the last entry      */
+    int header_bytes;       /* function type and format of the locals        */
+    int code_bytes;         /* of the instructions counted                   */
+    int raw_bytes;          /* given as bytes (@ -> ...): not known to be    */
+    int raw_regions;        /*   instructions                                */
+    int slots;              /* locals in the stack frame                     */
+    int wide_locals;        /* operands which are locals too far into the    */
+                            /*   frame for a one-byte offset                 */
+    int branches_return;    /* those which return 0 or 1, or do nothing      */
+    int branches_byte, branches_short, branches_long;
+    int jumps_deleted;      /* not among the instructions                    */
+} llvm_target_cost;
+
 /* Glulx opcode flag bits, as reported by glulx_opcode_flags(). These match
    the internal St/Br/Rf/St2 flags in asm.c. */
 #define OPFLAG_STORE   1    /* last operand is a store */
@@ -2118,7 +2138,10 @@ extern void  llvm_direct_switch_case(int label,
 extern void  llvm_direct_switch_end(void);
 extern void  llvm_direct_expression_reset(void);
 extern void  llvm_codegen_free(void);
+extern int   llvm_measure_lowered_routine(const llvm_lowered_routine *routine,
+                 llvm_target_cost *cost);
 extern int   llvm_commit_lowered_routine(const llvm_lowered_routine *routine);
+extern void  llvm_note_encoded_cost(const llvm_target_cost *cost);
 extern int32 glulx_opcode_by_name(const char *name);
 extern int   asm_parser_take_sequence_point(void);
 extern void  asm_parser_note_opcode(int terminates_flow);

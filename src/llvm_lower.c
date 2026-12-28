@@ -22,8 +22,8 @@
 /*   Lowering runs in two phases:                                            */
 /*     A. classify + validate + assign a place to each value;                */
 /*     B. emit into a self-contained product with local labels.              */
-/*   Neither phase changes assembler state. Only a completely built product  */
-/*   is committed to asm.c.                                                  */
+/*   Neither phase changes assembler state. The caller gets the completely   */
+/*   built product, to measure it, commit it to asm.c, or throw it away.     */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"
@@ -136,7 +136,6 @@ static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
 
 static int cur_source_point; /* source position of the IR being emitted     */
-static int n_emitted;        /* instructions emitted for this routine       */
 static llvm_lowered_routine lowered;
 
 static void lfail(const char *why)
@@ -178,10 +177,10 @@ static int lower_alloc_label(void)
     return lowered.label_count++;
 }
 
-static void lowered_dispose(void)
+extern void llvm_dispose_lowered(llvm_lowered_routine *product)
 {
-    free(lowered.events);
-    memset(&lowered, 0, sizeof(lowered));
+    free(product->events);
+    memset(product, 0, sizeof(*product));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1616,7 +1615,6 @@ static void genop_full(int internal_number, int count,
     event->custom_flags = custom_flags;
     event->custom_no = count;
     event->source_point = cur_source_point;
-    n_emitted++;
     last_emit_noreturn =
         ((custom_valid ? custom_flags : glulx_opcode_flags(internal_number))
             & OPFLAG_RETURNS) != 0;
@@ -2227,7 +2225,6 @@ static void emit_instruction(LLVMValueRef in)
                 {   llvm_lowered_event *event =
                         lowered_append(LLVM_LOWER_EVENT_BYTES);
                     event->bytes_index = vi->op.index;
-                    n_emitted++;
                     last_emit_noreturn = FALSE;
                 }
                 return;
@@ -2642,7 +2639,7 @@ static void lower_free(void)
     my_free(&worklist, "llvm lower block worklist");
     my_free(&vals, "llvm lower values");
     my_free(&blkinfo, "llvm lower blocks");
-    lowered_dispose();
+    llvm_dispose_lowered(&lowered);
 }
 
 /* Phase A. */
@@ -2713,18 +2710,18 @@ static void emit_routine(void)
     my_free(&order, "llvm lower layout");
 }
 
-extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
-    int *insts_out)
+extern const char *llvm_lower_routine(LLVMValueRef fn,
+    llvm_lowered_routine *product)
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in;
-    int i, ok;
+    int i;
 
+    memset(product, 0, sizeof(*product));
     cur_fn = fn;
     lower_failed = FALSE;
     lower_fail_reason = NULL;
-    *insts_out = 0;
-    n_emitted = n_stubs = 0;
+    n_stubs = 0;
     last_emit_noreturn = FALSE;
     n_params = (int)LLVMCountParams(fn);
     has_homes = has_raw_code = FALSE;
@@ -2733,8 +2730,7 @@ extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
     if (n_params != no_locals) {
         /* Direct codegen defines params = locals; disagreement means a bug. */
         compiler_error("llvm_lower: param count mismatch");
-        *fail_reason = "param count mismatch";
-        return FALSE;
+        return "param count mismatch";
     }
 
     /* Count and table up blocks and instructions. */
@@ -2746,10 +2742,7 @@ extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
              in = LLVMGetNextInstruction(in))
             n_vals++;
     }
-    if (n_blocks == 0) {
-        *fail_reason = "empty function";
-        return FALSE;
-    }
+    if (n_blocks == 0) return "empty function";
 
     vals = my_calloc(sizeof(valinfo), n_vals + 1, "llvm lower values");
     blkinfo = my_calloc(sizeof(blockinfo), n_blocks, "llvm lower blocks");
@@ -2782,15 +2775,11 @@ extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
 
     plan_routine();
     if (!lower_failed) emit_routine();
-    ok = !lower_failed;
-    if (!ok)
-        *fail_reason = lower_fail_reason;
-    else if (!llvm_commit_lowered_routine(&lowered)) {
-        *fail_reason = "lowered routine commit failed";
-        ok = FALSE;
+    if (!lower_failed) {
+        *product = lowered;
+        memset(&lowered, 0, sizeof(lowered));
     }
-    else
-        *insts_out = n_emitted;
     lower_free();
-    return ok;
+    if (!lower_failed) return NULL;
+    return lower_fail_reason ? lower_fail_reason : "lowering failed";
 }

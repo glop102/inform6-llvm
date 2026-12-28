@@ -32,6 +32,9 @@ static LLVMModuleRef  llmod;        /* the one module holding every routine  */
 static LLVMDIBuilderRef dibuilder;
 static LLVMMetadataRef  difile, difntype;
 
+/* What llmod was before optimization, for diagnostics only. */
+static LLVMModuleRef  baseline_module;
+
 static FILE *dump_file;             /* diagnostics dump, opened lazily       */
 
 static int no_routines_direct;
@@ -41,6 +44,12 @@ static int llvm_diagnostics_enabled(void)
 {
     const char *value = getenv("I6_LLVM_DIAGNOSTICS");
     return value && value[0] && strcmp(value, "0") != 0;
+}
+
+static int llvm_dump_enabled(void)
+{
+    const char *value = getenv("I6_LLVM_DIAGNOSTICS");
+    return value && strcmp(value, "ir") == 0;
 }
 
 /* The optimization pipeline (new pass manager syntax), run on one routine's
@@ -2452,15 +2461,15 @@ extern void llvm_direct_code_bytes(int32 index)
     (void)direct_dialect_call(&d, NULL, 0);
 }
 
-/* Dump the routine's IR when machine-readable diagnostics are enabled. The
-   name is the function's own: routines are optimized in another order than
+/* Dump the routine's IR, if that is asked for. LLVM goes through the whole
+   module each time, which takes long for a large program. The name is the function's own: routines are optimized in another order than
    they were parsed in, when none of them is the current one. */
 static void dump_fn(LLVMValueRef fn, const char *phase)
 {
     char *ir;
     size_t len;
     const char *name = LLVMGetValueName2(fn, &len);
-    if (!llvm_diagnostics_enabled())
+    if (!llvm_dump_enabled())
         return;
     if (!dump_file)
         dump_file = fopen("inform6-llvm-dump.ll", "w");
@@ -2472,8 +2481,6 @@ static void dump_fn(LLVMValueRef fn, const char *phase)
     LLVMDisposeMessage(ir);
 }
 
-/* Pre-optimization IR instruction count: the input= half of the
-   LLVM-BACKEND record. */
 static int count_fn_instructions(LLVMValueRef fn)
 {
     LLVMBasicBlockRef bb;
@@ -2612,13 +2619,113 @@ static const char *legalize_routine(LLVMValueRef fn, const char **why)
     return NULL;
 }
 
+/* ------------------------------------------------------------------------- */
+/*   Target cost                                                             */
+/*                                                                           */
+/*   With diagnostics on, each routine is reported as it comes to be in the  */
+/*   story file (stage=post), and as it would be if nothing had optimized it */
+/*   (stage=pre). For the latter there is a copy of the program from before  */
+/*   optimization, in which only the locals have been promoted, as the       */
+/*   lowerer needs that. Both go through the same legalization, lowerer and  */
+/*   encoder, for the same place in the story file.                          */
+/*                                                                           */
+/*   These are static counts. What they say about speed is only as good as   */
+/*   a guess at how often each instruction runs.                             */
+/* ------------------------------------------------------------------------- */
+
+static llvm_target_cost expected_cost;
+static int cost_is_expected;
+
+/* Instructions and pieces of raw code which the lowerer made. */
+static int count_events(const llvm_lowered_routine *product)
+{
+    int i, count = 0;
+    for (i = 0; i < product->event_count; i++)
+        if (product->events[i].kind != LLVM_LOWER_EVENT_LABEL) count++;
+    return count;
+}
+
+static void report_cost(const char *stage, int ir, int legalized,
+    const llvm_lowered_routine *product, const llvm_target_cost *cost)
+{
+    int i;
+    printf("LLVM-COST\tname=%s\tstage=%s\tir=%d\tlegalized=%d\tevents=%d"
+           "\topcodes=%d\theader=%d\tcode=%d\traw=%d\traw-regions=%d"
+           "\tslots=%d\twide-locals=%d\tbranch-return=%d\tbranch-byte=%d"
+           "\tbranch-short=%d\tbranch-long=%d\tjumps-deleted=%d\n",
+        llvm_current_routine_name(), stage, ir, legalized,
+        count_events(product), cost->opcodes, cost->header_bytes,
+        cost->code_bytes, cost->raw_bytes, cost->raw_regions, cost->slots,
+        cost->wide_locals, cost->branches_return, cost->branches_byte,
+        cost->branches_short, cost->branches_long, cost->jumps_deleted);
+    printf("LLVM-OPCODES\tname=%s\tstage=%s", llvm_current_routine_name(),
+        stage);
+    for (i = 0; i < glulx_opcode_count(); i++)
+        if (cost->of_opcode[i])
+            printf("\t%s=%d", glulx_opcode_name(i), cost->of_opcode[i]);
+    if (cost->of_opcode[LLVM_COST_OPCODES])
+        printf("\tcustom=%d", cost->of_opcode[LLVM_COST_OPCODES]);
+    printf("\n");
+}
+
+/* Report on the current routine as it was before optimization. If that cannot be
+   lowered there is nothing wrong with the program, only nothing to compare. */
+static void report_baseline_cost(LLVMValueRef optimized)
+{
+    llvm_lowered_routine product;
+    llvm_target_cost cost;
+    LLVMPassBuilderOptionsRef opts;
+    LLVMErrorRef err;
+    LLVMValueRef fn;
+    const char *why = NULL;
+    size_t len;
+    int ir;
+
+    fn = LLVMGetNamedFunction(baseline_module,
+        LLVMGetValueName2(optimized, &len));
+    if (!fn) return;
+    opts = LLVMCreatePassBuilderOptions();
+    err = LLVMRunPassesOnFunction(fn, "mem2reg", NULL, opts);
+    LLVMDisposePassBuilderOptions(opts);
+    if (err) {
+        LLVMConsumeError(err);
+        why = "optimization pass failure";
+    }
+    ir = count_fn_instructions(fn);
+    if (!why) (void)legalize_routine(fn, &why);
+    if (!why) {
+        dump_fn(fn, "direct-baseline");
+        why = llvm_lower_routine(fn, &product);
+    }
+    if (!why) {
+        if (llvm_measure_lowered_routine(&product, &cost))
+            report_cost("pre", ir, count_fn_instructions(fn), &product, &cost);
+        else
+            why = "lowered routine is not valid";
+        llvm_dispose_lowered(&product);
+    }
+    if (why)
+        printf("LLVM-COST\tname=%s\tstage=pre\tfailed=%s\n",
+            llvm_current_routine_name(), why);
+}
+
+/* Called by asm.c with what the routine just encoded really came to. */
+extern void llvm_note_encoded_cost(const llvm_target_cost *cost)
+{
+    if (cost_is_expected
+        && memcmp(cost, &expected_cost, sizeof(expected_cost)) != 0)
+        compiler_error("Routine was encoded otherwise than it was measured");
+    cost_is_expected = FALSE;
+}
+
 /* Legalize the optimized function and lower it into the encoder. Returns FALSE
    on any failure, having reported the error. */
 static int process_direct_routine(void)
 {
     const char *stage = direct_ru.failed_stage, *why = direct_ru.reason;
-    int insts_out = 0;
+    int insts_out = 0, ir = count_fn_instructions(direct_ru.fn);
     LLVMValueRef fn = direct_ru.fn, given = NULL;
+    llvm_lowered_routine product;
 
 #ifdef LOWERER_TEST
     given = test_routine(llvm_current_routine_name());
@@ -2641,10 +2748,22 @@ static int process_direct_routine(void)
         stage = legalize_routine(fn, &why);
     if (!stage) {
         dump_fn(fn, "direct-post-opt");
-        if (!llvm_lower_routine(fn, &why, &insts_out)) {
-            stage = "direct-lower";
-            if (!why) why = "lowering failed";
+        why = llvm_lower_routine(fn, &product);
+        if (!why) {
+            insts_out = count_events(&product);
+            if (llvm_diagnostics_enabled()) {
+                if (baseline_module) report_baseline_cost(direct_ru.fn);
+                cost_is_expected =
+                    llvm_measure_lowered_routine(&product, &expected_cost);
+                if (cost_is_expected)
+                    report_cost("post", ir, count_fn_instructions(fn),
+                        &product, &expected_cost);
+            }
+            if (!llvm_commit_lowered_routine(&product))
+                why = "lowered routine commit failed";
+            llvm_dispose_lowered(&product);
         }
+        if (why) stage = "direct-lower";
     }
     if (stage) {
         direct_failed(stage, why);
@@ -2727,6 +2846,8 @@ extern void llvm_optimize_retained_routines(const int *symbol_map)
         list[i].stack_arguments = retained_units[i].stack_entry;
         list[i].keeps_locals = retained_units[i].has_catch;
     }
+    if (retained_unit_count && llvm_diagnostics_enabled())
+        baseline_module = LLVMCloneModule(llmod);
     if (retained_unit_count)
         llvm_optimize_calls(llmod, list, retained_unit_count, symbol_map,
             optimize_routine);
@@ -2784,6 +2905,9 @@ extern void llvm_codegen_free(void)
     if (test_module) LLVMDisposeModule(test_module);
     test_module = NULL;
 #endif
+    if (baseline_module) LLVMDisposeModule(baseline_module);
+    baseline_module = NULL;
+    cost_is_expected = FALSE;
     if (llctx) {
         if (llmod) {
             LLVMDisposeModule(llmod);

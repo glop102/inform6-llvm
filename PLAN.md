@@ -29,10 +29,8 @@ Applies to every item below.
   models. Prefer pathwise non-worsening CFG transformations when branch
   frequency is unknown. Never treat operand shape as evidence of runtime
   likelihood.
-- Neither existing static diagnostic is a target cost: `input=` is the
-  pre-optimization IR instruction count (a measure of the builder's
-  verbosity), and `emitted=` counts buffered lowerer events, not final
-  encoded opcodes. See item 1.
+- Only `LLVM-COST` records are a target cost, and a static one. IR instructions and
+  lowerer events are not: the encoder deletes jumps and chooses widths after them.
 
 ## Invariants any change must preserve
 
@@ -84,48 +82,12 @@ Applies to every item below.
 
 ---
 
-## 1. Pre/post target-cost measurement
+## 1. Choosing between candidates by target cost
 
-No cost model can be built on lowerer event counts. The encoder can
-delete an unconditional jump and change branch widths after the fact; opaque
-byte regions are not opcodes at all; slot numbering changes encoded operand
-width.
-
-The raw builder function is not a valid pre-opt baseline — it still contains
-allocas and the lowerer requires `mem2reg`. Stage it as:
-
-```text
-builder IR
-  -> mandatory lowering normalization (at least mem2reg)
-  -> clone/snapshot as normalized-pre-opt
-  -> optional optimization pipeline
-  -> post-opt
-
-normalized-pre-opt -> target-shape legalization -> lowerer -> isolated encoder
-post-opt           -> target-shape legalization -> lowerer -> isolated encoder
-```
-
-Record legalization deltas separately on both branches. For each side collect:
-lowerer event count (planning diagnostic only), final executable opcode count
-after jump deletion, static opcode histogram, encoded routine bytes with header
-and body separate, required frame slots and the count of local operands widened
-past slot 63, branch forms and branches deleted by the encoder, and
-non-instruction byte regions reported separately and excluded from opcode
-counts.
-
-That separates where a change helped or hurt: normalized IR to optimized IR is
-LLVM's contribution; optimized IR to lowerer events is target selection and
-SSA-destruction expansion; lowerer events to encoded output is branch
-deletion, branch width, local width, and addressing-mode effects; upstream's
-encoded output against ours is the end-to-end difference.
-
-Both snapshots must use the same target assumptions and commit nothing to
-story or compiler state — no perturbing routine addresses, symbols, labels,
-feature flags, or backpatch tables merely to collect diagnostics. That requires
-an isolated encoder/counting sink with its own label, feature, and backpatch
-state: exact but side-effect free.
-
-Then promote it from diagnostics to an optimization-selection boundary:
+What a routine comes to in the story file can be measured, exactly and without
+side effects (`llvm_measure_lowered_routine` in `src/asm.c`; the records are
+described in README.md). So far that only makes diagnostics. It should decide which
+of several versions of a routine is used:
 
 ```text
 normalized baseline IR
@@ -139,18 +101,22 @@ compare under the selected deterministic policy
   -> commit only the selected lowered product
 ```
 
-LLVM passes mutate in place, so rejecting a candidate requires optimizing a
-cloned function/module or retaining a restorable baseline, and lowered products
-must outlive the comparison instead of being committed and freed inside
-`llvm_lower_routine`. Split that API into build, inspect, commit, and dispose.
-
-Acceptance policy must match the optimization's intended guarantee: a
-whole-routine opcode or byte total gates code size but does not prove runtime
-non-worsening, since an optimization may improve one path and worsen another.
-Profile-weighted acceptance is a separate, explicit policy.
-
-Also track compiler peak RSS and compile time on the largest corpus game as
-first-class benchmark outputs — all IR lives to end of pass.
+- **The policy comes first.** Do not simply keep the version with fewer opcodes or
+  bytes. The routines which optimization makes larger are mostly those which had
+  others put into them, or a loop rotated, and that is meant to make them faster.
+  A total gates code size but does not prove runtime non-worsening, since an
+  optimization may improve one path and worsen another. Weigh blocks by loop
+  nesting, as the lowerer does for block layout, and count what a call costs
+  including the routine called. Profile-weighted acceptance would be a separate,
+  explicit policy.
+- **The first use is inlining** (item 4), where the choice is made for one call and
+  both versions are easy to have.
+- LLVM passes mutate in place, and its C interface can only clone a whole module.
+  Candidates for one routine need a cheaper way: a module of their own, or the
+  passes run twice.
+- The unoptimized version of a few routines cannot be lowered, because `mem2reg`
+  leaves undefined addresses in code which control cannot get to. Such blocks would
+  have to be removed first, without optimizing anything else.
 
 ## 2. Better target shapes
 

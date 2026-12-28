@@ -87,6 +87,7 @@ static int routine_stackargs;      /* TRUE for a _vararg_count routine       */
 int32 *named_routine_symbols;      /* Allocated up to no_named_routines      */
 static memory_list named_routine_symbols_memlist;
 
+static void shorten_branches(void);
 static void transfer_routine(void);
 static void emit_glulx_routine_header(int locals);
 
@@ -899,6 +900,10 @@ static int32 code_byte_blob_note(int32 start, int32 count)
     return code_byte_blob_count++;
 }
 
+/* What the routine in the holding area comes to. The count of its bytes and
+   branches is complete only after shorten_branches(). */
+static llvm_target_cost encoded_cost;
+
 /* Encode blob n at the current position. */
 static void emit_code_byte_blob(int32 n)
 {
@@ -909,8 +914,10 @@ static void emit_code_byte_blob(int32 n)
         return;
     }
     blob = &code_byte_blobs[n];
+    encoded_cost.raw_regions++;
     for (i = 0; i < blob->count; i++) {
         code_byte_entry *e = &code_byte_entries[blob->start + i];
+        encoded_cost.raw_bytes += e->isword ? 4 : 1;
         if (!e->isword) {
             byteout((e->value & 0xFF), 0);
         }
@@ -926,6 +933,9 @@ static void emit_code_byte_blob(int32 n)
 /* The number of the source position (see source_points[]) which starts at the
    instruction being encoded, or 0. */
 static int starting_source_point;
+
+/* Set while a routine is encoded only to see what it comes to. */
+static int encoding_dry_run;
 
 static void encode_instruction(const assembly_instruction *AI);
 static void encode_label(int n);
@@ -1007,12 +1017,10 @@ static int llvm_commit_instruction_valid(const llvm_lowered_event *event)
     return TRUE;
 }
 
-/* Encode a complete lowerer product as the current routine. Nothing is written
-   unless all of it is valid. */
-extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
+static int lowered_routine_valid(const llvm_lowered_routine *routine)
 {
     unsigned char *label_defined;
-    int i, j, valid = TRUE, last_point = 0;
+    int i, j, valid = TRUE;
 
     if (!routine || routine->required_local_count < 0
         || routine->event_count < 0 || routine->label_count < 0)
@@ -1054,7 +1062,13 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
         }
     }
     free(label_defined);
-    if (!valid) return FALSE;
+    return valid;
+}
+
+/* Put a valid lowerer product in the holding area. */
+static void encode_lowered_routine(const llvm_lowered_routine *routine)
+{
+    int i, last_point = 0;
 
     /* The header of a stack-argument routine stores to local 1. */
     emit_glulx_routine_header(
@@ -1084,11 +1098,66 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
             /* An instruction with no known position (0) is taken to belong
                with the one before it. */
             starting_source_point = 0;
-            if (event->source_point && event->source_point != last_point)
+            if (event->source_point && event->source_point != last_point
+                && !encoding_dry_run)
                 starting_source_point = last_point = event->source_point;
             encode_instruction(&event->ai);
         }
     }
+}
+
+/* Encode a complete lowerer product as the current routine. Nothing is written
+   unless all of it is valid. */
+extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
+{
+    if (!lowered_routine_valid(routine)) return FALSE;
+    encode_lowered_routine(routine);
+    return TRUE;
+}
+
+/* Find out what a lowerer product would come to as the current routine. This is
+   exact, as it really is encoded, but then thrown away before anything outside
+   the holding area refers to it: no address, backpatch entry, story feature or
+   sequence point comes of it. It must be done before the commit. Returns FALSE
+   if the product is not valid. */
+extern int llvm_measure_lowered_routine(const llvm_lowered_routine *routine,
+    llvm_target_cost *cost)
+{
+    int32 pc = code_pc, instructions = no_instructions;
+    int reaches = execution_never_reaches_here, trace = asm_trace_level;
+    int branches = no_source_branches;
+    int unicode = uses_unicode_features, memheap = uses_memheap_features,
+        acceleration = uses_acceleration_features,
+        floats = uses_float_features, extundo = uses_extundo_features,
+        doubles = uses_double_features;
+
+    if (holding_area_size != 0 || next_label != 0 || labeluse_size != 0) {
+        compiler_error("Measuring a routine while another is being encoded");
+        return FALSE;
+    }
+    if (!lowered_routine_valid(routine)) return FALSE;
+
+    asm_trace_level = 0;
+    encoding_dry_run = TRUE;
+    encode_lowered_routine(routine);
+    shorten_branches();
+    *cost = encoded_cost;
+    encoding_dry_run = FALSE;
+    asm_trace_level = trace;
+
+    holding_area_size = 0;
+    next_label = labeluse_size = 0;
+    first_label = last_label = -1;
+    no_source_branches = branches;
+    code_pc = pc;
+    no_instructions = instructions;
+    execution_never_reaches_here = reaches;
+    uses_unicode_features = unicode;
+    uses_memheap_features = memheap;
+    uses_acceleration_features = acceleration;
+    uses_float_features = floats;
+    uses_extundo_features = extundo;
+    uses_double_features = doubles;
     return TRUE;
 }
 
@@ -1155,6 +1224,16 @@ static int assembly_macro_valid(const assembly_instruction *AI)
     return FALSE;
 }
 
+_Static_assert(sizeof(opcodes_table_g) / sizeof(opcodeg) <= LLVM_COST_OPCODES,
+    "LLVM_COST_OPCODES is too small");
+
+static void count_opcode(int internal_number)
+{
+    encoded_cost.opcodes++;
+    encoded_cost.of_opcode[internal_number < 0
+        ? LLVM_COST_OPCODES : internal_number]++;
+}
+
 static void encode_instruction(const assembly_instruction *AI)
 {
     int32 opmodes_pc;
@@ -1182,6 +1261,7 @@ static void encode_instruction(const assembly_instruction *AI)
     }
 
     opco = internal_number_to_opcode(AI->internal_number);
+    count_opcode(AI->internal_number);
 
     asm_parser_note_opcode((opco.flags & Rf) != 0);
 
@@ -1254,6 +1334,7 @@ static void encode_instruction(const assembly_instruction *AI)
                 goto OpcodeSyntaxError; 
             }
             asm_parser_note_branch(k);
+            if (k < 0) encoded_cost.branches_return++;
             if (k == -2) {
                 k = 2; /* branch no-op */
                 type = BYTECONSTANT_OT;
@@ -1382,6 +1463,7 @@ static void encode_instruction(const assembly_instruction *AI)
                 }
                 else {
                     j = 10;
+                    encoded_cost.wide_locals++;
                     byteout((((k-1)*4) >> 8) & 0xFF, 0);
                     byteout(((k-1)*4) & 0xFF, 0);
                 }
@@ -1509,17 +1591,22 @@ static deferred_routine *deferred_routines;
 static int deferred_routine_count, deferred_routine_cap;
 
 /* Emit the routine's header (type byte, locals-format list, and the
-   stack-arg count copy for C0 functions) into the holding area. */
+   stack-arg count copy for C0 functions) into the holding area, which has to be
+   empty. */
 static void emit_glulx_routine_header(int locals)
 {
     int i, j;
+    memset(&encoded_cost, 0, sizeof(encoded_cost));
+    encoded_cost.slots = locals;
     if (routine_stackargs) byteout(0xC0, 0); else byteout(0xC1, 0);
     i = locals;
     while (i) { j = (i > 255) ? 255 : i; byteout(4, 0); byteout(j, 0); i -= j; }
     byteout(0, 0); byteout(0, 0);
+    encoded_cost.header_bytes = holding_area_size;
     if (routine_stackargs) {
         /* @copy sp _vararg_count; */
         byteout(0x40, 0); byteout(0x98, 0); byteout(0x00, 0);
+        count_opcode(copy_gc);
     }
 }
 
@@ -1719,6 +1806,8 @@ extern void emit_deferred_routines(void)
         if (!encoded)
             emit_glulx_routine_header(d->no_locals);
         transfer_routine();
+        if (encoded)
+            llvm_note_encoded_cost(&encoded_cost);
 
         if (d->df_record)
             df_note_function_code(d->df_record, routine_start_pc,
@@ -1993,12 +2082,12 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
 /*   might transfer fewer bytes than that.                                   */
 /* ------------------------------------------------------------------------- */
 
-static void transfer_routine(void)
-{   int32 i, j, pc, new_pc, label, form_len, offset_of_next, addr,
-          rstart_pc;
-    int32 adjusted_pc;
-
-    adjusted_pc = code_pc - holding_area_size; rstart_pc = adjusted_pc;
+/* Decide on the form of each branch, marking what goes as DELETED_MV, and move
+   the labels to where they will be then. Completes encoded_cost. */
+static void shorten_branches(void)
+{   int32 i, j, pc, new_pc, label, offset_of_next, addr;
+    int32 adjusted_pc = code_pc - holding_area_size;
+    int32 deleted = 0;
 
     if (asm_trace_level >= 3)
     {   printf("Backpatching routine at %05lx: initial size %d, %d labels\n",
@@ -2031,6 +2120,10 @@ static void transfer_routine(void)
                        j, addr, labels[j].offset - offset_of_next);
             if (addr == 2 && i >= 2 && opmodeoffset == 2 && holding_area[opmodebyte-1] == opcodes_table_g[jump_gc].code) {
                 if (asm_trace_level >= 4) printf("...Deleting branch\n");
+                encoded_cost.jumps_deleted++;
+                encoded_cost.opcodes--;
+                encoded_cost.of_opcode[jump_gc]--;
+                deleted += 6;
                 /* Do *not* mark the label unused, because we're going
                    to fall through to it. */
                 holding_markers[i-2] = DELETED_MV;
@@ -2042,6 +2135,8 @@ static void transfer_routine(void)
             }
             else if (addr >= -0x80 && addr < 0x80) {
                 if (asm_trace_level >= 4) printf("...Byte form\n");
+                encoded_cost.branches_byte++;
+                deleted += 3;
                 holding_markers[i+1] = DELETED_MV;
                 holding_markers[i+2] = DELETED_MV;
                 holding_markers[i+3] = DELETED_MV;
@@ -2054,6 +2149,8 @@ static void transfer_routine(void)
             }
             else if (addr >= -0x8000 && addr < 0x8000) {
                 if (asm_trace_level >= 4) printf("...Short form\n");
+                encoded_cost.branches_short++;
+                deleted += 2;
                 holding_markers[i+2] = DELETED_MV;
                 holding_markers[i+3] = DELETED_MV;
                 if ((opmodeoffset & 1) == 0)
@@ -2063,8 +2160,12 @@ static void transfer_routine(void)
                     holding_area[opmodebyte] = 
                         (holding_area[opmodebyte] & 0x0F) | 0x20;
             }
+            else
+                encoded_cost.branches_long++;
         }
     }
+    encoded_cost.code_bytes = holding_area_size - deleted
+        - encoded_cost.header_bytes - encoded_cost.raw_bytes;
 
     /*  (2) Calculate the new positions of the labels.  Note that since the
             long/short decision was taken on the basis of the old labels,
@@ -2107,6 +2208,14 @@ static void transfer_routine(void)
             if (holding_markers[i] != DELETED_MV) new_pc++;
         }
     }
+}
+
+static void transfer_routine(void)
+{   int32 i, j, new_pc, form_len, offset_of_next, addr;
+    int32 adjusted_pc = code_pc - holding_area_size;
+    int32 rstart_pc = adjusted_pc;
+
+    shorten_branches();
 
     /*  (3) As we are transferring, replace the label numbers in branch
             operands with offsets to those labels.  Also issue markers, now
@@ -2220,9 +2329,11 @@ static void transfer_routine(void)
     }
 
     /* Consistency check */
-    if (new_pc - rstart_pc > holding_area_size || adjusted_pc != new_pc)
+    if (new_pc - rstart_pc != encoded_cost.header_bytes
+            + encoded_cost.code_bytes + encoded_cost.raw_bytes
+        || adjusted_pc != new_pc)
     {
-        fatalerror("Optimisation increased routine length or failed to match; should not happen");
+        fatalerror("Branch optimisation failed to match; should not happen");
     }
 
     if (asm_trace_level >= 3)

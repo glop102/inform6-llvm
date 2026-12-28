@@ -164,10 +164,13 @@ typedef struct llvm_routine_s {
 extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
     int count, const int *symbol_map, int (*optimize)(int));
 
-/* Lower the optimized IR function back to Glulx. Phase B first builds a
-   complete product with local labels; only a successful product is committed
-   to asm.c. On success insts_out holds its static instruction count. */
-extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
-    int *insts_out);
+/* Lower a legalized IR function to Glulx instructions. Gives NULL and a complete
+   product, to be freed with llvm_dispose_lowered(), or else the reason there is
+   none. This changes nothing in the assembler. asm.c can tell what the product
+   comes to (llvm_measure_lowered_routine) and make it the code of the current
+   routine (llvm_commit_lowered_routine). */
+extern const char *llvm_lower_routine(LLVMValueRef fn,
+    llvm_lowered_routine *product);
+extern void llvm_dispose_lowered(llvm_lowered_routine *product);
 
 #endif

@@ -42,8 +42,27 @@ settings and switches that only affect the Z-machine are ignored.
 ./inform6-llvm game.inf game.ulx
 ```
 
-Setting `I6_LLVM_DIAGNOSTICS=1` in the environment prints per-routine backend
-records and dumps the IR.
+Setting `I6_LLVM_DIAGNOSTICS=1` in the environment prints records about each
+routine, as fields separated by tabs. It does not change the story file.
+
+- `LLVM-BACKEND` says whether the routine could be compiled. `input` and `emitted`
+  are instructions of IR and of the lowerer, not of the story file.
+- `LLVM-COST` says what the routine comes to in the story file, twice: for `stage=pre`
+  without any optimization of the IR, and for `stage=post` as it is. `ir` and
+  `legalized` count IR instructions before and after legalization, `events` those
+  the lowerer made, and `opcodes` those left in the story file once the encoder
+  has deleted needless jumps. `header`, `code` and `raw` are bytes: of the
+  function header, of those instructions, and of code given as bytes, which is not
+  counted in `opcodes`. The rest are the size of the stack frame, operands which
+  need a two-byte offset into it, and the forms of the branches. If the
+  unoptimized routine cannot be lowered, `failed` says why.
+- `LLVM-OPCODES` has the number of each opcode, for the same two stages.
+
+`I6_LLVM_DIAGNOSTICS=ir` also dumps the IR to `inform6-llvm-dump.ll`. That takes
+long for a large program.
+
+These are static counts. A routine with others put into it is larger, and may
+well be faster.
 
 There is no per-routine fallback: a routine that cannot be represented in IR is
 a compile error naming the routine. The known unsupported construct is a custom
@@ -84,7 +103,9 @@ Glulx instructions are selected. Then:
    judging by the shape of the control flow alone.
 4. `src/asm.c` validates that product and feeds its instructions through the
    encoder inherited from upstream, which handles branch shortening,
-   labels, and backpatching.
+   labels, and backpatching. It can also do so only to measure the product, up to
+   the point where anything else in the story would notice. That way what is
+   measured is what the encoder does.
 
 The last boundary is deliberate and permanent: LLVM never writes bytes. The
 mature upstream encoder stays the sole owner of physical Glulx encoding,
