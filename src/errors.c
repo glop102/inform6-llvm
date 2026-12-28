@@ -380,49 +380,14 @@ extern void char_error(char *s, int ch)
     error(error_message_buff);
 }
 
-extern void unicode_char_error(char *s, int32 uni)
+extern void error_max_dynamic_strings(void)
 {
-    if (uni >= 0x100)
-        snprintf(error_message_buff, ERROR_BUFLEN, "%s (unicode) $%04x", s, uni);
-    else
-        snprintf(error_message_buff, ERROR_BUFLEN, "%s (ISO Latin1) $%02x", s, uni);
-
-    /* See comment above. */
-
-    if (((uni>=32) && (uni<127))
-        || (((uni >= 0xa1) && (uni <= 0xff))
-        && (character_set_setting==1) && (!character_set_unicode)))
-    {   int curlen = strlen(error_message_buff);
-        snprintf(error_message_buff+curlen, ERROR_BUFLEN-curlen,
-            ", i.e., '%c'", uni);
-    }
-
-    ellipsize_error_message_buff();
-    error(error_message_buff);
-}
-
-extern void error_max_dynamic_strings(int index)
-{
-    if (index >= 96 && !glulx_mode)
-        snprintf(error_message_buff, ERROR_BUFLEN, "Only dynamic strings @(00) to @(95) may be used in Z-code");
-    else if (MAX_DYNAMIC_STRINGS == 0)
+    if (MAX_DYNAMIC_STRINGS == 0)
         snprintf(error_message_buff, ERROR_BUFLEN, "Dynamic strings may not be used, because $MAX_DYNAMIC_STRINGS has been set to 0. Increase MAX_DYNAMIC_STRINGS.");
-    else if (MAX_DYNAMIC_STRINGS == 32 && !glulx_mode)
-        snprintf(error_message_buff, ERROR_BUFLEN, "Only dynamic strings @(00) to @(%02d) may be used, because $MAX_DYNAMIC_STRINGS has its default value of %d. Increase MAX_DYNAMIC_STRINGS.", MAX_DYNAMIC_STRINGS-1, MAX_DYNAMIC_STRINGS);
-    else
-        snprintf(error_message_buff, ERROR_BUFLEN, "Only dynamic strings @(00) to @(%02d) may be used, because $MAX_DYNAMIC_STRINGS has been set to %d. Increase MAX_DYNAMIC_STRINGS.", MAX_DYNAMIC_STRINGS-1, MAX_DYNAMIC_STRINGS);
+    else snprintf(error_message_buff, ERROR_BUFLEN, "Only dynamic strings @(00) to @(%02d) may be used, because $MAX_DYNAMIC_STRINGS has been set to %d. Increase MAX_DYNAMIC_STRINGS.", MAX_DYNAMIC_STRINGS-1, MAX_DYNAMIC_STRINGS);
 
     ellipsize_error_message_buff();
     error(error_message_buff);
-}
-
-extern void error_max_abbreviations(int index)
-{
-    /* This is only called for Z-code. */
-    if (index >= 96)
-        error("The number of abbreviations has exceeded 96, the limit in Z-code");
-    else
-        error("The number of abbreviations has exceeded MAX_ABBREVS. Increase MAX_ABBREVS.");
 }
 
 /* ------------------------------------------------------------------------- */

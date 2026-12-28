@@ -24,32 +24,17 @@ assembly_operand stack_pointer, temp_var1, temp_var2, temp_var3,
 
 static void make_operands(void)
 {
-    if (!glulx_mode) {
-        INITAOTV(&stack_pointer, VARIABLE_OT, 0);
-        INITAOTV(&temp_var1, VARIABLE_OT, globalv_z_temp_var1);
-        INITAOTV(&temp_var2, VARIABLE_OT, globalv_z_temp_var2);
-        INITAOTV(&temp_var3, VARIABLE_OT, globalv_z_temp_var3);
-        INITAOTV(&temp_var4, VARIABLE_OT, globalv_z_temp_var4);
-        INITAOTV(&zero_operand, SHORT_CONSTANT_OT, 0);
-        INITAOTV(&one_operand, SHORT_CONSTANT_OT, 1);
-        INITAOTV(&two_operand, SHORT_CONSTANT_OT, 2);
-        INITAOTV(&three_operand, SHORT_CONSTANT_OT, 3);
-        INITAOTV(&four_operand, SHORT_CONSTANT_OT, 4);
-        INITAOTV(&valueless_operand, OMITTED_OT, 0);
-    }
-    else {
-        INITAOTV(&stack_pointer, LOCALVAR_OT, 0);
-        INITAOTV(&temp_var1, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+0);
-        INITAOTV(&temp_var2, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+1);
-        INITAOTV(&temp_var3, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+2);
-        INITAOTV(&temp_var4, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+3);
-        INITAOTV(&zero_operand, ZEROCONSTANT_OT, 0);
-        INITAOTV(&one_operand, BYTECONSTANT_OT, 1);
-        INITAOTV(&two_operand, BYTECONSTANT_OT, 2);
-        INITAOTV(&three_operand, BYTECONSTANT_OT, 3);
-        INITAOTV(&four_operand, BYTECONSTANT_OT, 4);
-        INITAOTV(&valueless_operand, OMITTED_OT, 0);
-    }
+    INITAOTV(&stack_pointer, LOCALVAR_OT, 0);
+    INITAOTV(&temp_var1, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+0);
+    INITAOTV(&temp_var2, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+1);
+    INITAOTV(&temp_var3, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+2);
+    INITAOTV(&temp_var4, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+3);
+    INITAOTV(&zero_operand, ZEROCONSTANT_OT, 0);
+    INITAOTV(&one_operand, BYTECONSTANT_OT, 1);
+    INITAOTV(&two_operand, BYTECONSTANT_OT, 2);
+    INITAOTV(&three_operand, BYTECONSTANT_OT, 3);
+    INITAOTV(&four_operand, BYTECONSTANT_OT, 4);
+    INITAOTV(&valueless_operand, OMITTED_OT, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -95,24 +80,24 @@ operator operators[NUM_OPERATORS] =
                          /*  Level 0:  ,             */
                          /* ------------------------ */
 
-  { 0, SEP_TT, COMMA_SEP,       IN_U, L_A, 0, -1, -1, 0, 0, "comma" },
+  { 0, SEP_TT, COMMA_SEP,       IN_U, L_A, 0, -1, 0, 0, "comma" },
 
                          /* ------------------------ */
                          /*  Level 1:  =             */
                          /* ------------------------ */
 
-  { 1, SEP_TT, SETEQUALS_SEP,   IN_U, R_A, 1, -1, -1, 1, 0,
+  { 1, SEP_TT, SETEQUALS_SEP,   IN_U, R_A, 1, -1, 1, 0,
       "assignment operator '='" },
 
                          /* ------------------------ */
                          /*  Level 2:  ~~  &&  ||    */
                          /* ------------------------ */
 
-  { 2, SEP_TT, LOGAND_SEP,      IN_U, L_A, 0, -1, -1, 0, LOGOR_OP,
+  { 2, SEP_TT, LOGAND_SEP,      IN_U, L_A, 0, -1, 0, LOGOR_OP,
       "logical conjunction '&&'" },
-  { 2, SEP_TT, LOGOR_SEP,       IN_U, L_A, 0, -1, -1, 0, LOGAND_OP,
+  { 2, SEP_TT, LOGOR_SEP,       IN_U, L_A, 0, -1, 0, LOGAND_OP,
       "logical disjunction '||'" },
-  { 2, SEP_TT, LOGNOT_SEP,     PRE_U, R_A, 0, -1, -1, 0, LOGNOT_OP,
+  { 2, SEP_TT, LOGNOT_SEP,     PRE_U, R_A, 0, -1, 0, LOGNOT_OP,
       "logical negation '~~'" },
 
                          /* ------------------------ */
@@ -124,82 +109,82 @@ operator operators[NUM_OPERATORS] =
                          /*            ofclass       */
                          /* ------------------------ */
 
-  { 3,     -1, -1,                -1, 0, 0, 400 + jz_zc, ZERO_CC+0, 0, NONZERO_OP,
+  { 3,     -1, -1,                -1, 0, 0, ZERO_CC+0, 0, NONZERO_OP,
       "expression used as condition then negated" },
-  { 3,     -1, -1,                -1, 0, 0, 800 + jz_zc, ZERO_CC+1, 0, ZERO_OP,
+  { 3,     -1, -1,                -1, 0, 0, ZERO_CC+1, 0, ZERO_OP,
       "expression used as condition" },
-  { 3, SEP_TT, CONDEQUALS_SEP,  IN_U, 0, 0, 400 + je_zc, EQUAL_CC+0, 0, NOTEQUAL_OP,
+  { 3, SEP_TT, CONDEQUALS_SEP,  IN_U, 0, 0, EQUAL_CC+0, 0, NOTEQUAL_OP,
       "'==' condition" },
-  { 3, SEP_TT, NOTEQUAL_SEP,    IN_U, 0, 0, 800 + je_zc, EQUAL_CC+1, 0, CONDEQUALS_OP,
+  { 3, SEP_TT, NOTEQUAL_SEP,    IN_U, 0, 0, EQUAL_CC+1, 0, CONDEQUALS_OP,
       "'~=' condition" },
-  { 3, SEP_TT, GE_SEP,          IN_U, 0, 0, 800 + jl_zc, LT_CC+1, 0, LESS_OP,
+  { 3, SEP_TT, GE_SEP,          IN_U, 0, 0, LT_CC+1, 0, LESS_OP,
       "'>=' condition" },
-  { 3, SEP_TT, GREATER_SEP,     IN_U, 0, 0, 400 + jg_zc, GT_CC+0, 0, LE_OP,
+  { 3, SEP_TT, GREATER_SEP,     IN_U, 0, 0, GT_CC+0, 0, LE_OP,
       "'>' condition" },
-  { 3, SEP_TT, LE_SEP,          IN_U, 0, 0, 800 + jg_zc, GT_CC+1, 0, GREATER_OP,
+  { 3, SEP_TT, LE_SEP,          IN_U, 0, 0, GT_CC+1, 0, GREATER_OP,
       "'<=' condition" },
-  { 3, SEP_TT, LESS_SEP,        IN_U, 0, 0, 400 + jl_zc, LT_CC+0, 0, GE_OP,
+  { 3, SEP_TT, LESS_SEP,        IN_U, 0, 0, LT_CC+0, 0, GE_OP,
       "'<' condition" },
-  { 3, CND_TT, HAS_COND,        IN_U, 0, 0, 400 + test_attr_zc, HAS_CC+0, 0, HASNT_OP,
+  { 3, CND_TT, HAS_COND,        IN_U, 0, 0, HAS_CC+0, 0, HASNT_OP,
       "'has' condition" },
-  { 3, CND_TT, HASNT_COND,      IN_U, 0, 0, 800 + test_attr_zc, HAS_CC+1, 0, HAS_OP,
+  { 3, CND_TT, HASNT_COND,      IN_U, 0, 0, HAS_CC+1, 0, HAS_OP,
       "'hasnt' condition" },
-  { 3, CND_TT, IN_COND,         IN_U, 0, 0, 400 + jin_zc, IN_CC+0, 0, NOTIN_OP,
+  { 3, CND_TT, IN_COND,         IN_U, 0, 0, IN_CC+0, 0, NOTIN_OP,
       "'in' condition" },
-  { 3, CND_TT, NOTIN_COND,      IN_U, 0, 0, 800 + jin_zc, IN_CC+1, 0, IN_OP,
+  { 3, CND_TT, NOTIN_COND,      IN_U, 0, 0, IN_CC+1, 0, IN_OP,
       "'notin' condition" },
-  { 3, CND_TT, OFCLASS_COND,    IN_U, 0, 0, 600, OFCLASS_CC+0, 0, NOTOFCLASS_OP,
+  { 3, CND_TT, OFCLASS_COND,    IN_U, 0, 0, OFCLASS_CC+0, 0, NOTOFCLASS_OP,
       "'ofclass' condition" },
-  { 3, CND_TT, PROVIDES_COND,   IN_U, 0, 0, 601, PROVIDES_CC+0, 0, NOTPROVIDES_OP,
+  { 3, CND_TT, PROVIDES_COND,   IN_U, 0, 0, PROVIDES_CC+0, 0, NOTPROVIDES_OP,
       "'provides' condition" },
-  { 3,     -1, -1,                -1, 0, 0, 1000, OFCLASS_CC+1, 0, OFCLASS_OP,
+  { 3,     -1, -1,                -1, 0, 0, OFCLASS_CC+1, 0, OFCLASS_OP,
       "negated 'ofclass' condition" },
-  { 3,     -1, -1,                -1, 0, 0, 1001, PROVIDES_CC+1, 0, PROVIDES_OP,
+  { 3,     -1, -1,                -1, 0, 0, PROVIDES_CC+1, 0, PROVIDES_OP,
       "negated 'provides' condition" },
 
                          /* ------------------------ */
                          /*  Level 4:  or            */
                          /* ------------------------ */
 
-  { 4, CND_TT, OR_COND,         IN_U, L_A, 0, -1, -1, 0, 0, "'or'" },
+  { 4, CND_TT, OR_COND,         IN_U, L_A, 0, -1, 0, 0, "'or'" },
 
                          /* ------------------------ */
                          /*  Level 5:  +  binary -   */
                          /* ------------------------ */
 
-  { 5, SEP_TT, PLUS_SEP,        IN_U, L_A, 0, add_zc, add_gc, 0, 0, "'+'" },
-  { 5, SEP_TT, MINUS_SEP,       IN_U, L_A, 0, sub_zc, sub_gc, 0, 0, "'-'" },
+  { 5, SEP_TT, PLUS_SEP,        IN_U, L_A, 0, add_gc, 0, 0, "'+'" },
+  { 5, SEP_TT, MINUS_SEP,       IN_U, L_A, 0, sub_gc, 0, 0, "'-'" },
 
                          /* ------------------------ */
                          /*  Level 6:  *  /  %       */
                          /*            &  |  ~       */
                          /* ------------------------ */
 
-  { 6, SEP_TT, TIMES_SEP,       IN_U, L_A, 0, mul_zc, mul_gc, 0, 0, "'*'" },
-  { 6, SEP_TT, DIVIDE_SEP,      IN_U, L_A, 0, div_zc, div_gc, 0, 0, "'/'" },
-  { 6, SEP_TT, REMAINDER_SEP,   IN_U, L_A, 0, mod_zc, mod_gc, 0, 0,
+  { 6, SEP_TT, TIMES_SEP,       IN_U, L_A, 0, mul_gc, 0, 0, "'*'" },
+  { 6, SEP_TT, DIVIDE_SEP,      IN_U, L_A, 0, div_gc, 0, 0, "'/'" },
+  { 6, SEP_TT, REMAINDER_SEP,   IN_U, L_A, 0, mod_gc, 0, 0,
       "remainder after division '%'" },
-  { 6, SEP_TT, ARTAND_SEP,      IN_U, L_A, 0, and_zc, bitand_gc, 0, 0,
+  { 6, SEP_TT, ARTAND_SEP,      IN_U, L_A, 0, bitand_gc, 0, 0,
       "bitwise AND '&'" },
-  { 6, SEP_TT, ARTOR_SEP,       IN_U, L_A, 0, or_zc, bitor_gc, 0, 0,
+  { 6, SEP_TT, ARTOR_SEP,       IN_U, L_A, 0, bitor_gc, 0, 0,
       "bitwise OR '|'" },
-  { 6, SEP_TT, ARTNOT_SEP,     PRE_U, R_A, 0, -1, bitnot_gc, 0, 0,
+  { 6, SEP_TT, ARTNOT_SEP,     PRE_U, R_A, 0, bitnot_gc, 0, 0,
       "bitwise NOT '~'" },
 
                          /* ------------------------ */
                          /*  Level 7:  ->  -->       */
                          /* ------------------------ */
 
-  { 7, SEP_TT, ARROW_SEP,       IN_U, L_A, 0, -1, -1, 0, 0,
+  { 7, SEP_TT, ARROW_SEP,       IN_U, L_A, 0, -1, 0, 0,
       "byte array operator '->'" },
-  { 7, SEP_TT, DARROW_SEP,      IN_U, L_A, 0, -1, -1, 0, 0,
+  { 7, SEP_TT, DARROW_SEP,      IN_U, L_A, 0, -1, 0, 0,
       "word array operator '-->'" },
 
                          /* ------------------------ */
                          /*  Level 8:  unary -       */
                          /* ------------------------ */
 
-  { 8, SEP_TT, UNARY_MINUS_SEP, PRE_U, R_A, 0, -1, neg_gc, 0, 0,
+  { 8, SEP_TT, UNARY_MINUS_SEP, PRE_U, R_A, 0, neg_gc, 0, 0,
       "unary minus" },
 
                          /* ------------------------ */
@@ -207,13 +192,13 @@ operator operators[NUM_OPERATORS] =
                          /*  (prefix or postfix)     */
                          /* ------------------------ */
 
-  { 9, SEP_TT, INC_SEP,         PRE_U, R_A, 2, -1, -1, 1, 0,
+  { 9, SEP_TT, INC_SEP,         PRE_U, R_A, 2, -1, 1, 0,
       "pre-increment operator '++'" },
-  { 9, SEP_TT, POST_INC_SEP,   POST_U, R_A, 3, -1, -1, 1, 0,
+  { 9, SEP_TT, POST_INC_SEP,   POST_U, R_A, 3, -1, 1, 0,
       "post-increment operator '++'" },
-  { 9, SEP_TT, DEC_SEP,         PRE_U, R_A, 4, -1, -1, 1, 0,
+  { 9, SEP_TT, DEC_SEP,         PRE_U, R_A, 4, -1, 1, 0,
       "pre-decrement operator '--'" },
-  { 9, SEP_TT, POST_DEC_SEP,   POST_U, R_A, 5, -1, -1, 1, 0,
+  { 9, SEP_TT, POST_DEC_SEP,   POST_U, R_A, 5, -1, 1, 0,
       "post-decrement operator '--'" },
 
                          /* ------------------------ */
@@ -221,36 +206,36 @@ operator operators[NUM_OPERATORS] =
                          /*            ..&  ..#      */
                          /* ------------------------ */
 
-  {10, SEP_TT, PROPADD_SEP,     IN_U, L_A, 0, -1, -1, 0, 0,
+  {10, SEP_TT, PROPADD_SEP,     IN_U, L_A, 0, -1, 0, 0,
       "property address operator '.&'" },
-  {10, SEP_TT, PROPNUM_SEP,     IN_U, L_A, 0, -1, -1, 0, 0,
+  {10, SEP_TT, PROPNUM_SEP,     IN_U, L_A, 0, -1, 0, 0,
       "property length operator '.#'" },
-  {10, SEP_TT, MPROPADD_SEP,    IN_U, L_A, 0, -1, -1, 0, 0,
+  {10, SEP_TT, MPROPADD_SEP,    IN_U, L_A, 0, -1, 0, 0,
       "individual property address operator '..&'" },
-  {10, SEP_TT, MPROPNUM_SEP,    IN_U, L_A, 0, -1, -1, 0, 0,
+  {10, SEP_TT, MPROPNUM_SEP,    IN_U, L_A, 0, -1, 0, 0,
       "individual property length operator '..#'" },
 
                          /* ------------------------ */
                          /*  Level 11:  function (   */
                          /* ------------------------ */
 
-  {11, SEP_TT, OPENB_SEP,       IN_U, L_A, 0, -1, -1, 1, 0,
+  {11, SEP_TT, OPENB_SEP,       IN_U, L_A, 0, -1, 1, 0,
       "function call" },
 
                          /* ------------------------ */
                          /*  Level 12:  .  ..        */
                          /* ------------------------ */
 
-  {12, SEP_TT, MESSAGE_SEP,     IN_U, L_A, 0, -1, -1, 0, 0,
+  {12, SEP_TT, MESSAGE_SEP,     IN_U, L_A, 0, -1, 0, 0,
       "individual property selector '..'" },
-  {12, SEP_TT, PROPERTY_SEP,    IN_U, L_A, 0, -1, -1, 0, 0,
+  {12, SEP_TT, PROPERTY_SEP,    IN_U, L_A, 0, -1, 0, 0,
       "property selector '.'" },
 
                          /* ------------------------ */
                          /*  Level 13:  ::           */
                          /* ------------------------ */
 
-  {13, SEP_TT, SUPERCLASS_SEP,  IN_U, L_A, 0, -1, -1, 0, 0,
+  {13, SEP_TT, SUPERCLASS_SEP,  IN_U, L_A, 0, -1, 0, 0,
       "superclass operator '::'" },
 
                          /* ------------------------ */
@@ -259,54 +244,54 @@ operator operators[NUM_OPERATORS] =
                          /*  checking time           */
                          /* ------------------------ */
 
-  { 1,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ->   =   */
+  { 1,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ->   =   */
       "byte array entry assignment" },
-  { 1,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      -->  =   */
+  { 1,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      -->  =   */
       "word array entry assignment" },
-  { 1,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ..   =   */
+  { 1,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ..   =   */
       "individual property assignment" },
-  { 1,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      .    =   */
+  { 1,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      .    =   */
       "common property assignment" },
 
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   ++ ->       */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   ++ ->       */
       "byte array entry preincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   ++ -->      */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   ++ -->      */
       "word array entry preincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   ++ ..       */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   ++ ..       */
       "individual property preincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   ++ .        */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   ++ .        */
       "common property preincrement" },
 
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   -- ->       */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   -- ->       */
       "byte array entry predecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   -- -->      */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   -- -->      */
       "word array entry predecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   -- ..       */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   -- ..       */
       "individual property predecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   -- .        */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   -- .        */
       "common property predecrement" },
 
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ->  ++   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ->  ++   */
       "byte array entry postincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      --> ++   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      --> ++   */
       "word array entry postincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ..  ++   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ..  ++   */
       "individual property postincrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      .   ++   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      .   ++   */
       "common property postincrement" },
 
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ->  --   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ->  --   */
       "byte array entry postdecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      --> --   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      --> --   */
       "word array entry postdecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      ..  --   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      ..  --   */
       "individual property postdecrement" },
-  { 9,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*      .   --   */
+  { 9,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*      .   --   */
       "common property postdecrement" },
 
-  {11,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   x.y(args)   */
+  {11,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   x.y(args)   */
       "call to common property" },
-  {11,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0, /*   x..y(args)  */
+  {11,     -1, -1,              -1,   -1,  0, -1, 1, 0, /*   x..y(args)  */
       "call to individual property" },
 
                          /* ------------------------ */
@@ -316,7 +301,7 @@ operator operators[NUM_OPERATORS] =
                          /*  unchanged.              */
                          /* ------------------------ */
 
-  {14,     -1, -1,              -1,   -1,  0, -1, -1, 1, 0,     
+  {14,     -1, -1,              -1,   -1,  0, -1, 1, 0,     
       "push on stack" }
 };
 
@@ -380,513 +365,9 @@ static void annotate_for_conditions(int n, int a, int b)
 
 /* --- Code generator ------------------------------------------------------ */
 
-static void value_in_void_context_z(assembly_operand AO)
-{   char *t;
-
-    ASSERT_ZCODE(); 
- 
-    switch(AO.type)
-    {   case LONG_CONSTANT_OT:
-        case SHORT_CONSTANT_OT:
-            t = "<constant>";
-            if (AO.marker == SYMBOL_MV)
-                t = (symbols[AO.value].name);
-            break;
-        case VARIABLE_OT:
-            t = variable_name(AO.value);
-            break;
-        default:
-            compiler_error("Unable to print value in void context");
-            t = "<expression>";
-            break;
-    }
-    vivc_flag = TRUE;
-
-    if (strcmp(t, "print_paddr") == 0)
-    obsolete_warning("ignoring 'print_paddr': use 'print (string)' instead");
-    else
-    if (strcmp(t, "print_addr") == 0)
-    obsolete_warning("ignoring 'print_addr': use 'print (address)' instead");
-    else
-    if (strcmp(t, "print_char") == 0)
-    obsolete_warning("ignoring 'print_char': use 'print (char)' instead");
-    else
-    ebf_error("expression with side-effects", t);
-}
-
-static void write_result_z(assembly_operand to, assembly_operand from)
-{   if (to.value == from.value) return;
-    if (to.value == 0) assemblez_1(push_zc, from);
-    else               assemblez_store(to, from);
-}
-
-static void pop_zm_stack(void)
-{   assembly_operand st;
-    if (version_number < 5) assemblez_0(pop_zc);
-    else
-    {   INITAOTV(&st, VARIABLE_OT, 0);
-        assemblez_1_branch(jz_zc, st, -2, TRUE);
-    }
-}
-
-static void access_memory_z(int oc, assembly_operand AO1, assembly_operand AO2,
-    assembly_operand AO3)
-{   int vr = 0;
-
-    assembly_operand zero_ao, max_ao, size_ao, en_ao, type_ao, an_ao,
-        index_ao;
-    int x = 0, y = 0, byte_flag = FALSE, read_flag = FALSE;
-
-    INITAO(&zero_ao);
-    INITAO(&size_ao);
-    INITAO(&type_ao);
-
-    if (AO1.marker == ARRAY_MV || AO1.marker == STATIC_ARRAY_MV)
-    {   
-        if ((oc == loadb_zc) || (oc == storeb_zc)) byte_flag=TRUE;
-        else byte_flag = FALSE;
-        if ((oc == loadb_zc) || (oc == loadw_zc)) read_flag=TRUE;
-        else read_flag = FALSE;
-
-        zero_ao.type = SHORT_CONSTANT_OT;
-        zero_ao.value = 0;
-
-        size_ao = zero_ao; size_ao.value = -1;
-        for (x=0; x<no_arrays; x++)
-        {   if (((AO1.marker == ARRAY_MV) == (!arrays[x].loc))
-                && (AO1.value == symbols[arrays[x].symbol].value))
-            {   size_ao.value = arrays[x].size; y=x;
-            }
-        }
-        
-        if (arrays[y].loc && !read_flag) {
-            error("Cannot write to a static array");
-        }
-
-        if (size_ao.value==-1) {
-            /* This case was originally meant for module linking.
-               It should no longer be possible. */
-            compiler_error("Array size cannot be negative");
-        }
-        else {
-            type_ao = zero_ao; type_ao.value = arrays[y].type;
-
-            if ((!is_systemfile()))
-            {   if (byte_flag)
-                {
-                    if ((arrays[y].type == WORD_ARRAY)
-                        || (arrays[y].type == TABLE_ARRAY))
-                        warning("Using '->' to access a --> or table array");
-                }
-                else
-                {
-                    if ((arrays[y].type == BYTE_ARRAY)
-                        || (arrays[y].type == STRING_ARRAY))
-                    warning("Using '-->' to access a -> or string array");
-                }
-            }
-        }
-    }
-
-
-    if ((!runtime_error_checking_switch) || (veneer_mode))
-    {   if ((oc == loadb_zc) || (oc == loadw_zc))
-            assemblez_2_to(oc, AO1, AO2, AO3);
-        else
-            assemblez_3(oc, AO1, AO2, AO3);
-        return;
-    }
-
-    /* If we recognise AO1 as arising textually from a declared
-       array, we can check bounds explicitly. */
-
-    if ((AO1.marker == ARRAY_MV || AO1.marker == STATIC_ARRAY_MV))
-    {   
-        int passed_label = alloc_label(), failed_label = alloc_label(),
-            final_label = alloc_label(); 
-        /* Calculate the largest permitted array entry + 1
-           Here "size_ao.value" = largest permitted entry of its own kind */
-        max_ao = size_ao;
-
-        if (byte_flag
-            && ((arrays[y].type == WORD_ARRAY)
-                || (arrays[y].type == TABLE_ARRAY)))
-        {   max_ao.value = size_ao.value*2 + 1;
-            type_ao.value += 8;
-        }
-        if ((!byte_flag)
-            && ((arrays[y].type == BYTE_ARRAY)
-                || (arrays[y].type == STRING_ARRAY) 
-                || (arrays[y].type == BUFFER_ARRAY)))
-        {   if ((size_ao.value % 2) == 0)
-                 max_ao.value = size_ao.value/2 - 1;
-            else max_ao.value = (size_ao.value-1)/2;
-            type_ao.value += 16;
-        }
-        max_ao.value++;
-
-        if (size_ao.value >= 256) size_ao.type = LONG_CONSTANT_OT;
-        if (max_ao.value >= 256) max_ao.type = LONG_CONSTANT_OT;
-
-        /* Can't write to the size entry in a string or table */
-        if (((arrays[y].type == STRING_ARRAY)
-             || (arrays[y].type == TABLE_ARRAY))
-            && (!read_flag))
-        {   if ((arrays[y].type == TABLE_ARRAY) && byte_flag)
-                zero_ao.value = 2;
-            else zero_ao.value = 1;
-        }
-
-        en_ao = zero_ao; en_ao.value = ABOUNDS_RTE;
-        switch(oc) { case loadb_zc:  en_ao.value = ABOUNDS_RTE; break;
-                     case loadw_zc:  en_ao.value = ABOUNDS_RTE+1; break;
-                     case storeb_zc: en_ao.value = ABOUNDS_RTE+2; break;
-                     case storew_zc: en_ao.value = ABOUNDS_RTE+3; break; }
-
-        index_ao = AO2;
-        if ((AO2.type == VARIABLE_OT)&&(AO2.value == 0))
-        {   assemblez_store(temp_var2, AO2);
-            assemblez_store(AO2, temp_var2);
-            index_ao = temp_var2;
-        }
-        assemblez_2_branch(jl_zc, index_ao, zero_ao, failed_label, TRUE);
-        assemblez_2_branch(jl_zc, index_ao, max_ao, passed_label, TRUE);
-        assemble_label_no(failed_label);
-        an_ao = zero_ao; an_ao.value = y;
-        assemblez_6(call_vn2_zc, veneer_routine(RT__Err_VR), en_ao,
-            index_ao, size_ao, type_ao, an_ao);
-
-        /* We have to clear any of AO1, AO2, AO3 off the stack if
-           present, so that we can achieve the same effect on the stack
-           that executing the opcode would have had */
-
-        if ((AO1.type == VARIABLE_OT) && (AO1.value == 0)) pop_zm_stack();
-        if ((AO2.type == VARIABLE_OT) && (AO2.value == 0)) pop_zm_stack();
-        if ((AO3.type == VARIABLE_OT) && (AO3.value == 0))
-        {   if ((oc == loadb_zc) || (oc == loadw_zc))
-            {   assemblez_store(AO3, zero_ao);
-            }
-            else pop_zm_stack();
-        }
-        assemblez_jump(final_label);
-
-        assemble_label_no(passed_label);
-        if ((oc == loadb_zc) || (oc == loadw_zc))
-            assemblez_2_to(oc, AO1, AO2, AO3);
-        else
-            assemblez_3(oc, AO1, AO2, AO3);
-        assemble_label_no(final_label);
-        return;
-    }
-
-    /* Otherwise, compile a call to the veneer which verifies that
-       the proposed read/write is within dynamic Z-machine memory. */
-
-    switch(oc) { case loadb_zc: vr = RT__ChLDB_VR; break;
-                 case loadw_zc: vr = RT__ChLDW_VR; break;
-                 case storeb_zc: vr = RT__ChSTB_VR; break;
-                 case storew_zc: vr = RT__ChSTW_VR; break;
-                 default: compiler_error("unknown array opcode");
-    }
-
-    if ((oc == loadb_zc) || (oc == loadw_zc))
-        assemblez_3_to(call_vs_zc, veneer_routine(vr), AO1, AO2, AO3);
-    else
-        assemblez_4(call_vn_zc, veneer_routine(vr), AO1, AO2, AO3);
-}
-
-static assembly_operand check_nonzero_at_runtime_z(assembly_operand AO1,
-        int error_label, int rte_number)
-{   assembly_operand AO2, AO3;
-    int check_sp = FALSE, passed_label, failed_label, last_label;
-    if (veneer_mode) return AO1;
-
-    /*  Assemble to code to check that the operand AO1 is ofclass Object:
-        if it is, execution should continue and the stack should be
-        unchanged.  Otherwise, call the veneer's run-time-error routine
-        with the given error number, and then: if the label isn't -1,
-        switch execution to this label, with the value popped from
-        the stack if it was on the stack in the first place;
-        if the label is -1, either replace the top of the stack with
-        the constant 2, or return the operand (short constant) 2.
-
-        The point of 2 is that object 2 is the class-object Object
-        and therefore has no parent, child or sibling, so that the
-        built-in tree functions will safely return 0 on this object. */
-
-    /*  Sometimes we can already see that the object number is valid. */
-    if (((AO1.type == LONG_CONSTANT_OT) || (AO1.type == SHORT_CONSTANT_OT))
-        && (AO1.marker == 0) && (AO1.value >= 1) && (AO1.value < no_objects))
-        return AO1;
-
-    passed_label = alloc_label();
-    failed_label = alloc_label();
-    INITAOTV(&AO2, LONG_CONSTANT_OT, actual_largest_object_SC);
-    AO2.marker = INCON_MV;
-    INITAOTV(&AO3, SHORT_CONSTANT_OT, 5);
-
-    if ((rte_number == IN_RTE) || (rte_number == HAS_RTE)
-        || (rte_number == PROPERTY_RTE) || (rte_number == PROP_NUM_RTE)
-        || (rte_number == PROP_ADD_RTE))
-    {   /* Allow classes */
-        AO3.value = 1;
-        if ((AO1.type == VARIABLE_OT) && (AO1.value == 0))
-        {   /* That is, if AO1 is the stack pointer */
-            check_sp = TRUE;
-            assemblez_store(temp_var2, AO1);
-            assemblez_store(AO1, temp_var2);
-            assemblez_2_branch(jg_zc, AO3, temp_var2, failed_label, TRUE);
-            assemblez_2_branch(jg_zc, temp_var2, AO2, passed_label, FALSE);
-        }
-        else
-        {   assemblez_2_branch(jg_zc, AO3, AO1, failed_label, TRUE);
-            assemblez_2_branch(jg_zc, AO1, AO2, passed_label, FALSE);
-        }
-    }
-    else
-    {   if ((AO1.type == VARIABLE_OT) && (AO1.value == 0))
-        {   /* That is, if AO1 is the stack pointer */
-            check_sp = TRUE;
-            assemblez_store(temp_var2, AO1);
-            assemblez_store(AO1, temp_var2);
-            assemblez_2_branch(jg_zc, AO3, temp_var2, failed_label, TRUE);
-            assemblez_2_branch(jg_zc, temp_var2, AO2, failed_label, TRUE);
-            AO3.value = 1;
-            assemblez_2_branch(jin_zc, temp_var2, AO3, passed_label, FALSE);
-        }
-        else
-        {   assemblez_2_branch(jg_zc, AO3, AO1, failed_label, TRUE);
-            assemblez_2_branch(jg_zc, AO1, AO2, failed_label, TRUE);
-            AO3.value = 1;
-            assemblez_2_branch(jin_zc, AO1, AO3, passed_label, FALSE);
-        }
-    }
-
-    assemble_label_no(failed_label);
-    INITAOTV(&AO2, SHORT_CONSTANT_OT, rte_number);
-    if (version_number >= 5)
-      assemblez_3(call_vn_zc, veneer_routine(RT__Err_VR), AO2, AO1);
-    else
-      assemblez_3_to(call_zc, veneer_routine(RT__Err_VR), AO2, AO1, temp_var2);
-
-    if (error_label != -1)
-    {   /* Jump to the error label */
-        if (error_label == -3) assemblez_0(rfalse_zc);
-        else if (error_label == -4) assemblez_0(rtrue_zc);
-        else assemblez_jump(error_label);
-    }
-    else
-    {   if (check_sp)
-        {   /* Push the short constant 2 */
-            INITAOTV(&AO2, SHORT_CONSTANT_OT, 2);
-            assemblez_store(AO1, AO2);
-        }
-        else
-        {   /* Store either short constant 2 or the operand's value in
-               the temporary variable */
-            INITAOTV(&AO2, SHORT_CONSTANT_OT, 2);
-            AO3 = temp_var2; assemblez_store(AO3, AO2);
-            last_label = alloc_label();
-            assemblez_jump(last_label);
-            assemble_label_no(passed_label);
-            assemblez_store(AO3, AO1);
-            assemble_label_no(last_label);
-            return AO3;
-        }
-    }
-    assemble_label_no(passed_label);
-    return AO1;
-}
-
-static void compile_conditional_z(int oc,
-    assembly_operand AO1, assembly_operand AO2, int label, int flag)
-{   assembly_operand AO3; int the_zc, error_label = label,
-    va_flag = FALSE, va_label = 0;
-
-    ASSERT_ZCODE(); 
-
-    switch (oc) {
-    case test_attr_zc:
-        check_warn_symbol_type(&AO1, OBJECT_T, 0, "\"has/hasnt\" expression");
-        check_warn_symbol_type(&AO2, ATTRIBUTE_T, 0, "\"has/hasnt\" expression");
-        break;
-    case jin_zc:
-        check_warn_symbol_type(&AO1, OBJECT_T, 0, "\"in/notin\" expression");
-        check_warn_symbol_type(&AO2, OBJECT_T, CLASS_T, "\"in/notin\" expression");
-        break;
-    case 200:
-        /* first argument can be anything */
-        check_warn_symbol_type(&AO2, CLASS_T, 0, "\"ofclass\" expression");
-        break;
-    case 201:
-        /* first argument can be anything */
-        check_warn_symbol_type(&AO2, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"provides\" expression");
-        break;
-    }
-    
-    if (oc<200)
-    {   if ((runtime_error_checking_switch) && (oc == jin_zc))
-        {   if (flag) error_label = alloc_label();
-            AO1 = check_nonzero_at_runtime(AO1, error_label, IN_RTE);
-        }
-        if ((runtime_error_checking_switch) && (oc == test_attr_zc))
-        {   if (flag) error_label = alloc_label();
-            AO1 = check_nonzero_at_runtime(AO1, error_label, HAS_RTE);
-            switch(AO2.type)
-            {   case SHORT_CONSTANT_OT:
-                case LONG_CONSTANT_OT:
-                    if (AO2.marker == 0)
-                    {   if ((AO2.value < 0) || (AO2.value > 47))
-                error("'has'/'hasnt' applied to illegal attribute number");
-                        break;
-                    }
-                    /* Fall through */
-                case VARIABLE_OT:
-                {   int pa_label = alloc_label(), fa_label = alloc_label();
-                    assembly_operand en_ao, zero_ao, max_ao;
-                    assemblez_store(temp_var1, AO1);
-                    if ((AO1.type == VARIABLE_OT)&&(AO1.value == 0))
-                        assemblez_store(AO1, temp_var1);
-                    assemblez_store(temp_var2, AO2);
-                    if ((AO2.type == VARIABLE_OT)&&(AO2.value == 0))
-                        assemblez_store(AO2, temp_var2);
-                    INITAOT(&zero_ao, SHORT_CONSTANT_OT);
-                    zero_ao.value = 0; 
-                    max_ao = zero_ao; max_ao.value = 48;
-                    assemblez_2_branch(jl_zc,temp_var2,zero_ao,fa_label,TRUE);
-                    assemblez_2_branch(jl_zc,temp_var2,max_ao,pa_label,TRUE);
-                    assemble_label_no(fa_label);
-                    en_ao = zero_ao; en_ao.value = 19;
-                    assemblez_4(call_vn_zc, veneer_routine(RT__Err_VR),
-                        en_ao, temp_var1, temp_var2);
-                    va_flag = TRUE; va_label = alloc_label();
-                    assemblez_jump(va_label);
-                    assemble_label_no(pa_label);
-                }
-            }
-        }
-        assemblez_2_branch(oc, AO1, AO2, label, flag);
-        if (error_label != label) assemble_label_no(error_label);
-        if (va_flag) assemble_label_no(va_label);
-        return;
-    }
-
-    INITAOTV(&AO3, VARIABLE_OT, 0);
-
-    the_zc = (version_number == 3)?call_zc:call_vs_zc;
-    if (oc == 201)
-    assemblez_3_to(the_zc, veneer_routine(OP__Pr_VR), AO1, AO2, AO3);
-    else
-    assemblez_3_to(the_zc, veneer_routine(OC__Cl_VR), AO1, AO2, AO3);
-
-    assemblez_1_branch(jz_zc, AO3, label, !flag);
-}
-
 /* Pinhole optimizer for simple expression trees. */
 
-static int try_optimize_expr_z(int o_n,
-    assembly_operand o1, assembly_operand o2, assembly_operand st) 
-{
-    switch (o_n) {
-        
-    case add_zc:
-        if (operands_identical(&o1, &st) && o2.type == SHORT_CONSTANT_OT && o2.value == 1 && !o2.marker) {
-            /* x = x + 1 ==> x++ */
-            assemblez_inc(st);
-            return TRUE;
-        }
-        if (operands_identical(&o2, &st) && o1.type == SHORT_CONSTANT_OT && o1.value == 1 && !o1.marker) {
-            /* x = 1 + x ==> x++ */
-            assemblez_inc(st);
-            return TRUE;
-        }
-        if (o2.type == SHORT_CONSTANT_OT && o2.value == 0 && !o2.marker) {
-            if (operands_identical(&o1, &st)) {
-                /* x = x + 0 ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = x + 0 ==> store */
-                assemblez_store(st, o1);
-                return TRUE;
-            }
-        }
-        if (o1.type == SHORT_CONSTANT_OT && o1.value == 0 && !o1.marker) {
-            if (operands_identical(&o2, &st)) {
-                /* x = 0 + x ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = 0 + x ==> store */
-                assemblez_store(st, o2);
-                return TRUE;
-            }
-        }
-        break;
-
-    case sub_zc:
-        if (operands_identical(&o1, &st) && o2.type == SHORT_CONSTANT_OT && o2.value == 1 && !o2.marker) {
-            /* x = x - 1 ==> x-- */
-            assemblez_dec(st);
-            return TRUE;
-        }
-        if (o2.type == SHORT_CONSTANT_OT && o2.value == 0 && !o2.marker) {
-            if (operands_identical(&o1, &st)) {
-                /* x = x - 0 ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = x - 0 ==> store */
-                assemblez_store(st, o1);
-                return TRUE;
-            }
-        }
-        break;
-
-    case mul_zc:
-        if (o2.type == SHORT_CONSTANT_OT && o2.value == 1 && !o2.marker) {
-            if (operands_identical(&o1, &st)) {
-                /* x = x * 1 ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = x * 1 ==> store */
-                assemblez_store(st, o1);
-                return TRUE;
-            }
-        }
-        if (o1.type == SHORT_CONSTANT_OT && o1.value == 1 && !o1.marker) {
-            if (operands_identical(&o2, &st)) {
-                /* x = 1 * x ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = 1 * x ==> store */
-                assemblez_store(st, o2);
-                return TRUE;
-            }
-        }
-        break;
-
-    case div_zc:
-        if (o2.type == SHORT_CONSTANT_OT && o2.value == 1 && !o2.marker) {
-            if (operands_identical(&o1, &st)) {
-                /* x = x / 1 ==> skip */
-                return TRUE;
-            }
-            else {
-                /* y = x / 1 ==> store */
-                assemblez_store(st, o1);
-                return TRUE;
-            }
-        }
-        break;
-    }
-    
-    return FALSE;
-}
-
-static int try_optimize_expr_g(int o_n,
+static int try_optimize_expr(int o_n,
     assembly_operand o1, assembly_operand o2, assembly_operand st) 
 {
     switch (o_n) {
@@ -973,10 +454,9 @@ static int try_optimize_expr_g(int o_n,
     return FALSE;
 }
 
-static void value_in_void_context_g(assembly_operand AO)
+static void value_in_void_context(assembly_operand AO)
 {   char *t;
 
-    ASSERT_GLULX(); 
 
     switch(AO.type)
     {   case CONSTANT_OT:
@@ -1001,12 +481,12 @@ static void value_in_void_context_g(assembly_operand AO)
     ebf_error("expression with side-effects", t);
 }
 
-static void write_result_g(assembly_operand to, assembly_operand from)
+static void write_result(assembly_operand to, assembly_operand from)
 {   if (to.value == from.value && to.type == from.type) return;
     assembleg_store(to, from);
 }
 
-static void access_memory_g(int oc, assembly_operand AO1, assembly_operand AO2,
+static void access_memory(int oc, assembly_operand AO1, assembly_operand AO2,
     assembly_operand AO3)
 {   int vr = 0;
     int data_len, read_flag; 
@@ -1173,7 +653,7 @@ static void access_memory_g(int oc, assembly_operand AO1, assembly_operand AO2,
     }
 
     /* Otherwise, compile a call to the veneer which verifies that
-       the proposed read/write is within dynamic Z-machine memory. */
+       the proposed read/write is within dynamic memory. */
 
     switch(oc) { 
         case aloadb_gc: vr = RT__ChLDB_VR; break;
@@ -1189,7 +669,7 @@ static void access_memory_g(int oc, assembly_operand AO1, assembly_operand AO2,
         assembleg_call_3(veneer_routine(vr), AO1, AO2, AO3, zero_operand);
 }
 
-static assembly_operand check_nonzero_at_runtime_g(assembly_operand AO1,
+extern assembly_operand check_nonzero_at_runtime(assembly_operand AO1,
                                                    int error_label, int rte_number)
 {
     assembly_operand AO, AO2, AO3;
@@ -1321,13 +801,12 @@ static assembly_operand check_nonzero_at_runtime_g(assembly_operand AO1,
     return AO1;
 }
 
-static void compile_conditional_g(condclass *cc,
+static void compile_conditional(condclass *cc,
     assembly_operand AO1, assembly_operand AO2, int label, int flag)
 {   assembly_operand AO4; 
     int the_zc, error_label = label,
         va_flag = FALSE, va_label = 0;
 
-    ASSERT_GLULX(); 
 
     the_zc = (flag ? cc->posform : cc->negform);
 
@@ -1460,23 +939,6 @@ static void compile_conditional_g(condclass *cc,
     if (va_flag) assemble_label_no(va_label);
 }
 
-static void value_in_void_context(assembly_operand AO)
-{
-    if (!glulx_mode)
-        value_in_void_context_z(AO);
-    else
-        value_in_void_context_g(AO);
-}
-
-
-extern assembly_operand check_nonzero_at_runtime(assembly_operand AO1,
-    int error_label, int rte_number)
-{
-    if (!glulx_mode)
-        return check_nonzero_at_runtime_z(AO1, error_label, rte_number);
-    else
-        return check_nonzero_at_runtime_g(AO1, error_label, rte_number);
-}
 
 static void generate_code_from(int n, int void_flag)
 {
@@ -1560,291 +1022,127 @@ static void generate_code_from(int n, int void_flag)
     {   ET[n].down = -1; return;
     }
 
-    if (!glulx_mode) {
+    if (operators[opnum].opcode_number_g >= FIRST_CC 
+        && operators[opnum].opcode_number_g <= LAST_CC) {
+        /*  Conditional terms such as '==': */
 
-        if (operators[opnum].opcode_number_z >= 400)
-        {
-            /*  Conditional terms such as '==': */
-    
-            int a = ET[n].true_label, b = ET[n].false_label,
-                branch_away, branch_other,
-                make_jump_away = FALSE, make_branch_label = FALSE;
-            int oc = operators[opnum].opcode_number_z-400, flag = TRUE;
-    
-            if (oc >= 400) { oc = oc - 400; flag = FALSE; }
-    
-            /*  A condition comparing to constant zero can be converted
-                to jz.
-                
-                The marker check is *almost* redundant. Most backpatchable
-                values (DWORD_MV, etc) are stored as LONG_CONSTANT_OT
-                and thus fail the check against zero_operand.type. (This
-                was probably deliberate but it was never documented.)
-                
-                ACTION_MV is stored as SHORT_CONSTANT_OT, so we check the
-                marker value to catch that case. But actions are only
-                backpatchable if GRAMMAR_META_FLAG is set. Thus the special
-                case.
-            */
-            if ((oc == je_zc) && (arity == 2))
-            {   i = ET[ET[n].down].right;
-                if ((ET[i].value.value == zero_operand.value)
-                    && (ET[i].value.type == zero_operand.type)) {
-                    if (ET[i].value.marker == 0 || (ET[i].value.marker == ACTION_MV && !GRAMMAR_META_FLAG))
-                        oc = jz_zc;
-                }
+        int a = ET[n].true_label, b = ET[n].false_label;
+        int branch_away, branch_other, flag,
+            make_jump_away = FALSE, make_branch_label = FALSE;
+        int ccode = operators[opnum].opcode_number_g;
+        condclass *cc = &condclasses[(ccode-FIRST_CC) / 2];
+        flag = (ccode & 1) ? 0 : 1;
+
+        /*  If the comparison is "equal to (constant) 0", change it
+            to the simple "zero" test. Unfortunately, this doesn't
+            work for the commutative form "(constant) 0 is equal to". 
+            At least I don't think it does. */
+
+        if ((cc == &condclasses[1]) && (arity == 2)) {
+            i = ET[ET[n].down].right;
+            if ((ET[i].value.value == 0)
+                && (ET[i].value.marker == 0) 
+                && is_constant_ot(ET[i].value.type)) {
+                cc = &condclasses[0];
             }
-    
-            /*  If the condition has truth state flag, branch to
-                label a, and if not, to label b.  Possibly one of a, b
-                equals -1, meaning "continue from this instruction".
-    
-                branch_away is the label which is a branch away (the one
-                which isn't immediately after) and flag is the truth
-                state to branch there.
-    
-                Note that when multiple instructions are needed (because
-                of the use of the 'or' operator) the branch_other label
-                is created if need be.
-            */
-    
-            /*  Reduce to the case where the branch_away label does exist:  */
-    
-            if (a == -1) { a = b; b = -1; flag = !flag; }
-    
-            branch_away = a; branch_other = b;
-            if (branch_other != -1) make_jump_away = TRUE;
-    
-            if ((((oc != je_zc)&&(arity > 2)) || (arity > 4)) && (flag == FALSE))
-            {
-                /*  In this case, we have an 'or' situation where multiple
-                    instructions are needed and where the overall condition
-                    is negated.  That is, we have, e.g.
-    
-                       if not (A cond B or C or D) then branch_away
-    
-                    which we transform into
-    
-                       if (A cond B) then branch_other
-                       if (A cond C) then branch_other
-                       if not (A cond D) then branch_away
-                      .branch_other                                          */
-    
-                if (branch_other == -1)
-                {   branch_other = alloc_label(); make_branch_label = TRUE;
-                }
-            }
-    
-            if (oc == jz_zc)
-                assemblez_1_branch(jz_zc, ET[below].value, branch_away, flag);
-            else
-            {   assembly_operand left_operand;
-    
-                if (arity == 2)
-                    compile_conditional_z(oc, ET[below].value,
-                        ET[ET[below].right].value, branch_away, flag);
-                else
-                {   /*  The case of a condition using "or".
-                        First: if the condition tests the stack pointer,
-                        and it can't always be done in a single test, move
-                        the value off the stack and into temporary variable
-                        storage.  */
-    
-                    if (((ET[below].value.type == VARIABLE_OT)
-                         && (ET[below].value.value == 0))
-                        && ((oc != je_zc) || (arity>4)) )
-                    {   INITAOTV(&left_operand, VARIABLE_OT, globalv_z_temp_var1);
-                        assemblez_store(left_operand, ET[below].value);
-                    }
-                    else left_operand = ET[below].value;
-                    i = ET[below].right; arity--;
-    
-                    /*  "left_operand" now holds the quantity to be tested;
-                        "i" holds the right operand reached so far;
-                        "arity" the number of right operands.  */
-    
-                    while (i != -1)
-                    {   if ((oc == je_zc) && (arity>1))
-                        {
-                            /*  je_zc is an especially good case since the
-                                Z-machine implements "or" for up to three
-                                right operands automatically, though it's an
-                                especially bad case to generate code for!  */
-    
-                            if (arity == 2)
-                            {   assemblez_3_branch(je_zc,
-                                  left_operand, ET[i].value,
-                                  ET[ET[i].right].value, branch_away, flag);
-                                i = ET[i].right; arity--;
-                            }
-                            else
-                            {   if ((arity == 3) || flag)
-                                  assemblez_4_branch(je_zc, left_operand,
-                                    ET[i].value,
-                                    ET[ET[i].right].value,
-                                    ET[ET[ET[i].right].right].value,
-                                    branch_away, flag);
-                                else
-                                  assemblez_4_branch(je_zc, left_operand,
-                                    ET[i].value,
-                                    ET[ET[i].right].value,
-                                    ET[ET[ET[i].right].right].value,
-                                    branch_other, !flag);
-                                i = ET[ET[i].right].right; arity -= 2;
-                            }
-                        }
-                        else
-                        {   /*  Otherwise we can compare the left_operand with
-                                only one right operand at the time.  There are
-                                two cases: it's the last right operand, or it
-                                isn't.  */
-    
-                            if ((arity == 1) || flag)
-                                compile_conditional_z(oc, left_operand,
-                                    ET[i].value, branch_away, flag);
-                            else
-                                compile_conditional_z(oc, left_operand,
-                                    ET[i].value, branch_other, !flag);
-                        }
-                        i = ET[i].right; arity--;
-                    }
-    
-                }
-            }
-    
-            /*  NB: These two conditions cannot both occur, fortunately!  */
-    
-            if (make_branch_label) assemble_label_no(branch_other);
-            if (make_jump_away) assemblez_jump(branch_other);
-    
-            goto OperatorGenerated;
         }
 
-    }
-    else {
-        if (operators[opnum].opcode_number_g >= FIRST_CC 
-            && operators[opnum].opcode_number_g <= LAST_CC) {
-            /*  Conditional terms such as '==': */
-
-            int a = ET[n].true_label, b = ET[n].false_label;
-            int branch_away, branch_other, flag,
-                make_jump_away = FALSE, make_branch_label = FALSE;
-            int ccode = operators[opnum].opcode_number_g;
-            condclass *cc = &condclasses[(ccode-FIRST_CC) / 2];
-            flag = (ccode & 1) ? 0 : 1;
-
-            /*  If the comparison is "equal to (constant) 0", change it
-                to the simple "zero" test. Unfortunately, this doesn't
-                work for the commutative form "(constant) 0 is equal to". 
-                At least I don't think it does. */
-
-            if ((cc == &condclasses[1]) && (arity == 2)) {
-                i = ET[ET[n].down].right;
-                if ((ET[i].value.value == 0)
-                    && (ET[i].value.marker == 0) 
-                    && is_constant_ot(ET[i].value.type)) {
-                    cc = &condclasses[0];
-                }
-            }
-
-            /*  If the condition has truth state flag, branch to
-                label a, and if not, to label b.  Possibly one of a, b
-                equals -1, meaning "continue from this instruction".
-          
-                branch_away is the label which is a branch away (the one
-                which isn't immediately after) and flag is the truth
-                state to branch there.
-
-                Note that when multiple instructions are needed (because
-                of the use of the 'or' operator) the branch_other label
-                is created if need be.
-            */
+        /*  If the condition has truth state flag, branch to
+            label a, and if not, to label b.  Possibly one of a, b
+            equals -1, meaning "continue from this instruction".
       
-            /*  Reduce to the case where the branch_away label does exist:  */
+            branch_away is the label which is a branch away (the one
+            which isn't immediately after) and flag is the truth
+            state to branch there.
 
-            if (a == -1) { a = b; b = -1; flag = !flag; }
+            Note that when multiple instructions are needed (because
+            of the use of the 'or' operator) the branch_other label
+            is created if need be.
+        */
+  
+        /*  Reduce to the case where the branch_away label does exist:  */
 
-            branch_away = a; branch_other = b;
-            if (branch_other != -1) make_jump_away = TRUE;
-      
-            if ((arity > 2) && (flag == FALSE)) {
-                /*  In this case, we have an 'or' situation where multiple
-                    instructions are needed and where the overall condition
-                    is negated.  That is, we have, e.g.
-            
-                    if not (A cond B or C or D) then branch_away
-            
-                    which we transform into
-            
-                    if (A cond B) then branch_other
-                    if (A cond C) then branch_other
-                    if not (A cond D) then branch_away
-                    .branch_other                                          */
+        if (a == -1) { a = b; b = -1; flag = !flag; }
+
+        branch_away = a; branch_other = b;
+        if (branch_other != -1) make_jump_away = TRUE;
+  
+        if ((arity > 2) && (flag == FALSE)) {
+            /*  In this case, we have an 'or' situation where multiple
+                instructions are needed and where the overall condition
+                is negated.  That is, we have, e.g.
         
-                if (branch_other == -1) {
-                    branch_other = alloc_label(); make_branch_label = TRUE;
-                }
+                if not (A cond B or C or D) then branch_away
+        
+                which we transform into
+        
+                if (A cond B) then branch_other
+                if (A cond C) then branch_other
+                if not (A cond D) then branch_away
+                .branch_other                                          */
+    
+            if (branch_other == -1) {
+                branch_other = alloc_label(); make_branch_label = TRUE;
             }
+        }
 
-            if (cc == &condclasses[0]) {
-                assembleg_1_branch((flag ? cc->posform : cc->negform), 
-                    ET[below].value, branch_away);
+        if (cc == &condclasses[0]) {
+            assembleg_1_branch((flag ? cc->posform : cc->negform), 
+                ET[below].value, branch_away);
+        }
+        else {
+            if (arity == 2) {
+                compile_conditional(cc, ET[below].value,
+                    ET[ET[below].right].value, branch_away, flag);
             }
             else {
-                if (arity == 2) {
-                    compile_conditional_g(cc, ET[below].value,
-                        ET[ET[below].right].value, branch_away, flag);
+                /*  The case of a condition using "or".
+                    First: if the condition tests the stack pointer,
+                    and it can't always be done in a single test, move
+                    the value off the stack and into temporary variable
+                    storage.  */
+
+                assembly_operand left_operand;
+                if (((ET[below].value.type == LOCALVAR_OT)
+                     && (ET[below].value.value == 0))) {
+                    assembleg_store(temp_var1, ET[below].value);
+                    left_operand = temp_var1;
                 }
                 else {
-                    /*  The case of a condition using "or".
-                        First: if the condition tests the stack pointer,
-                        and it can't always be done in a single test, move
-                        the value off the stack and into temporary variable
-                        storage.  */
+                    left_operand = ET[below].value;
+                }
+                i = ET[below].right; 
+                arity--;
 
-                    assembly_operand left_operand;
-                    if (((ET[below].value.type == LOCALVAR_OT)
-                         && (ET[below].value.value == 0))) {
-                        assembleg_store(temp_var1, ET[below].value);
-                        left_operand = temp_var1;
-                    }
-                    else {
-                        left_operand = ET[below].value;
-                    }
-                    i = ET[below].right; 
+                /*  "left_operand" now holds the quantity to be tested;
+                    "i" holds the right operand reached so far;
+                    "arity" the number of right operands.  */
+
+                while (i != -1) {
+                    /*  We can compare the left_operand with
+                        only one right operand at the time.  There are
+                        two cases: it's the last right operand, or it
+                        isn't.  */
+
+                    if ((arity == 1) || flag)
+                        compile_conditional(cc, left_operand,
+                            ET[i].value, branch_away, flag);
+                    else
+                        compile_conditional(cc, left_operand,
+                            ET[i].value, branch_other, !flag);
+
+                    i = ET[i].right; 
                     arity--;
-
-                    /*  "left_operand" now holds the quantity to be tested;
-                        "i" holds the right operand reached so far;
-                        "arity" the number of right operands.  */
-
-                    while (i != -1) {
-                        /*  We can compare the left_operand with
-                            only one right operand at the time.  There are
-                            two cases: it's the last right operand, or it
-                            isn't.  */
-
-                        if ((arity == 1) || flag)
-                            compile_conditional_g(cc, left_operand,
-                                ET[i].value, branch_away, flag);
-                        else
-                            compile_conditional_g(cc, left_operand,
-                                ET[i].value, branch_other, !flag);
-
-                        i = ET[i].right; 
-                        arity--;
-                    }
                 }
             }
-      
-            /*  NB: These two conditions cannot both occur, fortunately!  */
-      
-            if (make_branch_label) assemble_label_no(branch_other);
-            if (make_jump_away) assembleg_jump(branch_other);
-      
-            goto OperatorGenerated;
         }
-
+  
+        /*  NB: These two conditions cannot both occur, fortunately!  */
+  
+        if (make_branch_label) assemble_label_no(branch_other);
+        if (make_jump_away) assembleg_jump(branch_other);
+  
+        goto OperatorGenerated;
     }
 
     /*  The operator is now definitely one which produces a value  */
@@ -1872,633 +1170,7 @@ static void generate_code_from(int n, int void_flag)
         else Result = stack_pointer;  /*  Otherwise, put it on the stack  */
     }
 
-    if (!glulx_mode) {
-
-        if (operators[opnum].opcode_number_z != -1)
-        {
-            /*  Operators directly translatable into Z-code opcodes: infix ops
-                take two operands whereas pre/postfix operators take only one */
-    
-            if (operators[opnum].usage == IN_U)
-            {   int o_n = operators[opnum].opcode_number_z;
-                if (runtime_error_checking_switch && (!veneer_mode)
-                    && ((o_n == div_zc) || (o_n == mod_zc)))
-                {   assembly_operand by_ao, error_ao; int ln;
-                    by_ao = ET[ET[below].right].value;
-                    if ((by_ao.value != 0) && (by_ao.marker == 0)
-                        && ((by_ao.type == SHORT_CONSTANT_OT)
-                            || (by_ao.type == LONG_CONSTANT_OT)))
-                        assemblez_2_to(o_n, ET[below].value,
-                            by_ao, Result);
-                    else
-                    {
-                        assemblez_store(temp_var1, ET[below].value);
-                        assemblez_store(temp_var2, by_ao);
-                        ln = alloc_label();
-                        assemblez_1_branch(jz_zc, temp_var2, ln, FALSE);
-                        INITAOT(&error_ao, SHORT_CONSTANT_OT);
-                        error_ao.value = DBYZERO_RTE;
-                        assemblez_2(call_vn_zc, veneer_routine(RT__Err_VR),
-                            error_ao);
-                        assemblez_inc(temp_var2);
-                        assemble_label_no(ln);
-                        assemblez_2_to(o_n, temp_var1, temp_var2, Result);
-                    }
-                }
-                else if (try_optimize_expr_z(o_n, ET[below].value,
-                    ET[ET[below].right].value, Result)) {
-                    /* generated simplified code */
-                }
-                else {
-                    assemblez_2_to(o_n, ET[below].value,
-                        ET[ET[below].right].value, Result);
-                }
-            }
-            else {
-                assemblez_1_to(operators[opnum].opcode_number_z, ET[below].value,
-                    Result);
-            }
-        }
-        else
-        switch(opnum)
-        {   case ARROW_OP:
-                 access_memory_z(loadb_zc, ET[below].value,
-                                         ET[ET[below].right].value, Result);
-                 break;
-            case DARROW_OP:
-                 access_memory_z(loadw_zc, ET[below].value,
-                                         ET[ET[below].right].value, Result);
-                 break;
-            case UNARY_MINUS_OP:
-                 assemblez_2_to(sub_zc, zero_operand, ET[below].value, Result);
-                 break;
-            case ARTNOT_OP:
-                 assemblez_1_to(not_zc, ET[below].value, Result);
-                 break;
-    
-            case PROP_ADD_OP:
-                 {   assembly_operand AO = ET[below].value;
-                     check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".&\" expression");
-                     check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".&\" expression");
-                     if (runtime_error_checking_switch && (!veneer_mode))
-                         AO = check_nonzero_at_runtime(AO, -1, PROP_ADD_RTE);
-                     if ((!void_flag) && Result.type == VARIABLE_OT) {
-                         /* store directly to variable */
-                         assemblez_2_to(get_prop_addr_zc, AO,
-                             ET[ET[below].right].value, Result);
-                     }
-                     else {
-                         assemblez_2_to(get_prop_addr_zc, AO,
-                             ET[ET[below].right].value, temp_var1);
-                         if (!void_flag) write_result_z(Result, temp_var1);
-                     }
-                 }
-                 break;
-    
-            case PROP_NUM_OP:
-                 {   int label;
-                     assembly_operand AO = ET[below].value;
-                     check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".#\" expression");
-                     check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".#\" expression");
-                     if (runtime_error_checking_switch && (!veneer_mode))
-                         AO = check_nonzero_at_runtime(AO, -1, PROP_NUM_RTE);
-                     label = alloc_label();
-                     assemblez_2_to(get_prop_addr_zc, AO,
-                         ET[ET[below].right].value, temp_var1);
-                     assemblez_1_branch(jz_zc, temp_var1, label, TRUE);
-                     assemblez_1_to(get_prop_len_zc, temp_var1, temp_var1);
-                     assemble_label_no(label);
-                     if (!void_flag) write_result_z(Result, temp_var1);
-                 }
-                 break;
-    
-            case PROPERTY_OP:
-                 {
-                     check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".\" expression");
-                     check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".\" expression");
-                     if (runtime_error_checking_switch && (!veneer_mode)) {
-                         assemblez_3_to(call_vs_zc, veneer_routine(RT__ChPR_VR),
-                             ET[below].value, ET[ET[below].right].value, temp_var1);
-                         if (!void_flag) write_result_z(Result, temp_var1);
-                     }
-                     else {
-                         if ((!void_flag) && Result.type == VARIABLE_OT) {
-                             /* store directly to variable */
-                             assemblez_2_to(get_prop_zc, ET[below].value,
-                                 ET[ET[below].right].value, Result);
-                         }
-                         else {
-                             assemblez_2_to(get_prop_zc, ET[below].value,
-                                 ET[ET[below].right].value, temp_var1);
-                             if (!void_flag) write_result_z(Result, temp_var1);
-                         }
-                     }
-                 }
-                 break;
-    
-            case MESSAGE_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".\" expression");
-                 j=1; AI.operand[0] = veneer_routine(RV__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MPROP_ADD_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".&\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".&\" expression");
-                 j=1; AI.operand[0] = veneer_routine(RA__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MPROP_NUM_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".#\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".#\" expression");
-                 j=1; AI.operand[0] = veneer_routine(RL__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_SETEQUALS_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".\" expression");
-                 j=1; AI.operand[0] = veneer_routine(WV__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_INC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\"++.\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"++.\" expression");
-                 j=1; AI.operand[0] = veneer_routine(IB__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_DEC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\"--.\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"--.\" expression");
-                 j=1; AI.operand[0] = veneer_routine(DB__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_POST_INC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".++\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".++\" expression");
-                 j=1; AI.operand[0] = veneer_routine(IA__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_POST_DEC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".--\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".--\" expression");
-                 j=1; AI.operand[0] = veneer_routine(DA__Pr_VR);
-                 goto GenFunctionCallZ;
-            case SUPERCLASS_OP:
-                 j=1; AI.operand[0] = veneer_routine(RA__Sc_VR);
-                 goto GenFunctionCallZ;
-            case PROP_CALL_OP:
-                 check_warn_symbol_has_metaclass(&ET[below].value, "\".()\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".()\" expression");
-                 j=1; AI.operand[0] = veneer_routine(CA__Pr_VR);
-                 goto GenFunctionCallZ;
-            case MESSAGE_CALL_OP:
-                 check_warn_symbol_has_metaclass(&ET[below].value, "\".()\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".()\" expression");
-                 j=1; AI.operand[0] = veneer_routine(CA__Pr_VR);
-                 goto GenFunctionCallZ;
-    
-    
-            case FCALL_OP:
-                 j = 0;
-    
-                 if ((ET[below].value.type == VARIABLE_OT)
-                     && (ET[below].value.value >= 256))
-                 {   int sf_number = ET[below].value.value - 256;
-    
-                     i = ET[below].right;
-                     if (i == -1)
-                     {   error("Argument to system function missing");
-                         AI.operand[0] = one_operand;
-                         AI.operand_count = 1;
-                     }
-                     else
-                     {   j=0;
-                         while (i != -1) { j++; i = ET[i].right; }
-    
-                         if (((sf_number != INDIRECT_SYSF) &&
-                             (sf_number != RANDOM_SYSF) && (j > 1))
-                             || ((sf_number == INDIRECT_SYSF) && (j>7)))
-                         {   j=1;
-                             error("System function given with too many arguments");
-                         }
-                         if (sf_number != RANDOM_SYSF)
-                         {   int jcount;
-                             i = ET[below].right;
-                             for (jcount = 0; jcount < j; jcount++)
-                             {   AI.operand[jcount] = ET[i].value;
-                                 i = ET[i].right;
-                             }
-                             AI.operand_count = j;
-                         }
-                     }
-                     AI.store_variable_number = Result.value;
-                     AI.branch_label_number = -1;
-    
-                     switch(sf_number)
-                     {   case RANDOM_SYSF:
-                             if (j>1)
-                             {  assembly_operand AO, AO2; int arg_c, arg_et;
-                                INITAOTV(&AO, SHORT_CONSTANT_OT, j);
-                                INITAOT(&AO2, LONG_CONSTANT_OT);
-                                AO2.value = begin_word_array();
-                                AO2.marker = ARRAY_MV;
-    
-                                for (arg_c=0, arg_et = ET[below].right;arg_c<j;
-                                     arg_c++, arg_et = ET[arg_et].right)
-                                {   if (ET[arg_et].value.type == VARIABLE_OT)
-                  error("Only constants can be used as possible 'random' results");
-                                    array_entry(arg_c, FALSE, ET[arg_et].value);
-                                }
-                                finish_array(arg_c, FALSE);
-    
-                                assemblez_1_to(random_zc, AO, temp_var1);
-                                assemblez_dec(temp_var1);
-                                assemblez_2_to(loadw_zc, AO2, temp_var1, Result);
-                             }
-                             else
-                             assemblez_1_to(random_zc,
-                                 ET[ET[below].right].value, Result);
-                             break;
-    
-                         case PARENT_SYSF:
-                             {  assembly_operand AO;
-                                AO = ET[ET[below].right].value;
-                                if (runtime_error_checking_switch)
-                                    AO = check_nonzero_at_runtime(AO, -1,
-                                        PARENT_RTE);
-                                assemblez_1_to(get_parent_zc, AO, Result);
-                             }
-                             break;
-    
-                         case ELDEST_SYSF:
-                         case CHILD_SYSF:
-                             {  assembly_operand AO;
-                                AO = ET[ET[below].right].value;
-                                if (runtime_error_checking_switch)
-                                   AO = check_nonzero_at_runtime(AO, -1,
-                                   (sf_number==CHILD_SYSF)?CHILD_RTE:ELDEST_RTE);
-                                assemblez_objcode(get_child_zc,
-                                   AO, Result, -2, TRUE);
-                             }
-                             break;
-    
-                         case YOUNGER_SYSF:
-                         case SIBLING_SYSF:
-                             {  assembly_operand AO;
-                                AO = ET[ET[below].right].value;
-                                if (runtime_error_checking_switch)
-                                   AO = check_nonzero_at_runtime(AO, -1,
-                                   (sf_number==SIBLING_SYSF)
-                                       ?SIBLING_RTE:YOUNGER_RTE);
-                                assemblez_objcode(get_sibling_zc,
-                                   AO, Result, -2, TRUE);
-                             }
-                             break;
-    
-                         case INDIRECT_SYSF:
-                             j=0; i = ET[below].right;
-                             check_warn_symbol_type(&ET[i].value, ROUTINE_T, 0, "indirect function call");
-                             goto IndirectFunctionCallZ;
-    
-                         case CHILDREN_SYSF:
-                             {   assembly_operand AO;
-                                 int label, label2;
-                                 AO = ET[ET[below].right].value;
-                                 if (runtime_error_checking_switch)
-                                     AO = check_nonzero_at_runtime(AO, -1,
-                                         CHILDREN_RTE);
-                                 label = alloc_label();
-                                 label2 = alloc_label();
-                                 assemblez_store(temp_var1, zero_operand);
-                                 assemblez_objcode(get_child_zc,
-                                     AO, stack_pointer, label2, FALSE);
-                                 assemble_label_no(label);
-                                 assemblez_inc(temp_var1);
-                                 assemblez_objcode(get_sibling_zc,
-                                     stack_pointer, stack_pointer,
-                                     label, TRUE);
-                                 assemble_label_no(label2);
-                                 assemblez_store(temp_var2, stack_pointer);
-                                 if (!void_flag) write_result_z(Result, temp_var1);
-                             }
-                             break;
-    
-                         case YOUNGEST_SYSF:
-                             {   assembly_operand AO;
-                                 int label, label2;
-                                 AO = ET[ET[below].right].value;
-                                 if (runtime_error_checking_switch)
-                                     AO = check_nonzero_at_runtime(AO, -1,
-                                         YOUNGEST_RTE);
-                                 label = alloc_label();
-                                 label2 = alloc_label();
-                                 assemblez_objcode(get_child_zc,
-                                     AO, temp_var1, label2, FALSE);
-                                 assemblez_1(push_zc, temp_var1);
-                                 assemble_label_no(label);
-                                 assemblez_store(temp_var1, stack_pointer);
-                                 assemblez_objcode(get_sibling_zc,
-                                     temp_var1, stack_pointer, label, TRUE);
-                                 assemble_label_no(label2);
-                                 if (!void_flag) write_result_z(Result, temp_var1);
-                             }
-                             break;
-    
-                         case ELDER_SYSF:
-                             {   int label, label2;
-                                 assemblez_store(temp_var1, ET[ET[below].right].value);
-                                 if (runtime_error_checking_switch)
-                                     check_nonzero_at_runtime(temp_var1, -1,
-                                         ELDER_RTE);
-                                 label = alloc_label();
-                                 label2 = alloc_label();
-                                 assemblez_1_to(get_parent_zc, temp_var1, temp_var3);
-                                 assemblez_1_branch(jz_zc, temp_var3, label2, TRUE);
-                                 assemblez_store(temp_var2, temp_var3);
-                                 assemblez_store(temp_var3, zero_operand);
-                                 assemblez_objcode(get_child_zc,
-                                     temp_var2, temp_var2, label, TRUE);
-                                 assemble_label_no(label);
-                                 assemblez_2_branch(je_zc, temp_var1, temp_var2,
-                                     label2, TRUE);
-                                 assemblez_store(temp_var3, temp_var2);
-                                 assemblez_objcode(get_sibling_zc,
-                                     temp_var2, temp_var2, label, TRUE);
-                                 assemble_label_no(label2);
-                                 if (!void_flag) write_result_z(Result, temp_var3);
-                             }
-                             break;
-    
-                         case METACLASS_SYSF:
-                             assemblez_2_to((version_number==3)?call_zc:call_vs_zc,
-                                 veneer_routine(Metaclass_VR),
-                                 ET[ET[below].right].value, Result);
-                             break;
-    
-                         case GLK_SYSF: 
-                             error("The glk() system function does not exist in Z-code");
-                             break;
-                     }
-                     break;
-                 }
-                 check_warn_symbol_type(&ET[below].value, ROUTINE_T, 0, "function call");
-    
-                 GenFunctionCallZ:
-    
-                 i = below;
-    
-                 IndirectFunctionCallZ:
-    
-                 while ((i != -1) && (j<8))
-                 {   AI.operand[j++] = ET[i].value;
-                     i = ET[i].right;
-                 }
-    
-                 if ((j > 4) && (version_number == 3))
-                 {   error("A function may be called with at most 3 arguments");
-                     j = 4;
-                 }
-                 if ((j==8) && (i != -1))
-                 {   error("A function may be called with at most 7 arguments");
-                 }
-    
-                 AI.operand_count = j;
-    
-                 if ((void_flag) && (version_number >= 5))
-                 {   AI.store_variable_number = -1;
-                     switch(j)
-                     {   case 1: AI.internal_number = call_1n_zc; break;
-                         case 2: AI.internal_number = call_2n_zc; break;
-                         case 3: case 4: AI.internal_number = call_vn_zc; break;
-                         case 5: case 6: case 7: case 8:
-                             AI.internal_number = call_vn2_zc; break;
-                     }
-                 }
-                 else
-                 {   AI.store_variable_number = Result.value;
-                     if (version_number == 3)
-                         AI.internal_number = call_zc;
-                     else
-                     switch(j)
-                     {   case 1: AI.internal_number = call_1s_zc; break;
-                         case 2: AI.internal_number = call_2s_zc; break;
-                         case 3: case 4: AI.internal_number = call_vs_zc; break;
-                         case 5: case 6: case 7: case 8:
-                             AI.internal_number = call_vs2_zc; break;
-                     }
-                 }
-    
-                 AI.branch_label_number = -1;
-                 assemblez_instruction(&AI);
-                 break;
-    
-            case SETEQUALS_OP:
-                 assemblez_store(ET[below].value,
-                     ET[ET[below].right].value);
-                 if (!void_flag) write_result_z(Result, ET[below].value);
-                 break;
-    
-            case PROPERTY_SETEQUALS_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".\" expression");
-                 if (!void_flag)
-                 {   if (runtime_error_checking_switch)
-                         assemblez_4_to(call_zc, veneer_routine(RT__ChPS_VR),
-                             ET[below].value, ET[ET[below].right].value,
-                             ET[ET[ET[below].right].right].value, Result);
-                     else
-                     {   assemblez_store(temp_var1,
-                             ET[ET[ET[below].right].right].value);
-                         assemblez_3(put_prop_zc, ET[below].value,
-                             ET[ET[below].right].value,
-                             temp_var1);
-                         write_result_z(Result, temp_var1);
-                     }
-                 }
-                 else
-                 {   if (runtime_error_checking_switch && (!veneer_mode))
-                         assemblez_4(call_vn_zc, veneer_routine(RT__ChPS_VR),
-                             ET[below].value, ET[ET[below].right].value,
-                             ET[ET[ET[below].right].right].value);
-                     else assemblez_3(put_prop_zc, ET[below].value,
-                         ET[ET[below].right].value,
-                         ET[ET[ET[below].right].right].value);
-                 }
-                 break;
-            case ARROW_SETEQUALS_OP:
-                 if (!void_flag)
-                 {   assemblez_store(temp_var1,
-                         ET[ET[ET[below].right].right].value);
-                     access_memory_z(storeb_zc, ET[below].value,
-                         ET[ET[below].right].value,
-                         temp_var1);
-                     write_result_z(Result, temp_var1);
-                 }
-                 else access_memory_z(storeb_zc, ET[below].value,
-                         ET[ET[below].right].value,
-                         ET[ET[ET[below].right].right].value);
-                 break;
-    
-            case DARROW_SETEQUALS_OP:
-                 if (!void_flag)
-                 {   assemblez_store(temp_var1,
-                         ET[ET[ET[below].right].right].value);
-                     access_memory_z(storew_zc, ET[below].value,
-                         ET[ET[below].right].value,
-                         temp_var1);
-                     write_result_z(Result, temp_var1);
-                 }
-                 else
-                     access_memory_z(storew_zc, ET[below].value,
-                         ET[ET[below].right].value,
-                         ET[ET[ET[below].right].right].value);
-                 break;
-    
-            case INC_OP:
-                 assemblez_inc(ET[below].value);
-                 if (!void_flag) write_result_z(Result, ET[below].value);
-                 break;
-            case DEC_OP:
-                 assemblez_dec(ET[below].value);
-                 if (!void_flag) write_result_z(Result, ET[below].value);
-                 break;
-            case POST_INC_OP:
-                 if (!void_flag) write_result_z(Result, ET[below].value);
-                 assemblez_inc(ET[below].value);
-                 break;
-            case POST_DEC_OP:
-                 if (!void_flag) write_result_z(Result, ET[below].value);
-                 assemblez_dec(ET[below].value);
-                 break;
-    
-            case ARROW_INC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadb_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_inc(temp_var3);
-                 access_memory_z(storeb_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case ARROW_DEC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadb_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_dec(temp_var3);
-                 access_memory_z(storeb_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case ARROW_POST_INC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadb_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_inc(temp_var3);
-                 access_memory_z(storeb_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            case ARROW_POST_DEC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadb_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_dec(temp_var3);
-                 access_memory_z(storeb_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            case DARROW_INC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadw_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_inc(temp_var3);
-                 access_memory_z(storew_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case DARROW_DEC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadw_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_dec(temp_var3);
-                 access_memory_z(storew_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case DARROW_POST_INC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadw_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_inc(temp_var3);
-                 access_memory_z(storew_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            case DARROW_POST_DEC_OP:
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_z(loadw_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_dec(temp_var3);
-                 access_memory_z(storew_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            case PROPERTY_INC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\"++.\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"++.\" expression");
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 assemblez_2_to(get_prop_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_inc(temp_var3);
-                 if (runtime_error_checking_switch && (!veneer_mode))
-                      assemblez_4(call_vn_zc, veneer_routine(RT__ChPS_VR),
-                             temp_var1, temp_var2, temp_var3);
-                 else assemblez_3(put_prop_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case PROPERTY_DEC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\"--.\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\"--.\" expression");
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 assemblez_2_to(get_prop_zc, temp_var1, temp_var2, temp_var3);
-                 assemblez_dec(temp_var3);
-                 if (runtime_error_checking_switch && (!veneer_mode))
-                      assemblez_4(call_vn_zc, veneer_routine(RT__ChPS_VR),
-                             temp_var1, temp_var2, temp_var3);
-                 else assemblez_3(put_prop_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 break;
-    
-            case PROPERTY_POST_INC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".++\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".++\" expression");
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 assemblez_2_to(get_prop_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_inc(temp_var3);
-                 if (runtime_error_checking_switch && (!veneer_mode))
-                      assemblez_4(call_vn_zc, veneer_routine(RT__ChPS_VR),
-                             temp_var1, temp_var2, temp_var3);
-                 else assemblez_3(put_prop_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            case PROPERTY_POST_DEC_OP:
-                 check_warn_symbol_type(&ET[below].value, OBJECT_T, CLASS_T, "\".--\" expression");
-                 check_warn_symbol_type(&ET[ET[below].right].value, PROPERTY_T, INDIVIDUAL_PROPERTY_T, "\".--\" expression");
-                 assemblez_store(temp_var1, ET[below].value);
-                 assemblez_store(temp_var2, ET[ET[below].right].value);
-                 assemblez_2_to(get_prop_zc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_z(Result, temp_var3);
-                 assemblez_dec(temp_var3);
-                 if (runtime_error_checking_switch && (!veneer_mode))
-                      assemblez_4(call_vn_zc, veneer_routine(RT__ChPS_VR),
-                             temp_var1, temp_var2, temp_var3);
-                 else assemblez_3(put_prop_zc, temp_var1, temp_var2, temp_var3);
-                 break;
-    
-            default:
-                printf("** Trouble op = %d i.e. '%s' **\n",
-                    opnum, operators[opnum].description);
-                compiler_error("Expr code gen: Can't generate yet");
-        }
-    }
-    else { /* Glulx */
+    { /* Glulx */
         assembly_operand AO, AO2;
         if (operators[opnum].opcode_number_g != -1)
         {
@@ -2530,7 +1202,7 @@ static void generate_code_from(int n, int void_flag)
                         assembleg_3(o_n, temp_var1, temp_var2, Result);
                     }
                 }
-                else if (try_optimize_expr_g(o_n, ET[below].value,
+                else if (try_optimize_expr(o_n, ET[below].value,
                     ET[ET[below].right].value, Result)) {
                     /* generated simplified code */
                 }
@@ -2563,30 +1235,30 @@ static void generate_code_from(int n, int void_flag)
                  break;
     
             case ARROW_OP:
-                 access_memory_g(aloadb_gc, ET[below].value,
+                 access_memory(aloadb_gc, ET[below].value,
                                           ET[ET[below].right].value, Result);
                  break;
             case DARROW_OP:
-                 access_memory_g(aload_gc, ET[below].value,
+                 access_memory(aload_gc, ET[below].value,
                                          ET[ET[below].right].value, Result);
                  break;
     
             case SETEQUALS_OP:
                  assembleg_store(ET[below].value,
                      ET[ET[below].right].value);
-                 if (!void_flag) write_result_g(Result, ET[below].value);
+                 if (!void_flag) write_result(Result, ET[below].value);
                  break;
     
             case ARROW_SETEQUALS_OP:
                  if (!void_flag)
                  {   assembleg_store(temp_var1,
                          ET[ET[ET[below].right].right].value);
-                     access_memory_g(astoreb_gc, ET[below].value,
+                     access_memory(astoreb_gc, ET[below].value,
                          ET[ET[below].right].value,
                          temp_var1);
-                     write_result_g(Result, temp_var1);
+                     write_result(Result, temp_var1);
                  }
-                 else access_memory_g(astoreb_gc, ET[below].value,
+                 else access_memory(astoreb_gc, ET[below].value,
                          ET[ET[below].right].value,
                          ET[ET[ET[below].right].right].value);
                  break;
@@ -2595,104 +1267,104 @@ static void generate_code_from(int n, int void_flag)
                  if (!void_flag)
                  {   assembleg_store(temp_var1,
                          ET[ET[ET[below].right].right].value);
-                     access_memory_g(astore_gc, ET[below].value,
+                     access_memory(astore_gc, ET[below].value,
                          ET[ET[below].right].value,
                          temp_var1);
-                     write_result_g(Result, temp_var1);
+                     write_result(Result, temp_var1);
                  }
                  else
-                     access_memory_g(astore_gc, ET[below].value,
+                     access_memory(astore_gc, ET[below].value,
                          ET[ET[below].right].value,
                          ET[ET[ET[below].right].right].value);
                  break;
     
             case INC_OP:
                  assembleg_inc(ET[below].value);
-                 if (!void_flag) write_result_g(Result, ET[below].value);
+                 if (!void_flag) write_result(Result, ET[below].value);
                  break;
             case DEC_OP:
                  assembleg_dec(ET[below].value);
-                 if (!void_flag) write_result_g(Result, ET[below].value);
+                 if (!void_flag) write_result(Result, ET[below].value);
                  break;
             case POST_INC_OP:
-                 if (!void_flag) write_result_g(Result, ET[below].value);
+                 if (!void_flag) write_result(Result, ET[below].value);
                  assembleg_inc(ET[below].value);
                  break;
             case POST_DEC_OP:
-                 if (!void_flag) write_result_g(Result, ET[below].value);
+                 if (!void_flag) write_result(Result, ET[below].value);
                  assembleg_dec(ET[below].value);
                  break;
     
             case ARROW_INC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aloadb_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(aloadb_gc, temp_var1, temp_var2, temp_var3);
                  assembleg_inc(temp_var3);
-                 access_memory_g(astoreb_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(astoreb_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  break;
     
             case ARROW_DEC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aloadb_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(aloadb_gc, temp_var1, temp_var2, temp_var3);
                  assembleg_dec(temp_var3);
-                 access_memory_g(astoreb_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(astoreb_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  break;
     
             case ARROW_POST_INC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aloadb_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(aloadb_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  assembleg_inc(temp_var3);
-                 access_memory_g(astoreb_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(astoreb_gc, temp_var1, temp_var2, temp_var3);
                  break;
     
             case ARROW_POST_DEC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aloadb_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(aloadb_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  assembleg_dec(temp_var3);
-                 access_memory_g(astoreb_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(astoreb_gc, temp_var1, temp_var2, temp_var3);
                  break;
     
             case DARROW_INC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aload_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(aload_gc, temp_var1, temp_var2, temp_var3);
                  assembleg_inc(temp_var3);
-                 access_memory_g(astore_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(astore_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  break;
     
             case DARROW_DEC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aload_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(aload_gc, temp_var1, temp_var2, temp_var3);
                  assembleg_dec(temp_var3);
-                 access_memory_g(astore_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(astore_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  break;
     
             case DARROW_POST_INC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aload_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(aload_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  assembleg_inc(temp_var3);
-                 access_memory_g(astore_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(astore_gc, temp_var1, temp_var2, temp_var3);
                  break;
     
             case DARROW_POST_DEC_OP:
                  assembleg_store(temp_var1, ET[below].value);
                  assembleg_store(temp_var2, ET[ET[below].right].value);
-                 access_memory_g(aload_gc, temp_var1, temp_var2, temp_var3);
-                 if (!void_flag) write_result_g(Result, temp_var3);
+                 access_memory(aload_gc, temp_var1, temp_var2, temp_var3);
+                 if (!void_flag) write_result(Result, temp_var3);
                  assembleg_dec(temp_var3);
-                 access_memory_g(astore_gc, temp_var1, temp_var2, temp_var3);
+                 access_memory(astore_gc, temp_var1, temp_var2, temp_var3);
                  break;
     
             case PROPERTY_OP:
@@ -2988,7 +1660,7 @@ static void generate_code_from(int n, int void_flag)
                                  assembleg_0_branch(jump_gc, label);
                                  assemble_label_no(label2);
                                  if (!void_flag) 
-                                     write_result_g(Result, temp_var1);
+                                     write_result(Result, temp_var1);
                              }
                              break;
     
@@ -3026,7 +1698,7 @@ static void generate_code_from(int n, int void_flag)
                                  assembleg_0_branch(jump_gc, label);
                                  assemble_label_no(label2);
                                  if (!void_flag) 
-                                     write_result_g(Result, temp_var1);
+                                     write_result(Result, temp_var1);
                              }
                              break;
     
@@ -3059,7 +1731,7 @@ static void generate_code_from(int n, int void_flag)
                                  assembleg_store(temp_var1, zero_operand);
                                  assemble_label_no(label3);
                                  if (!void_flag)
-                                     write_result_g(Result, temp_var1);
+                                     write_result(Result, temp_var1);
                              }
                              break;
     
@@ -3160,88 +1832,43 @@ static void generate_code_from(int n, int void_flag)
     
     OperatorGenerated:
 
-    if (!glulx_mode) {
-
-        if (ET[n].to_expression)
+    if (ET[n].to_expression)
+    {   
+        int32 donelabel;
+        if (void_flag) {
+            warning("Logical expression has no side-effects");
+            if (ET[n].true_label != -1)
+                assemble_label_no(ET[n].true_label);
+            else
+                assemble_label_no(ET[n].false_label);
+        }
+        else if (ET[n].true_label != -1)
         {
-            int32 donelabel;
-            if (void_flag) {
-                warning("Logical expression has no side-effects");
-                if (ET[n].true_label != -1)
-                    assemble_label_no(ET[n].true_label);
-                else
-                    assemble_label_no(ET[n].false_label);
-            }
-            else if (ET[n].true_label != -1)
-            {
-                donelabel = alloc_label();
-                if (!execution_never_reaches_here) {
-                    assemblez_1(push_zc, zero_operand);
-                    assemblez_jump(donelabel);
-                }
-                assemble_label_no(ET[n].true_label);
-                assemblez_1(push_zc, one_operand);
-                assemble_forward_label_no(donelabel);
-            }
-            else
-            {
-                donelabel = alloc_label();
-                if (!execution_never_reaches_here) {
-                    assemblez_1(push_zc, one_operand);
-                    assemblez_jump(donelabel);
-                }
-                assemble_label_no(ET[n].false_label);
-                assemblez_1(push_zc, zero_operand);
-                assemble_forward_label_no(donelabel);
-            }
-            ET[n].value = stack_pointer;
-        }
-        else
-            if (ET[n].label_after != -1)
-                assemble_label_no(ET[n].label_after);
-
-    }
-    else {
-
-        if (ET[n].to_expression)
-        {   
-            int32 donelabel;
-            if (void_flag) {
-                warning("Logical expression has no side-effects");
-                if (ET[n].true_label != -1)
-                    assemble_label_no(ET[n].true_label);
-                else
-                    assemble_label_no(ET[n].false_label);
-            }
-            else if (ET[n].true_label != -1)
-            {
-                donelabel = alloc_label();
-                if (!execution_never_reaches_here) {
-                    assembleg_store(stack_pointer, zero_operand);
-                    assembleg_jump(donelabel);
-                }
-                assemble_label_no(ET[n].true_label);
-                assembleg_store(stack_pointer, one_operand);
-                assemble_forward_label_no(donelabel);
-            }
-            else
-            {
-                donelabel = alloc_label();
-                if (!execution_never_reaches_here) {
-                    assembleg_store(stack_pointer, one_operand);
-                    assembleg_jump(donelabel);
-                }
-                assemble_label_no(ET[n].false_label);
+            donelabel = alloc_label();
+            if (!execution_never_reaches_here) {
                 assembleg_store(stack_pointer, zero_operand);
-                assemble_forward_label_no(donelabel);
+                assembleg_jump(donelabel);
             }
-            ET[n].value = stack_pointer;
+            assemble_label_no(ET[n].true_label);
+            assembleg_store(stack_pointer, one_operand);
+            assemble_forward_label_no(donelabel);
         }
         else
-            if (ET[n].label_after != -1)
-                assemble_label_no(ET[n].label_after);
-
+        {
+            donelabel = alloc_label();
+            if (!execution_never_reaches_here) {
+                assembleg_store(stack_pointer, one_operand);
+                assembleg_jump(donelabel);
+            }
+            assemble_label_no(ET[n].false_label);
+            assembleg_store(stack_pointer, zero_operand);
+            assemble_forward_label_no(donelabel);
+        }
+        ET[n].value = stack_pointer;
     }
+    else
+        if (ET[n].label_after != -1)
+            assemble_label_no(ET[n].label_after);
 
     ET[n].down = -1;
 }
@@ -3256,7 +1883,7 @@ static void generate_code_from(int n, int void_flag)
 /*                                                                            */
 /*   Left out deliberately: guards that cannot fire from parsed source        */
 /*   ("mixed arguments", "Can't generate yet"), and                           */
-/*   check_nonzero_at_runtime_g's missing-Object/Class errors (a broken       */
+/*   check_nonzero_at_runtime's missing-Object/Class errors (a broken       */
 /*   library fails all over the place regardless).                            */
 /* ------------------------------------------------------------------------- */
 
@@ -3269,9 +1896,9 @@ static assembly_operand diagnose_child_value(int n)
     return stack_pointer;
 }
 
-/* The diagnostics of access_memory_g: static-array writes, '->' width
+/* The diagnostics of access_memory: static-array writes, '->' width
    warnings, and the strict-mode compile-time bounds check. */
-static void diagnose_memory_access_g(int data_len, int read_flag,
+static void diagnose_memory_access(int data_len, int read_flag,
     assembly_operand AO1, assembly_operand AO2)
 {
     int x, y = 0;
@@ -3332,9 +1959,9 @@ static void diagnose_memory_access_g(int data_len, int read_flag,
         error("Array reference is out-of-bounds");
 }
 
-/* The diagnostics of one compile_conditional_g call: only the four
+/* The diagnostics of one compile_conditional call: only the four
    condition classes with no direct opcode carry any. */
-static void diagnose_conditional_g(int opnum,
+static void diagnose_conditional(int opnum,
     assembly_operand AO1, assembly_operand AO2)
 {
     int ccode = operators[opnum].opcode_number_g;
@@ -3409,12 +2036,12 @@ static void diagnose_code_from(int n, int void_flag)
 
     if (operators[opnum].opcode_number_g >= FIRST_CC
         && operators[opnum].opcode_number_g <= LAST_CC)
-    {   /* Conditional terms: compile_conditional_g runs once per
+    {   /* Conditional terms: compile_conditional runs once per
            right-hand operand of an "or" chain, so its diagnostics do
            too. (The zero-comparison shortcut never carries any.) */
         AO1 = diagnose_child_value(below);
         for (i = ET[below].right; i != -1; i = ET[i].right)
-            diagnose_conditional_g(opnum, AO1, diagnose_child_value(i));
+            diagnose_conditional(opnum, AO1, diagnose_child_value(i));
         goto OperatorDiagnosed;
     }
 
@@ -3426,27 +2053,27 @@ static void diagnose_code_from(int n, int void_flag)
     switch(opnum)
     {
         case ARROW_OP:
-             diagnose_memory_access_g(1, TRUE,
+             diagnose_memory_access(1, TRUE,
                  diagnose_child_value(below),
                  diagnose_child_value(ET[below].right));
              break;
         case DARROW_OP:
-             diagnose_memory_access_g(4, TRUE,
+             diagnose_memory_access(4, TRUE,
                  diagnose_child_value(below),
                  diagnose_child_value(ET[below].right));
              break;
         case ARROW_SETEQUALS_OP:
-             diagnose_memory_access_g(1, FALSE,
+             diagnose_memory_access(1, FALSE,
                  diagnose_child_value(below),
                  diagnose_child_value(ET[below].right));
              break;
         case DARROW_SETEQUALS_OP:
-             diagnose_memory_access_g(4, FALSE,
+             diagnose_memory_access(4, FALSE,
                  diagnose_child_value(below),
                  diagnose_child_value(ET[below].right));
              break;
         /* The ->++/-->-- families load and store through temporaries,
-           so access_memory_g never sees the array marker: no
+           so access_memory never sees the array marker: no
            diagnostics there to mirror. */
 
         case PROPERTY_OP:
@@ -3965,10 +2592,10 @@ static llvm_direct_value direct_function_call(int node)
     return result;
 }
 
-/* Mirror of access_memory_g's bounds table for an array recognized from
+/* Mirror of access_memory's bounds table for an array recognized from
    its backpatch marker: the permitted index range, the encoded type and
    size the error veneer reports, and the array number. Warnings and
-   errors come from diagnose_memory_access_g. FALSE if the array cannot be
+   errors come from diagnose_memory_access. FALSE if the array cannot be
    found. */
 static int direct_array_bounds(int oc, assembly_operand AO1, int32 *low_out,
     int32 *max_out, int32 *type_out, int32 *size_out, int32 *number_out)
@@ -4137,7 +2764,7 @@ static int direct_object_check_needed(const assembly_operand *leaf)
     return TRUE;
 }
 
-/* Strict-mode guard mirroring check_nonzero_at_runtime_g: verify the
+/* Strict-mode guard mirroring check_nonzero_at_runtime: verify the
    value is a real object (or, for the allow_classes operations, any
    object-typed value). On failure the RT__Err veneer is called and
    control jumps to failure_exit. The builder is left in the passed
@@ -5166,18 +3793,11 @@ assembly_operand code_generate(assembly_operand AO, int context, int label)
                 AO.value = 0;
                 break;
             case CONDITION_CONTEXT:
-                if (glulx_mode)
-                    llvm_direct_condition_expression(AO, label);
-                if (!glulx_mode) {
-                  if (label < -2) assemblez_1_branch(jz_zc, AO, label, FALSE);
-                  else assemblez_1_branch(jz_zc, AO, label, TRUE);
-                }
-                else {
-                  if (label < -2) 
-                    assembleg_1_branch(jnz_gc, AO, label);
-                  else 
-                    assembleg_1_branch(jz_gc, AO, label);
-                }
+                llvm_direct_condition_expression(AO, label);
+                if (label < -2) 
+                  assembleg_1_branch(jnz_gc, AO, label);
+                else 
+                  assembleg_1_branch(jz_gc, AO, label);
                 AO.type = OMITTED_OT;
                 AO.value = 0;
                 break;
@@ -5190,8 +3810,7 @@ assembly_operand code_generate(assembly_operand AO, int context, int label)
     }
 
     if (context == CONDITION_CONTEXT)
-    {   if (glulx_mode)
-            llvm_direct_condition_expression(AO, label);
+    {   llvm_direct_condition_expression(AO, label);
         if (label < -2) annotate_for_conditions(AO.value, label, -1);
         else annotate_for_conditions(AO.value, -1, label);
     }
@@ -5216,8 +3835,7 @@ assembly_operand code_generate(assembly_operand AO, int context, int label)
        operand; report the stack, where a computed value would have landed.
        (Other contexts -- CONSTANT for switch specs, directive-level ARRAY --
        still need the walk, as do routines after a source error.) */
-    if (glulx_mode && llvm_direct_is_parser_writer()
-        && (context == VOID_CONTEXT || context == CONDITION_CONTEXT
+    if (llvm_direct_is_parser_writer() && (context == VOID_CONTEXT || context == CONDITION_CONTEXT
             || context == QUANTITY_CONTEXT)) {
         asm_parser_warn_unreachable();
         diagnose_code_from(AO.value, (context==VOID_CONTEXT));

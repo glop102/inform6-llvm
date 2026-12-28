@@ -47,11 +47,9 @@
 /*                                  zscii_to_iso_grid[]                      */
 /*                                  iso_to_unicode_grid[]                    */
 /*      alphabet[][]                iso_to_alphabet_grid[]                   */
-/*                                  zscii_to_alphabet_grid[]                 */
 /*      zscii_to_unicode_grid[]     iso_to_alphabet_grid[]                   */
 /*      source_to_iso_grid[]        <nothing>                                */
 /*      iso_to_alphabet_grid[]      <nothing>                                */
-/*      zscii_to_alphabet_grid[]    <nothing>                                */
 /*      zscii_to_iso_grid[]         <nothing>                                */
 /*                                                                           */
 /*      (zscii_to_iso_grid[] is made whenever iso_to_alphabet_grid[] is      */
@@ -94,7 +92,6 @@ static char *accents =                 /* Standard 0.2 stock of accented...  */
 
 uchar alphabet[3][27];                  /* The alphabet table. */
 
-int alphabet_modified;                 /* Has the default been changed?      */
 
 int alphabet_used[78];                 /* Flags for which of the Z-alphabet
                                           letters have actually been
@@ -150,9 +147,6 @@ int iso_to_alphabet_grid[0x100];
    initialise using strcpy (see below), but the zero entries [x][26] are
    not used                                                                 */
 
-int zscii_to_alphabet_grid[0x100];
-
-/* The same, except that the index is a ZSCII character, not an ISO one.    */
 
 int zscii_to_iso_grid[0x100];      /* Converts ZSCII between 0 and 255 to
                                       codes in current ISO set: or to 0 if
@@ -163,7 +157,6 @@ static void make_iso_to_alphabet_grid(void)
 
     for (j=0; j<0x100; j++)
     {   zscii_to_iso_grid[j] = 0;
-        zscii_to_alphabet_grid[j] = -j;
     }
 
     for (j=0; j<0x100; j++)
@@ -183,222 +176,10 @@ static void make_iso_to_alphabet_grid(void)
     for (j=0; j<3; j++)
         for (k=(j<2?0:1); k<26; k++)
             {   i=(int) ((alphabet[j])[k]);
-                zscii_to_alphabet_grid[i] = k + j*26;
                 iso_to_alphabet_grid[zscii_to_iso_grid[i]] = k + j*26;
             }
 }
 
-extern void map_new_zchar(int32 unicode)
-{   /*  Attempts to enter the given Unicode character into the "alphabet[]"
-        array, in place of one which has not so far been used in the
-        compilation of the current file.  This may of course fail.           */
-
-    int i, j; int zscii;
-
-    zscii = unicode_to_zscii(unicode);
-
-    /*  Out of ZSCII range? (The alphabet array can only contain 8-bit
-        values.) */
-    if ((zscii == 5) || (zscii >= 0x100))
-    {   unicode_char_error(
-            "Character must first be entered into Zcharacter table:", unicode);
-        return;
-    }
-
-    /*  Already there?  */
-    for (i=0;i<3;i++) for (j=0;j<26;j++)
-        if (alphabet[i][j] == zscii) return;
-
-    /*  A0 and A1 are never changed.  Try to find a place in alphabet A2:
-
-        xx0123456789.,!?_#'~/\-:()
-          ^^^^^^^^^^  ^^^^^ ^^^^^^
-
-        The letters marked ^ are considered to be replaceable, as long as
-        they haven't yet been used in any text already encoded, and haven't
-        already been replaced.  The routine works along from the left, since
-        numerals are more of a luxury than punctuation.                      */
-
-    for (i=2; i<26; i++)
-    {   if ((i == 12) || (i == 13) || (i == 19)) continue;
-        if (!alphabet_used[52+i])
-        {   alphabet_used[52+i] = TRUE;
-            alphabet[2][i] = zscii;
-            alphabet_modified = TRUE;
-            make_iso_to_alphabet_grid();
-            return;
-        }
-    }
-}
-
-static void finish_new_alphabet(void);
-
-extern void new_alphabet(char *text, int which_alph)
-{
-    /* Used by the ZCHARACTER directive when setting the entire
-       alphabet.
-
-       Called three times in succession, with which_alph = 0, 1, 2.
-       For wa=0 or 1, this sets entries 0-25 of the alphabet table
-       (which is letters 6-31 of the Z-machine alphabet A0/A1).
-       For wa=2, this sets entries 3-25 of the table (letters 9-31 of A2).
-       The skipped three entries are reserved for ZSCII escape, newline,
-       and double-quote.
-
-       Note that when calling this, double-quote is always placed at
-       alphabet[2][2] (A2 letter 8). This does *not* match the Z-machine
-       default alphabet, in which double-quote is A2 letter 25.
-       This means that the ZCHARACTER directive can't exactly replicate
-       the default alphabet, although it can generate a permutation of it.
-
-       As described above, double-quote is stored as "~", newline as "^".
-       This matches the way Z-code text is stored during compilation.
-       Unfortunately this means that literal ~ and ^ can't be placed in
-       the alphabet table at all.
-    */
-
-    int i, j, zscii; int32 unicode;
-
-    if (which_alph == 2)
-    {   i=3; alphabet[2][2] = '~';
-    }
-    else i=0;
-
-    for (j=0; i<26; i++)
-    {   if (text[j] == 0) goto WrongSizeError;
-
-        unicode = text_to_unicode(text+j);
-        j += textual_form_length;
-
-        zscii = unicode_to_zscii(unicode);
-        if ((zscii == 5) || (zscii >= 0x100))
-            unicode_char_error("Character can't be used in alphabets unless \
-entered into Zcharacter table", unicode);
-        else alphabet[which_alph][i] = zscii;
-    }
-
-    if (text[j] != 0)
-    {   WrongSizeError:
-        if (which_alph == 2)
-            error("Alphabet string must give exactly 23 characters");
-        else
-            error("Alphabet string must give exactly 26 characters");
-    }
-
-    /* We call new_alphabet(2) last, so it's time to finish up. */
-    if (which_alph == 2)
-        finish_new_alphabet();
-}
-
-static void new_alphabet_raw(char *text)
-{
-    /* Used by the $ZALPHABET option (not directive) when setting the
-       entire alphabet. The text contains all 75 characters. We will
-       ignore spaces. @-escapes have not yet been translated, so
-       we will do that.
-
-       This somewhat repeats the logic of new_alphabet(), but it's
-       simpler. Note that while we accept all @-escapes, we do *not*
-       accept UTF-8 characters. The character set is not known at option
-       time.
-    */
-    char *cx;
-    int i = 0, count = 0;
-    int which_alph = 0;
-
-    for (cx = text; *cx; cx++) {
-        int unicode, zscii;
-
-        if (*cx == ' ') {
-            continue;
-        }
-
-        if (*cx == '@') {
-            unicode = text_to_unicode(cx);
-            cx += (textual_form_length-1);
-            if (textual_form_error) {
-                /* Error already displayed */
-                unicode = -1;
-            }
-        }
-        else if (*(uchar *)cx >= 0x7F) {
-            error("ZALPHABET option may only include ASCII and @-escaped characters");
-            unicode = -1;
-            break;
-        }
-        else {
-            unicode = *cx;
-        }
-
-        if (unicode < 0)
-            break;   /* parse error */
-        
-        zscii = unicode_to_zscii(unicode);
-        if ((zscii == 5) || (zscii >= 0x100)) {
-            unicode_char_error("Character can't be used in alphabets unless \
-entered into Zcharacter table", unicode);
-            continue;
-        }
-
-        if (which_alph <= 2) {
-            alphabet[which_alph][i] = zscii;
-            i++;
-        }
-        count++;
-
-        if (i == 26) {
-            i = 0;
-            which_alph++;
-            if (which_alph == 2) {
-                alphabet[2][2] = '~';
-                i = 3;
-            }
-        }
-    }
-
-    if (count != 75) {
-        error_fmt("ZALPHABET option had %d non-space characters (should be exactly 75)", count);
-    }
-
-    finish_new_alphabet();
-}
-
-static void finish_new_alphabet(void)
-{
-    /*  We must call this after new_alphabet() or new_alphabet_raw().
-    */
-    int i, j;
-    int test_dups[0x100];
-
-    if (no_user_strings) {
-        error("Once strings are compiled it is too late to change the Z-code alphabet");
-        /* Veneer strings can cause problems too -- the class names
-           "Class", "Object", etc are defined before any possible directive.
-           But we have to accept that for historical reasons. (This is
-           why we prefer the $ZALPHABET compile option.)
-        */
-    }
-
-    alphabet_modified = TRUE;
-    
-    /* Check to see if any character appears twice. */
-    
-    for (i=0; i<0x100; i++)
-        test_dups[i] = 0;
-    test_dups[0x22] = 1; /* The alphabet table will have "~" for double-quote,
-                            so we shouldn't have a literal double-quote. */
-    
-    for (i=0; i<3; i++) {
-        for (j=0; j<26; j++) {
-            if (test_dups[alphabet[i][j]]++ == 1)
-                unicode_char_error("Character duplicated in alphabet:",
-                    zscii_to_unicode(alphabet[i][j]));
-        }
-    }
-
-    /* Rebuild the grids. */
-    make_iso_to_alphabet_grid();
-}
 
 static void read_source_to_iso_file(uchar *uccg)
 {   FILE *charset_file;
@@ -1155,113 +936,12 @@ static void make_unicode_zscii_map(void)
     make_iso_to_alphabet_grid();
 }
 
-extern void new_zscii_character(int32 u, int plus_flag)
-{
-    /* This is used by the ZCHARACTER directive to add characters
-       to the Unicode translation table. Characters added this way
-       have ZSCII values in the range 155-251 inclusive.
-
-       If plus_flag is true, we add to the existing set (in that range).
-       If false, we clear the set first.
-    */
-    
-    if (u < 0 || u > 0xFFFF) {
-        error("Zcharacter table cannot contain Unicode characters beyond $FFFF");
-        return;
-    }
-    if (u < 155) {
-        error("Zcharacter table does not need to include characters $0 through $9A");
-        return;
-    }
-    
-    if (plus_flag == FALSE)
-        zscii_high_water_mark = 0;
-    if (zscii_high_water_mark == 0x61)
-        error("No more room in the Zcharacter table");
-    else zscii_unicode_map(155 + zscii_high_water_mark++, u);
-}
-
-static void new_zscii_characters_raw(char *text)
-{
-    /* Used by the $ZCHAR_TABLE option when adding characters to
-       the Unicode translation table. */
-
-    int count = 0; /* characters parsed, not necessarily added */
-    int plus_flag = FALSE;
-    char *cx;
-
-    for (cx = text; *cx; cx++) {
-        int unicode;
-        
-        if (*cx == ' ') {
-            continue;
-        }
-
-        if (*cx == '+' && count == 0 && !plus_flag) {
-            plus_flag = TRUE;
-            continue;
-        }
-
-        if (*cx == '@') {
-            unicode = text_to_unicode(cx);
-            cx += (textual_form_length-1);
-            if (textual_form_error) {
-                /* Error already displayed */
-                unicode = -1;
-            }
-        }
-        else if (*(uchar *)cx >= 0x7F) {
-            error("ZCHAR_TABLE option may only include ASCII and @-escaped characters");
-            unicode = -1;
-            break;
-        }
-        else {
-            unicode = *cx;
-        }
-
-        if (unicode < 0)
-            break;   /* parse error */
-
-        if (!plus_flag && count == 0)
-            zscii_high_water_mark = 0;
-        count++;
-        
-        if (unicode > 0xFFFF) {
-            error("Zcharacter table cannot contain Unicode characters beyond $FFFF");
-            continue;
-        }
-        if (unicode < 155) {
-            error("Zcharacter table does not need to include characters $0 through $9A");
-            continue;
-        }
-
-        if (zscii_high_water_mark == 0x61) {
-            error("No more room in the Zcharacter table");
-            break;
-        }
-        
-        zscii_unicode_map(155 + zscii_high_water_mark++, unicode);
-    }
-    
-    new_zscii_finished();
-}
-
-extern void new_zscii_finished(void)
-{   make_iso_to_alphabet_grid();
-}
-
 extern int unicode_to_zscii(int32 u)
 {   int i;
     if (u < 0x7f) return u;
     for (i=0; i<zscii_high_water_mark; i++)
         if (zscii_to_unicode_grid[i] == u) return i+155;
     return 5;
-}
-
-extern int32 zscii_to_unicode(int z)
-{   if (z < 0x80) return z;
-    if ((z >= 155) && (z <= 251)) return zscii_to_unicode_grid[z-155];
-    return '?';
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1437,41 +1117,6 @@ extern int32 text_to_unicode(char *text)
 /*  (However, it does not try to use UTF-8 when in -Cu mode.)                */
 /* ------------------------------------------------------------------------- */
 
-/* Stores 1-7 characters plus a null to terminate. The text argument must
-   therefore be at least eight bytes. Returns the number of (non-null)
-   characters stored.
-*/
-extern int zscii_to_text(char *text, int zscii)
-{   int i;
-    int32 unicode;
-
-    if ((zscii < 0x100) && (zscii_to_iso_grid[zscii] != 0))
-    {   text[0] = zscii_to_iso_grid[zscii];
-        text[1] = 0;
-        return 1;
-    }
-
-    unicode = zscii_to_unicode(zscii);
-    for (i=0;i<69;i++)
-    {   if (default_zscii_to_unicode_c01[i] == unicode)
-        {   text[0] = '@';
-            text[1] = accents[2*i];
-            text[2] = accents[2*i+1];
-            text[3] = 0;
-            return 3;
-        }
-    }
-    if (unicode < 0 || unicode > 0xFFFF) {
-        /* Should never happen; Z-code Unicode characters are limited
-           to this range. */
-        text[0] = '?';
-        text[1] = 0;
-        return 1;
-    }
-    sprintf(text, "@{%x}", unicode);
-    return strlen(text);
-}
-
 /* ========================================================================= */
 
 extern char *name_of_iso_set(int s)
@@ -1497,18 +1142,6 @@ extern void change_character_set(void)
 /* ------------------------------------------------------------------------- */
 /*   Case translation of standard Roman letters within ISO                   */
 /* ------------------------------------------------------------------------- */
-
-extern void make_lower_case(char *str)
-{   int i;
-    for (i=0; str[i]!=0; i++)
-        if ((((uchar)str[i])<128) && (isupper((uchar)str[i]))) str[i]=tolower((uchar)str[i]);
-}
-
-extern void make_upper_case(char *str)
-{   int i;
-    for (i=0; str[i]!=0; i++)
-        if ((((uchar)str[i])<128) && (islower((uchar)str[i]))) str[i]=toupper((uchar)str[i]);
-}
 
 /* ========================================================================= */
 /*   Data structure management routines                                      */
@@ -1546,36 +1179,9 @@ extern void init_chars_vars(void)
     strcpy((char *) alphabet[1], "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     strcpy((char *) alphabet[2], " ^0123456789.,!?_#'~/\\-:()");
 
-    alphabet_modified = FALSE;
-
     for (n=0; n<78; n++) alphabet_used[n] = FALSE;
     
     change_character_set();
-}
-
-extern void chars_begin_pass(void)
-{
-    char *str;
-
-    if (!glulx_mode && version_number >= 5) {
-        str = get_current_option_string_value(OPT_ZCHAR_TABLE);
-        if (str) {
-            new_zscii_characters_raw(str);
-        }
-    
-        str = get_current_option_string_value(OPT_ZALPHABET);
-        if (str) {
-            new_alphabet_raw(str);
-        }
-    }
-}
-
-extern void chars_allocate_arrays(void)
-{
-}
-
-extern void chars_free_arrays(void)
-{
 }
 
 /* ========================================================================= */

@@ -8,11 +8,10 @@
 
 #include "header.h"
 
-/* What platform does this option apply to? */
+/* Is this option live? */
 enum optionuse {
-    OPTUSE_ALL         = 0,  /* all targets */
-    OPTUSE_ZCODE       = 1,  /* Z-code only */
-    OPTUSE_GLULX       = 2,  /* Glulx only */
+    OPTUSE_LIVE        = 0,
+    OPTUSE_ZCODE       = 1,  /* Z-machine option, accepted but ignored */
     OPTUSE_OBSOLETE_I5 = 5,  /* obsolete Inform 5 option */
     OPTUSE_OBSOLETE_I6 = 6,  /* obsolete Inform 6 option */
 };
@@ -23,36 +22,19 @@ enum optionuse {
 enum optionlimit {
     OPTLIM_ANY         = 0,  /* any non-negative value */
     OPTLIM_TOMAX       = 1,  /* zero to N inclusive */
-    OPTLIM_TOMAXZONLY  = 2,  /* zero to N inclusive in Z-code; unlimited in Glulx */
-    OPTLIM_MUL256      = 3,  /* any, round up to a multiple of 256 */
-    OPTLIM_STR         = 4,  /* a string, not a number at all */
+    OPTLIM_MUL256      = 2,  /* any, round up to a multiple of 256 */
 };
 
 /* A limit is one of the OPTLIM_* constants combined with a value N.
-   (The value is only needed for TOMAX and TOMAXZONLY).
+   (The value is only needed for TOMAX).
 */
 typedef struct optionlimit_s {
     enum optionlimit limittype;
     int32 maxval;
 } optionlimitt;
 
-/* A current value, which may be different in Z-code and Glulx.
-   For OPTLIM_STR values, we use the string value instead. If not NULL,
-   this is malloced.
-*/
-typedef struct platformval_s {
-    int32 z;
-    int32 g;
-    char *s;
-} platformval;
-
-/* Macros for initializing a platformval compactly. */
-#define DEFAULTVAL(v) { (v), (v), NULL }
-#define DEFAULTVALS(z, g) { (z), (g), NULL }
-#define DEFAULTSTR(s) { 0, 0, (s) }
-
-/* Grab the appropriate part of a platformval (numeric only). */
-#define SELECTVAL(i) (glulx_mode ? alloptions[i].val.g : alloptions[i].val.z)
+/* An option's current value. */
+#define OPTVAL(i) (alloptions[i].val)
 
 /* The main option structure. The alloptions[] array is a list of these,
    one per option that the compiler uses.
@@ -62,7 +44,7 @@ typedef struct optiont_s {
     char *desc;
     enum optionuse use;
     optionlimitt limit;
-    platformval val;
+    int32 val;
     int precedence;
 } optiont;
 
@@ -71,59 +53,55 @@ static optiont alloptions[] = {
     {
         "MAX_ABBREVS",
         "\
-  MAX_ABBREVS is the maximum number of declared abbreviations.  It is not \n\
-  allowed to exceed 96 in Z-code. (This is not meaningful in Glulx, where \n\
-  there is no limit on abbreviations.)\n",
-        OPTUSE_ZCODE,
+  MAX_ABBREVS is the maximum number of abbreviations which the -u switch \n\
+  will suggest.  There is no limit on declared abbreviations.\n",
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 96 },
-        DEFAULTVAL(64),
+        64,
     },
     {
         "NUM_ATTR_BYTES",
         "\
   NUM_ATTR_BYTES is the space used to store attribute flags. Each byte \n\
-  stores eight attributes. In Z-code this is always 6 (only 4 are used in \n\
-  v3 games). In Glulx it can be any number which is a multiple of four, \n\
-  plus three.\n",
-        OPTUSE_GLULX,
+  stores eight attributes. It can be any number which is a multiple of \n\
+  four, plus three.\n",
+        OPTUSE_LIVE,
         /* We could have a special OPTLIM_3MOD4 here, but we don't.
            We'll fix up the value at set_compile_variables() time. */
         { OPTLIM_ANY },
-        DEFAULTVALS(6, 7),
+        7,
     },
     {
         "DICT_WORD_SIZE",
         "\
-  DICT_WORD_SIZE is the number of characters in a dictionary word. In \n\
-  Z-code this is always 6 (only 4 are used in v3 games). In Glulx it \n\
+  DICT_WORD_SIZE is the number of characters in a dictionary word. It \n\
   can be any number.\n",
-        OPTUSE_GLULX,
+        OPTUSE_LIVE,
         { OPTLIM_ANY },
-        DEFAULTVALS(6, 9),
+        9,
     },
     {
         "DICT_CHAR_SIZE",
         "\
   DICT_CHAR_SIZE is the byte size of one character in the dictionary. \n\
-  (This is only meaningful in Glulx, since Z-code has compressed dictionary \n\
-  words.) It can be either 1 (the default) or 4 (to enable full Unicode \n\
+  It can be either 1 (the default) or 4 (to enable full Unicode \n\
   input.)\n",
-        OPTUSE_GLULX,
+        OPTUSE_LIVE,
         /* We could have a special OPTLIM_1OR4 here, but we don't. If the
            user selects 0/2/3, we'll fix it at set_compile_variables()
            time. */
         { OPTLIM_TOMAX, 4 },
-        DEFAULTVAL(1),
+        1,
     },
     {
         "GRAMMAR_VERSION",
         "\
   GRAMMAR_VERSION defines the table format for the verb grammar. 2 is \n\
   the Inform standard. 1 is an older version based on Infocom's format. \n\
-  The default is 1 in Z-code, 2 in Glulx.\n",
-        OPTUSE_ALL,
+  Only version 2 is supported.\n",
+        OPTUSE_LIVE,
         { OPTLIM_ANY }, /* limited in set_grammar_version() */
-        DEFAULTVALS(1, 2),
+        2,
     },
     {
         "GRAMMAR_META_FLAG",
@@ -132,176 +110,78 @@ static optiont alloptions[] = {
   ensure that their values are <= #largest_meta_action. This allows \n\
   individual actions to be marked 'meta', rather than relying on dict \n\
   word flags.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "MAX_DYNAMIC_STRINGS",
         "\
   MAX_DYNAMIC_STRINGS is the maximum number of string substitution variables \n\
-  (\"@00\" or \"@(0)\").  It is not allowed to exceed 96 in Z-code.\n",
-        OPTUSE_ALL,
-        /* This is a special case because it's meaningful on both platforms,
-           but only limited in Z-code. */
-        { OPTLIM_TOMAXZONLY, 96 },
-        DEFAULTVALS(32, 100),
+  (\"@00\" or \"@(0)\").\n",
+        OPTUSE_LIVE,
+        { OPTLIM_ANY },
+        100,
     },
     {
         "HASH_TAB_SIZE",
         "\
   HASH_TAB_SIZE is the size of the hash tables used for the heaviest \n\
   symbols banks.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_ANY },
-        DEFAULTVAL(512),
-    },
-    {
-        "ZCODE_HEADER_EXT_WORDS",
-        "\
-  ZCODE_HEADER_EXT_WORDS is the number of words in the Z-code header \n\
-  extension table (Z-Spec 1.0). The -W switch also sets this. It defaults \n\
-  to 3, but can be set higher. (It can be set lower if no Unicode \n\
-  translation table is created.)\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_ANY },
-        /* Backwards-compatible behavior: allow for a unicode table
-           whether we need one or not. The user can set this to zero if
-           there's no unicode table. */
-        DEFAULTVAL(3),
-    },
-    {
-        "ZCODE_HEADER_FLAGS_1",
-        "\
-  ZCODE_HEADER_FLAGS_1 gives bits to set in the Flags 1 byte of the \n\
-  header (address $1).\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_TOMAX, 255 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_HEADER_FLAGS_1_CLR",
-        "\
-  ZCODE_HEADER_FLAGS_1_CLR gives bits to clear in the Flags 1 byte of the \n\
-  header (address $1).\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_TOMAX, 255 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_HEADER_FLAGS_2",
-        "\
-  ZCODE_HEADER_FLAGS_2 gives bits to set in the Flags 2 word of the \n\
-  header (address $10-11).\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_TOMAX, 65535 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_HEADER_FLAGS_2_CLR",
-        "\
-  ZCODE_HEADER_FLAGS_2 gives bits to clear in the Flags 2 word of the \n\
-  header (address $10-11).\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_TOMAX, 65535 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_HEADER_FLAGS_3",
-        "\
-  ZCODE_HEADER_FLAGS_3 is the value to store in the Flags 3 word of the \n\
-  header extension table (Z-Spec 1.1).\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_TOMAX, 65535 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_FILE_END_PADDING",
-        "\
-  ZCODE_FILE_END_PADDING, if set, pads the game file length to a multiple \n\
-  of 512 bytes. (Z-code only.)\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_ANY },
-        DEFAULTVAL(1),
-    },
-    {
-        "ZCODE_LESS_DICT_DATA",
-        "\
-  ZCODE_LESS_DICT_DATA, if set, provides each dict word with two data bytes \n\
-  rather than three. (Z-code only.)\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_ANY },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCODE_MAX_INLINE_STRING",
-        "\
-  ZCODE_MAX_INLINE_STRING is the length beyond which string literals cannot \n\
-  be inlined in assembly opcodes. (Z-code only.)\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_ANY },
-        DEFAULTVAL(32),
-    },
-    {
-        "ZCODE_COMPACT_GLOBALS",
-        "\
-  ZCODE_COMPACT_GLOBALS, if set, reuses space from unused global variables \n\
-  in the global variables segment. (Z-code only.)\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_ANY },
-        DEFAULTVAL(0),
+        512,
     },
     {
         "INDIV_PROP_START",
         "\
   Properties 1 to INDIV_PROP_START-1 are common properties; individual \n\
   properties are numbered INDIV_PROP_START and up.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_ANY },
-        DEFAULTVALS(64, 256),
+        256,
     },
     {
         "MEMORY_MAP_EXTENSION",
         "\
   MEMORY_MAP_EXTENSION is the number of bytes (all zeroes) to map into \n\
   memory after the game file. (Glulx only)\n",
-        OPTUSE_GLULX,
+        OPTUSE_LIVE,
         { OPTLIM_MUL256 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "GLULX_OBJECT_EXT_BYTES",
         "\
   GLULX_OBJECT_EXT_BYTES is an amount of additional space to add to each \n\
   object record. It is initialized to zero bytes, and the game is free to \n\
-  use it as desired. (This is only meaningful in Glulx, since Z-code \n\
-  specifies the object structure.)\n",
-        OPTUSE_GLULX,
+  use it as desired.\n",
+        OPTUSE_LIVE,
         { OPTLIM_ANY },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "MAX_STACK_SIZE",
         "\
   MAX_STACK_SIZE is the maximum size (in bytes) of the interpreter stack \n\
   during gameplay. (Glulx only)\n",
-        OPTUSE_GLULX,
+        OPTUSE_LIVE,
         { OPTLIM_MUL256 },
         /* We estimate the default Glulx stack size at 4096. That's about
            enough for 90 nested function calls with 8 locals each -- the
            same capacity as the Z-Spec's suggestion for Z-machine stack
            size. Note that Inform 7 wants more stack; I7-generated code
            sets MAX_STACK_SIZE to 65536 by default. */
-        DEFAULTVAL(4096),
+        4096,
     },
     {
         "TRANSCRIPT_FORMAT",
         "\
   TRANSCRIPT_FORMAT, if set to 1, adjusts the gametext.txt transcript for \n\
   easier machine processing; each line will be prefixed by its context.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "WARN_UNUSED_ROUTINES",
@@ -310,18 +190,18 @@ static optiont alloptions[] = {
   routine in the game file which is never called. (This includes \n\
   routines called only from uncalled routines, etc.) If set to 1, will warn \n\
   only about functions in game code, not in the system library.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 2 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "OMIT_UNUSED_ROUTINES",
         "\
   OMIT_UNUSED_ROUTINES, if set to 1, will avoid compiling unused routines \n\
   into the game file.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "STRIP_UNREACHABLE_LABELS",
@@ -329,27 +209,27 @@ static optiont alloptions[] = {
   STRIP_UNREACHABLE_LABELS, if set to 1, will skip labels in unreachable \n\
   statements. Jumping to a skipped label is an error. If 0, all labels \n\
   will be compiled, at the cost of less optimized code. The default is 1.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(1),
+        1,
     },
     {
         "OMIT_SYMBOL_TABLE",
         "\
   OMIT_SYMBOL_TABLE, if set to 1, will skip compiling debug symbol names \n\
   into the game file.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "DICT_IMPLICIT_SINGULAR",
         "\
   DICT_IMPLICIT_SINGULAR, if set to 1, will cause dict words in noun \n\
   context to have the '//s' flag if the '//p' flag is not set.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "DICT_TRUNCATE_FLAG",
@@ -357,9 +237,9 @@ static optiont alloptions[] = {
   DICT_TRUNCATE_FLAG, if set to 1, will set bit 6 of a dict word if the \n\
   word is truncated (extends beyond DICT_WORD_SIZE). If 0, bit 6 will be \n\
   set for verbs (legacy behavior). \n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(0),
+        0,
     },
     {
         "LONG_DICT_FLAG_BUG",
@@ -367,38 +247,18 @@ static optiont alloptions[] = {
   LONG_DICT_FLAG_BUG, if set to 0, will fix the old bug which ignores \n\
   the '//p' flag in long dictionary words. If 1, the buggy behavior is \n\
   retained.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVAL(1),
+        1,
     },
     {
         "SERIAL",
         "\
   SERIAL, if set, will be used as the six digit serial number written into \n\
   the header of the output file.\n",
-        OPTUSE_ALL,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 999999 },
-        DEFAULTVAL(0),
-    },
-    {
-        "ZCHAR_TABLE",
-        "\
-  ZCHAR_TABLE, if set, gives characters to be placed in the Unicode \n\
-  translation table. If the first character is '+', the characters are \n\
-  added to the default set instead of replacing the default set. Spaces \n\
-  are ignored. @-escapes are allowed.\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_STR },
-        DEFAULTSTR(NULL),
-    },
-    {
-        "ZALPHABET",
-        "\
-  ZALPHABET, if set, will provide the Z-machine alphabet table. Must be \n\
-  exactly 75 characters (ignoring spaces). @-escapes are allowed.\n",
-        OPTUSE_ZCODE,
-        { OPTLIM_STR },
-        DEFAULTSTR(NULL),
+        0,
     },
     {
         "LLVM",
@@ -411,12 +271,60 @@ static optiont alloptions[] = {
   Ignored when a debug file is being generated. Set \n\
   I6_LLVM_DIAGNOSTICS=1 for IR dumps and per-routine machine-readable \n\
   backend records.\n",
-        OPTUSE_GLULX,
+        OPTUSE_LIVE,
         { OPTLIM_TOMAX, 1 },
-        DEFAULTVALS(0, 1),
+        1,
     },
 
-    /* obsolete options run past OPT_OPTIONS_COUNT */
+    /* Options past OPT_OPTIONS_COUNT are recognized but have no effect. */
+    {
+        "ZCODE_HEADER_EXT_WORDS",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_HEADER_FLAGS_1",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_HEADER_FLAGS_1_CLR",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_HEADER_FLAGS_2",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_HEADER_FLAGS_2_CLR",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_HEADER_FLAGS_3",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_FILE_END_PADDING",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_LESS_DICT_DATA",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_MAX_INLINE_STRING",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCODE_COMPACT_GLOBALS",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZCHAR_TABLE",
+        NULL, OPTUSE_ZCODE,
+    },
+    {
+        "ZALPHABET",
+        NULL, OPTUSE_ZCODE,
+    },
     {
         "BUFFER_LENGTH",
         NULL, OPTUSE_OBSOLETE_I5,
@@ -654,36 +562,6 @@ int parse_numeric_setting(char *str, char *label, int32 *result)
     return TRUE;
 }
 
-/* Parse a string. Return (in *result) a newly-malloced string object.
-   
-   This is an exception to the general rule of using memlists. Settings
-   are handled before compilation begins, anyhow.
-*/
-static int parse_string_setting(char *str, char *label, char **result)
-{
-    char *sval = NULL;
-    
-    char *cx = str;
-    int len;
-    
-    while (*cx && isspace(*cx)) cx++;
-    len = strlen(cx);
-    while (len && isspace(cx[len-1])) len--;
-
-    if (len == 0) {
-        printf("String setting was empty in $ command \"%s=%s\"\n",
-            label, str);
-        return FALSE;
-    }
-
-    sval = my_malloc(len+1, "compiler option string");
-    strncpy(sval, cx, len);
-    sval[len] = 0;
-
-    *result = sval;
-    return TRUE;
-}
-
 /* Prepare the options module for use.
    This is called from main(), not once per compile.
 */
@@ -697,11 +575,8 @@ extern void prepare_compiler_options(void)
         alloptions[ix].precedence = DEFAULT_OPTPREC;
     }
 
-    /* Apply all the Z-machine default values. We're not using them yet;
-       compilation won't begin for a while. We just want to set consistent
-       starting values in case some stray bit of code refers to a compiler
-       variable early. */
-    glulx_mode = FALSE; /* initial default */
+    /* Start from the default values, in case some stray bit of code refers
+       to a compiler variable early. */
     apply_compiler_options();
 }
 
@@ -714,16 +589,10 @@ extern void prepare_compiler_options(void)
    precedence sources (command line) override lower precedence (header
    comments).
 
-   Note that we do not necessarily know whether the target is Z-code
-   or Glulx when this is called. The option structure has two values,
-   perhaps differing; we will set both.
-
-   If this is a string option, we'll set the string value instead.
 */
 extern void set_compiler_option(char *str, char *rawval, int prec)
 {
     int32 val = 0;
-    char *sval = NULL;
     
     optiont *opt = find_option(str);
     if (!opt) {
@@ -741,18 +610,13 @@ extern void set_compiler_option(char *str, char *rawval, int prec)
         return;
     }
 
-    /* Parse value. */
-    if (opt->limit.limittype == OPTLIM_STR) {
-        if (!parse_string_setting(rawval, str, &sval)) {
-            return;
-        }
-    }
-    else {
-        if (!parse_numeric_setting(rawval, str, &val)) {
-            /* Doesn't look like an integer. A warning has already been
-               printed. */
-            return;
-        }
+    if (opt->use == OPTUSE_ZCODE)
+        return;
+
+    if (!parse_numeric_setting(rawval, str, &val)) {
+        /* Doesn't look like an integer. A warning has already been
+           printed. */
+        return;
     }
 
     if (prec < opt->precedence) {
@@ -762,16 +626,6 @@ extern void set_compiler_option(char *str, char *rawval, int prec)
     opt->precedence = prec;
 
     switch (opt->limit.limittype) {
-    case OPTLIM_TOMAXZONLY:
-        /* This is a special case; we apply the max only on one platform
-           and return immediately. */
-        if (val < 0)
-            val = 0;
-        opt->val.g = val;
-        if (val > opt->limit.maxval)
-            val = opt->limit.maxval;
-        opt->val.z = val;
-        return;
     case OPTLIM_TOMAX:
         if (val < 0)
             val = 0;
@@ -784,22 +638,14 @@ extern void set_compiler_option(char *str, char *rawval, int prec)
         val = (val + 0xFF) & (~0xFF);
         break;
     case OPTLIM_ANY:
-    case OPTLIM_STR:
     default:
         break;
     }
 
-    /* We're setting all values here, but only one will matter. If this
-       is a numeric setting, sval is NULL. If not NULL, the string is
-       malloced. */
-    opt->val.z = val;
-    opt->val.g = val;
-    opt->val.s = sval;
+    opt->val = val;
 }
 
-/* Display all the options (for $LIST), assuming the current target platform
-   (glulx_mode).
-*/
+/* Display all the options (for $LIST). */
 extern void list_compiler_options(void)
 {
     int ix;
@@ -809,35 +655,15 @@ extern void list_compiler_options(void)
     printf("+--------------------------------------+\n");
 
     for (ix=0; alloptions[ix].name; ix++) {
-        int32 val = SELECTVAL(ix);
-        enum optionuse use = alloptions[ix].use;
-        /* Skip all the obsolete options. */
-        if (use == OPTUSE_OBSOLETE_I5 || use == OPTUSE_OBSOLETE_I6)
+        int32 val = OPTVAL(ix);
+        /* Skip the options which have no effect. */
+        if (alloptions[ix].use != OPTUSE_LIVE)
             continue;
-        /* Also skip wrong-platform options. */
-        if (!glulx_mode) {
-            if (use == OPTUSE_GLULX)
-                continue;
-        }
-        else {
-            if (use == OPTUSE_ZCODE)
-                continue;
-        }
         /* Don't display the serial number; it's not really a setting. */
         if (ix == OPT_SERIAL)
             continue;
         
-        if (alloptions[ix].limit.limittype == OPTLIM_STR) {
-            /* String option could be NULL. */
-            if (!alloptions[ix].val.s) 
-                printf("|  %25s = not set |\n", alloptions[ix].name);
-            else
-                printf("|  %25s = \"%s\" |\n", alloptions[ix].name, alloptions[ix].val.s);
-        }
-        else {
-            /* Numeric options. */
-            printf("|  %25s = %-7d |\n", alloptions[ix].name, val);
-        }
+        printf("|  %25s = %-7d |\n", alloptions[ix].name, val);
     }
 
     printf("+--------------------------------------+\n");
@@ -860,70 +686,44 @@ extern void explain_compiler_option(char *str)
         printf("The Inform 6 memory setting \"%s\" is no longer needed and has been withdrawn.\n", str);
         return;
     }
-    if (!opt->desc) {
-        printf("(no documentation)");
+    if (opt->use == OPTUSE_ZCODE) {
+        printf("The setting \"%s\" applies only to the Z-machine and has no effect.\n", str);
         return;
     }
     
     printf("\n%s", opt->desc);
-    if (opt->limit.limittype == OPTLIM_STR) {
-        char *val = opt->val.s;
-        if (val == NULL)
-            printf("\n  (currently: not set)\n");
-        else
-            printf("\n  (currently: \"%s\")\n", val);
-    }
-    else if (opt->val.z == opt->val.g) {
-        printf("\n  (currently: %d)\n", opt->val.z);
-    }
-    else {
-        printf("\n  (currently: %d for Z-code, %d for Glulx)\n", opt->val.z, opt->val.g);
-    }
+    printf("\n  (currently: %d)\n", opt->val);
 }
 
-/* Apply the options to our compiler variables. At this point we *do*
-   know the target platform (glulx_mode is TRUE or FALSE) and all
-   options have valid values.
-*/
+/* Apply the options to our compiler variables. */
 extern void apply_compiler_options(void)
 {
-    MAX_ABBREVS = SELECTVAL(OPT_MAX_ABBREVS);
-    NUM_ATTR_BYTES = SELECTVAL(OPT_NUM_ATTR_BYTES);
-    DICT_WORD_SIZE = SELECTVAL(OPT_DICT_WORD_SIZE);
-    DICT_CHAR_SIZE = SELECTVAL(OPT_DICT_CHAR_SIZE);
-    GRAMMAR_META_FLAG = SELECTVAL(OPT_GRAMMAR_META_FLAG);
-    MAX_DYNAMIC_STRINGS = SELECTVAL(OPT_MAX_DYNAMIC_STRINGS);
-    HASH_TAB_SIZE = SELECTVAL(OPT_HASH_TAB_SIZE);
-    ZCODE_HEADER_EXT_WORDS = SELECTVAL(OPT_ZCODE_HEADER_EXT_WORDS);
-    ZCODE_HEADER_FLAGS_1_SET = SELECTVAL(OPT_ZCODE_HEADER_FLAGS_1);
-    ZCODE_HEADER_FLAGS_1_CLR = SELECTVAL(OPT_ZCODE_HEADER_FLAGS_1_CLR);
-    ZCODE_HEADER_FLAGS_2_SET = SELECTVAL(OPT_ZCODE_HEADER_FLAGS_2);
-    ZCODE_HEADER_FLAGS_2_CLR = SELECTVAL(OPT_ZCODE_HEADER_FLAGS_2_CLR);
-    ZCODE_HEADER_FLAGS_3 = SELECTVAL(OPT_ZCODE_HEADER_FLAGS_3);
-    ZCODE_FILE_END_PADDING = SELECTVAL(OPT_ZCODE_FILE_END_PADDING);
-    ZCODE_LESS_DICT_DATA = SELECTVAL(OPT_ZCODE_LESS_DICT_DATA);
-    ZCODE_MAX_INLINE_STRING = SELECTVAL(OPT_ZCODE_MAX_INLINE_STRING);
-    ZCODE_COMPACT_GLOBALS = SELECTVAL(OPT_ZCODE_COMPACT_GLOBALS);
-    INDIV_PROP_START = SELECTVAL(OPT_INDIV_PROP_START);
-    MEMORY_MAP_EXTENSION = SELECTVAL(OPT_MEMORY_MAP_EXTENSION);
-    GLULX_OBJECT_EXT_BYTES = SELECTVAL(OPT_GLULX_OBJECT_EXT_BYTES);
-    MAX_STACK_SIZE = SELECTVAL(OPT_MAX_STACK_SIZE);
-    TRANSCRIPT_FORMAT = SELECTVAL(OPT_TRANSCRIPT_FORMAT);
-    WARN_UNUSED_ROUTINES = SELECTVAL(OPT_WARN_UNUSED_ROUTINES);
-    OMIT_UNUSED_ROUTINES = SELECTVAL(OPT_OMIT_UNUSED_ROUTINES);
-    STRIP_UNREACHABLE_LABELS = SELECTVAL(OPT_STRIP_UNREACHABLE_LABELS);
-    OMIT_SYMBOL_TABLE = SELECTVAL(OPT_OMIT_SYMBOL_TABLE);
-    DICT_IMPLICIT_SINGULAR = SELECTVAL(OPT_DICT_IMPLICIT_SINGULAR);
-    DICT_TRUNCATE_FLAG = SELECTVAL(OPT_DICT_TRUNCATE_FLAG);
-    LONG_DICT_FLAG_BUG = SELECTVAL(OPT_LONG_DICT_FLAG_BUG);
-    LLVM_CODEGEN = SELECTVAL(OPT_LLVM);
+    MAX_ABBREVS = OPTVAL(OPT_MAX_ABBREVS);
+    NUM_ATTR_BYTES = OPTVAL(OPT_NUM_ATTR_BYTES);
+    DICT_WORD_SIZE = OPTVAL(OPT_DICT_WORD_SIZE);
+    DICT_CHAR_SIZE = OPTVAL(OPT_DICT_CHAR_SIZE);
+    GRAMMAR_META_FLAG = OPTVAL(OPT_GRAMMAR_META_FLAG);
+    MAX_DYNAMIC_STRINGS = OPTVAL(OPT_MAX_DYNAMIC_STRINGS);
+    HASH_TAB_SIZE = OPTVAL(OPT_HASH_TAB_SIZE);
+    INDIV_PROP_START = OPTVAL(OPT_INDIV_PROP_START);
+    MEMORY_MAP_EXTENSION = OPTVAL(OPT_MEMORY_MAP_EXTENSION);
+    GLULX_OBJECT_EXT_BYTES = OPTVAL(OPT_GLULX_OBJECT_EXT_BYTES);
+    MAX_STACK_SIZE = OPTVAL(OPT_MAX_STACK_SIZE);
+    TRANSCRIPT_FORMAT = OPTVAL(OPT_TRANSCRIPT_FORMAT);
+    WARN_UNUSED_ROUTINES = OPTVAL(OPT_WARN_UNUSED_ROUTINES);
+    OMIT_UNUSED_ROUTINES = OPTVAL(OPT_OMIT_UNUSED_ROUTINES);
+    STRIP_UNREACHABLE_LABELS = OPTVAL(OPT_STRIP_UNREACHABLE_LABELS);
+    OMIT_SYMBOL_TABLE = OPTVAL(OPT_OMIT_SYMBOL_TABLE);
+    DICT_IMPLICIT_SINGULAR = OPTVAL(OPT_DICT_IMPLICIT_SINGULAR);
+    DICT_TRUNCATE_FLAG = OPTVAL(OPT_DICT_TRUNCATE_FLAG);
+    LONG_DICT_FLAG_BUG = OPTVAL(OPT_LONG_DICT_FLAG_BUG);
+    LLVM_CODEGEN = OPTVAL(OPT_LLVM);
 
     /* Grammar version: this will be handled later, in verbs_begin_pass(). */
-    /* Z-alphabet and Zchar-table: will be handled in chars_begin_pass(). */
 
     /* Serial number: only set it if a non-default value has been given. */
     if (alloptions[OPT_SERIAL].precedence > DEFAULT_OPTPREC) {
-        int32 val = SELECTVAL(OPT_SERIAL);
+        int32 val = OPTVAL(OPT_SERIAL);
         sprintf(serial_code_buffer,"%06d", val);
         serial_code_given_in_program = TRUE;
     }
@@ -934,19 +734,7 @@ extern void apply_compiler_options(void)
 */
 extern int32 get_current_option_value(optionindex_e optnum)
 {
-    return SELECTVAL(optnum);
-}
-
-/* Fetch a string option value. (OPTLIM_STR only.)
-*/
-extern char *get_current_option_string_value(optionindex_e optnum)
-{
-    return alloptions[optnum].val.s;
-}
-
-extern int get_current_option_precedence(optionindex_e optnum)
-{
-    return alloptions[optnum].precedence;
+    return OPTVAL(optnum);
 }
 
 /* Set an option late in compilation.
@@ -959,10 +747,7 @@ extern int set_current_option_precedence(optionindex_e optnum, int32 val)
         return FALSE;
 
     alloptions[optnum].precedence = SRCCODE_OPTPREC;
-    if (!glulx_mode)
-        alloptions[optnum].val.z = val;
-    else
-        alloptions[optnum].val.g = val;
+    alloptions[optnum].val = val;
     
     return TRUE;
 }

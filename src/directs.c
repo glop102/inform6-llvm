@@ -9,9 +9,7 @@
 #include "header.h"
 
 int no_routines,                   /* Number of routines compiled so far     */
-    no_named_routines,             /* Number not embedded in objects         */
-    no_termcs;                     /* Number of terminating characters       */
-int terminating_characters[32];
+    no_named_routines;             /* Number not embedded in objects         */
 
 brief_location routine_starts_line; /* Source code location where the current
                                       routine starts.  (Useful for reporting
@@ -94,15 +92,6 @@ extern int parse_given_directive(int internal_flag)
            if ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP))
                return FALSE;
 
-           if (!glulx_mode && no_abbreviations==96)
-           {   error_max_abbreviations(no_abbreviations);
-               panic_mode_error_recovery(); return FALSE;
-           }
-           if (!glulx_mode && no_abbreviations==MAX_ABBREVS)
-           {   error_max_abbreviations(no_abbreviations);
-               /* This is no longer a memoryerror(); MAX_ABBREVS is an authoring decision for Z-code games. */
-               panic_mode_error_recovery(); return FALSE;
-           }
 
            if (abbrevs_lookup_table_made)
            {   error("All abbreviations must be declared together");
@@ -318,8 +307,6 @@ extern int parse_given_directive(int internal_flag)
                 else {
                     assembly_operand AO;
                     put_token_back();
-                    if (ZCODE_LESS_DICT_DATA && !glulx_mode)
-                        warning("The third dictionary field will be ignored because ZCODE_LESS_DICT_DATA is set");
                     AO = parse_expression(CONSTANT_CONTEXT);
                     if (AO.marker != 0)
                         error("A definite value must be given as a Dictionary flag");
@@ -328,15 +315,8 @@ extern int parse_given_directive(int internal_flag)
                 }
             }
 
-            if (!glulx_mode) {
-                if ((val1 & ~0xFF) || (val3 & ~0xFF)) {
-                    warning("Dictionary flag values cannot exceed $FF in Z-code");
-                }
-            }
-            else {
-                if ((val1 & ~0xFFFF) || (val3 & ~0xFFFF)) {
-                    warning("Dictionary flag values cannot exceed $FFFF in Glulx");
-                }
+            if ((val1 & ~0xFFFF) || (val3 & ~0xFFFF)) {
+                warning("Dictionary flag values cannot exceed $FFFF in Glulx");
             }
 
             dictionary_add(wd, val1, 0, val3);
@@ -468,12 +448,10 @@ extern int parse_given_directive(int internal_flag)
 
     case IFV3_CODE:
         flag = FALSE;
-        if (!glulx_mode && version_number <= 3) flag = TRUE;
         goto HashIfCondition;
 
     case IFV5_CODE:
         flag = TRUE;
-        if (!glulx_mode && version_number <= 3) flag = FALSE;
         goto HashIfCondition;
 
     case IFTRUE_CODE:
@@ -593,28 +571,11 @@ extern int parse_given_directive(int internal_flag)
     /* --------------------------------------------------------------------- */
     /*   Lowstring constantname "text of string"                             */
     /* --------------------------------------------------------------------- */
-    /* Unlike most constant creations, these do not require backpatching:    */
-    /* the low strings always occupy a table at a fixed offset in the        */
-    /* Z-machine (after the abbreviations table has finished, at 0x100).     */
     /* --------------------------------------------------------------------- */
 
     case LOWSTRING_CODE:
-        if (glulx_mode) {
-            error("The LowString directive has no meaning in Glulx.");
-            panic_mode_error_recovery(); return FALSE;
-        }
-        get_next_token(); i = token_value;
-        if (token_type != SYMBOL_TT)
-            return ebf_error_recover("new low string name");
-        if (!(symbols[i].flags & UNKNOWN_SFLAG))
-            return ebf_symbol_error_recover("new low string name", typename(symbols[i].type), symbols[i].line);
-
-        get_next_token();
-        if (token_type != DQ_TT)
-            return ebf_error_recover("literal string in double-quotes");
-
-        assign_symbol(i, compile_string(token_text, STRCTX_LOWSTRING), CONSTANT_T);
-        break;
+        error("The LowString directive has no meaning in Glulx.");
+        panic_mode_error_recovery(); return FALSE;
 
     /* --------------------------------------------------------------------- */
     /*   Message | "information"                                             */
@@ -907,12 +868,8 @@ extern int parse_given_directive(int internal_flag)
             /*  Ensure the return value of a stubbed routine is false,
                 since this is necessary to make the library work properly    */
 
-            if (!glulx_mode)
-                assemblez_0(rfalse_zc);
-            else {
-                llvm_direct_return_constant(0);
-                assembleg_1(return_gc, zero_operand);
-            }
+            llvm_direct_return_constant(0);
+            assembleg_1(return_gc, zero_operand);
 
             /*  Inhibit "local variable unused" warnings  */
 
@@ -949,7 +906,7 @@ extern int parse_given_directive(int internal_flag)
             switches(token_text, 0);                       /* see "inform.c" */
             /* The LLVM deferred-lowering decision was latched at the start
                of the pass, before Main__ was compiled (and stashed). A
-               switch that would now change that decision (-k, -X, -G)
+               switch that would now change that decision (such as -k)
                cannot be honoured mid-compile: continuing would strand the
                stashed routines. */
             if (deferred_lowering_latch_conflict())
@@ -1138,14 +1095,6 @@ extern int parse_given_directive(int internal_flag)
 
         {   assembly_operand AO;
             AO = parse_expression(CONSTANT_CONTEXT);
-            /* If a version has already been set on the command line,
-               that overrides this. */
-            if (version_set_switch)
-            {
-              warning("The Version directive was overridden by a command-line argument.");
-              break;
-            }
-
             if (AO.marker != 0)
             {
               error("A definite value must be given as version number.");
@@ -1157,151 +1106,18 @@ extern int parse_given_directive(int internal_flag)
               error("A 'Version' directive must come before the first routine definition.");
               break;
             }
-            else if (glulx_mode) 
-            {
+            else {
               warning("The Version directive does not work in Glulx. Use \
 -vX.Y.Z instead, as either a command-line argument or a header comment.");
               break;
             }
-            else
-            {
-                int debtok;
-                i = AO.value;
-                if ((i<3) || (i>8))
-                {   error("The version number must be in the range 3 to 8");
-                    break;
-                }
-                obsolete_warning("the Version directive is deprecated and may produce incorrect results. Use -vN instead, as either a command-line argument or a header comment.");
-                select_version(i);
-                /* We must now do a small dance to reset the DICT_ENTRY_BYTES
-                   constant, which was defined at startup based on the Z-code
-                   version.
-                   The calculation here is repeated from select_target(). */
-                DICT_ENTRY_BYTE_LENGTH = ((version_number==3)?7:9) - (ZCODE_LESS_DICT_DATA?1:0);
-                debtok = get_symbol_index("DICT_ENTRY_BYTES");
-                if (debtok >= 0 && !(symbols[debtok].flags & UNKNOWN_SFLAG))
-                {
-                    if (!(symbols[debtok].flags & REDEFINABLE_SFLAG))
-                    {
-                        warning("The DICT_ENTRY_BYTES symbol is not marked redefinable");
-                    }
-                    /* Redefine the symbol... */
-                    assign_symbol(debtok, DICT_ENTRY_BYTE_LENGTH, CONSTANT_T);
-                }
-            }
         }
         break;                                             /* see "inform.c" */
 
-    /* --------------------------------------------------------------------- */
-    /*   Zcharacter table <num> ...                                          */
-    /*   Zcharacter table + <num> ...                                        */
-    /*   Zcharacter terminating <num> ...                                    */
-    /*   Zcharacter <string> <string> <string>                               */
-    /*   Zcharacter <char>                                                   */
-    /* --------------------------------------------------------------------- */
-
     case ZCHARACTER_CODE:
 
-        if (glulx_mode) {
-            error("The Zcharacter directive has no meaning in Glulx.");
-            panic_mode_error_recovery(); return FALSE;
-        }
-
-        if (version_number < 5) {
-            error("The Zcharacter directive requires Z-machine version 5 or later.");
-            panic_mode_error_recovery(); return FALSE;
-        }
-
-        directive_keywords.enabled = TRUE;
-        get_next_token();
-        directive_keywords.enabled = FALSE;
-
-        switch(token_type)
-        {   case DQ_TT:
-                flag = set_current_option_precedence(OPT_ZALPHABET, 0);
-                /* The 0 is a dummy value. We just want to know if the
-                   option has been set already. */
-                if (flag)
-                    new_alphabet(token_text, 0);
-                get_next_token();
-                if (token_type != DQ_TT)
-                    return ebf_error_recover("double-quoted alphabet string");
-                if (flag)
-                    new_alphabet(token_text, 1);
-                get_next_token();
-                if (token_type != DQ_TT)
-                    return ebf_error_recover("double-quoted alphabet string");
-                if (flag)
-                    new_alphabet(token_text, 2);
-            break;
-
-            case SQ_TT:
-                map_new_zchar(text_to_unicode(token_text));
-                if (token_text[textual_form_length] != 0)
-                    return ebf_error_recover("single character value");
-            break;
-
-            case DIR_KEYWORD_TT:
-            switch(token_value)
-            {   case TABLE_DK:
-                {   int plus_flag = FALSE;
-                    flag = set_current_option_precedence(OPT_ZCHAR_TABLE, 0);
-                    /* The 0 is a dummy value. We just want to know if the
-                       option has been set already. */
-                    get_next_token();
-                    if ((token_type == SEP_TT) && (token_value == PLUS_SEP))
-                    {   plus_flag = TRUE;
-                        get_next_token();
-                    }
-                    while ((token_type!=SEP_TT) || (token_value!=SEMICOLON_SEP))
-                    {   switch(token_type)
-                        {   case NUMBER_TT:
-                                if (flag)
-                                    new_zscii_character(token_value, plus_flag);
-                                plus_flag = TRUE;
-                                break;
-                            case SQ_TT:
-                                j = text_to_unicode(token_text);
-                                if (flag)
-                                    new_zscii_character(j, plus_flag);
-                                if (token_text[textual_form_length] != 0)
-                                    return ebf_error_recover("single character value");
-                                plus_flag = TRUE;
-                                break;
-                            default:
-                                return ebf_error_recover("character or Unicode number");
-                        }
-                        get_next_token();
-                    }
-                    if (flag && plus_flag) new_zscii_finished();
-                    put_token_back();
-                }
-                    break;
-                case TERMINATING_DK:
-                    get_next_token();
-                    while ((token_type!=SEP_TT) || (token_value!=SEMICOLON_SEP))
-                    {   switch(token_type)
-                        {   case NUMBER_TT:
-                                terminating_characters[no_termcs++]
-                                    = token_value;
-                                break;
-                            default:
-                                return ebf_error_recover("ZSCII number");
-                        }
-                        get_next_token();
-                    }
-                    put_token_back();
-                    break;
-                default:
-                    return ebf_error_recover("'table', 'terminating', \
-a string or a constant");
-            }
-                break;
-            default:
-                return ebf_error_recover("three alphabet strings, \
-a 'table' or 'terminating' command or a single character");
-        }
-        break;
+        error("The Zcharacter directive has no meaning in Glulx.");
+        panic_mode_error_recovery(); return FALSE;
 
     /* ===================================================================== */
 
@@ -1334,7 +1150,6 @@ extern void init_directs_vars(void)
 extern void directs_begin_pass(void)
 {   no_routines = 0;
     no_named_routines = 0;
-    no_termcs = 0;
     constant_made_yet = FALSE;
     ifdef_sp = 0;
 }

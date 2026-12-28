@@ -28,7 +28,6 @@ int next_token_begins_syntax_line;      /* When TRUE, start a new syntax
                                            on the source code line where
                                            the next token appears            */
 
-int32 last_mapped_line;  /* Last syntax line reported to debugging file      */
 
 /* ------------------------------------------------------------------------- */
 /*   The lexer's output is a sequence of structs, each called a "token",     */
@@ -412,32 +411,6 @@ keyword_group opcode_names =
     OPCODE_NAME_TT, FALSE, TRUE
 };
 
-static char *opcode_list_z[] = {
-    "je", "jl", "jg", "dec_chk", "inc_chk", "jin", "test", "or", "and",
-    "test_attr", "set_attr", "clear_attr", "store", "insert_obj", "loadw",
-    "loadb", "get_prop", "get_prop_addr", "get_next_prop", "add", "sub",
-    "mul", "div", "mod", "call", "storew", "storeb", "put_prop", "sread",
-    "print_char", "print_num", "random", "push", "pull", "split_window",
-    "set_window", "output_stream", "input_stream", "sound_effect", "jz",
-    "get_sibling", "get_child", "get_parent", "get_prop_len", "inc", "dec",
-    "print_addr", "remove_obj", "print_obj", "ret", "jump", "print_paddr",
-    "load", "not", "rtrue", "rfalse", "print", "print_ret", "nop", "save",
-    "restore", "restart", "ret_popped", "pop", "quit", "new_line",
-    "show_status", "verify", "call_2s", "call_vs", "aread", "call_vs2",
-    "erase_window", "erase_line", "set_cursor", "get_cursor",
-    "set_text_style", "buffer_mode", "read_char", "scan_table", "call_1s",
-    "call_2n", "set_colour", "throw", "call_vn", "call_vn2", "tokenise",
-    "encode_text", "copy_table", "print_table", "check_arg_count", "call_1n",
-    "catch", "piracy", "log_shift", "art_shift", "set_font", "save_undo",
-    "restore_undo", "draw_picture", "picture_data", "erase_picture",
-    "set_margins", "move_window", "window_size", "window_style",
-    "get_wind_prop", "scroll_window", "pop_stack", "read_mouse",
-    "mouse_window", "push_stack", "put_wind_prop", "print_form",
-    "make_menu", "picture_table", "print_unicode", "check_unicode",
-    "set_true_colour", "buffer_screen",
-    ""
-};
-
 static char *opcode_list_g[] = {
     "nop", "add", "sub", "mul", "div", "mod", "neg", "bitand", "bitor",
     "bitxor", "bitnot", "shiftl", "sshiftr", "ushiftr", "jump", "jz",
@@ -476,8 +449,6 @@ keyword_group opcode_macros =
 {   { "" },
     OPCODE_MACRO_TT, FALSE, TRUE
 };
-
-static char *opmacro_list_z[] = { "" };
 
 static char *opmacro_list_g[] = {
     "pull", "push", "dload", "dstore",
@@ -653,8 +624,7 @@ static int *local_variable_hash_codes;
 
 /* Note that MAX_LOCAL_VARIABLES is the maximum number of local variables
    for this VM, *including* "sp" (the stack pointer "local").
-   This used to be a memory setting. Now it is a constant: 16 for Z-code,
-   119 for Glulx.
+   This used to be a memory setting. Now it is a constant.
 */
 
 /* The number of local variables in the current routine. */
@@ -680,14 +650,8 @@ static void make_keywords_tables(void)
 {   int i, j, h, tp=0;
     char **oplist, **maclist;
 
-    if (!glulx_mode) {
-        oplist = opcode_list_z;
-        maclist = opmacro_list_z;
-    }
-    else {
-        oplist = opcode_list_g;
-        maclist = opmacro_list_g;
-    }
+    oplist = opcode_list_g;
+    maclist = opmacro_list_g;
 
     for (j=0; *(oplist[j]); j++) {
         if (j >= MAX_KEYWORD_GROUP_SIZE) {
@@ -1146,14 +1110,6 @@ extern void report_errors_at_current_line(void)
     ErrorReport.orig_source = CurrentLB->orig_source;
     ErrorReport.orig_line = CurrentLB->orig_line;
     ErrorReport.orig_char = CurrentLB->orig_char;
-}
-
-extern debug_location get_error_report_debug_location(void)
-{   return ErrorReport_debug_location;
-}
-
-extern int32 get_current_line_start(void)
-{   return CurrentLB->line_start;
 }
 
 brief_location blank_brief_location;
@@ -1960,7 +1916,6 @@ extern void get_next_token(void)
             lexaddc(0);
             circle[circle_position].type = NUMBER_TT;
             circle[circle_position].value = n;
-            if (!glulx_mode && dont_enter_into_symbol_table != -2) error("Floating-point literals are not available in Z-code");
             break;
 
         case RADIX_CODE:

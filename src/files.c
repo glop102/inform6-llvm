@@ -24,11 +24,8 @@ static int current_origsource_file;     /* Most recently-used #origsource    */
 int32 total_chars_read;                 /* Characters read in (from all
                                            source files put together)        */
 
-static int checksum_low_byte,           /* For calculating the Z-machine's   */
-           checksum_high_byte;          /* "verify" checksum                 */
-
-static uint32 checksum_long;             /* For the Glulx checksum,          */
-static int checksum_count;              /* similarly                         */
+static uint32 checksum_long;             /* For calculating the checksum     */
+static int checksum_count;              
 
 /* ------------------------------------------------------------------------- */
 /*   Most of the information about source files is kept by "lexer.c"; this   */
@@ -41,8 +38,7 @@ static memory_list InputFiles_memlist;
 
 /* ------------------------------------------------------------------------- */
 /*   When emitting debug information, we won't have addresses of routines,   */
-/*   sequence points, Glulx objects (addresses of Z-machine objects aren't   */
-/*   needed), globals, arrays, or grammar lines.  We only have their         */
+/*   sequence points, objects, globals, arrays, or grammar lines.  We only have their         */
 /*   offsets from base addresses, which won't be known until the end of      */
 /*   compilation.  Since everything else in the relevant debug records is    */
 /*   known much earlier and is less convenient to store up, we emit the      */
@@ -67,7 +63,6 @@ typedef struct debug_backpatch_accumulator_struct
 } debug_backpatch_accumulator;
 
 static debug_backpatch_accumulator object_backpatch_accumulator;
-static debug_backpatch_accumulator packed_code_backpatch_accumulator;
 static debug_backpatch_accumulator code_backpatch_accumulator;
 static debug_backpatch_accumulator global_backpatch_accumulator;
 static debug_backpatch_accumulator array_backpatch_accumulator;
@@ -279,42 +274,26 @@ FILE *sf_handle;
 
 static void sf_put(int c)
 {
-    if (!glulx_mode) {
-
-        /*  The checksum is the unsigned sum mod 65536 of the bytes in the
-            story file from 0x0040 (first byte after header) to the end.     */
-
-        checksum_low_byte += c;
-        if (checksum_low_byte>=256)
-        {   checksum_low_byte-=256;
-            if (++checksum_high_byte==256) checksum_high_byte=0;
-        }
-        
+    /*  The checksum is the unsigned 32-bit sum of the entire story file,
+        considered as a list of 32-bit words, with the checksum field
+        being zero. */
+    
+    switch (checksum_count) {
+    case 0:
+        checksum_long += (((uint32)(c & 0xFF)) << 24);
+        break;
+    case 1:
+        checksum_long += (((uint32)(c & 0xFF)) << 16);
+        break;
+    case 2:
+        checksum_long += (((uint32)(c & 0xFF)) << 8);
+        break;
+    case 3:
+        checksum_long += ((uint32)(c & 0xFF));
+        break;
     }
-    else {
-
-        /*  The checksum is the unsigned 32-bit sum of the entire story file,
-            considered as a list of 32-bit words, with the checksum field
-            being zero. */
-        
-        switch (checksum_count) {
-        case 0:
-            checksum_long += (((uint32)(c & 0xFF)) << 24);
-            break;
-        case 1:
-            checksum_long += (((uint32)(c & 0xFF)) << 16);
-            break;
-        case 2:
-            checksum_long += (((uint32)(c & 0xFF)) << 8);
-            break;
-        case 3:
-            checksum_long += ((uint32)(c & 0xFF));
-            break;
-        }
-      
-        checksum_count = (checksum_count+1) & 3;
-      
-    }
+  
+    checksum_count = (checksum_count+1) & 3;
 
     fputc(c, sf_handle);
 }
@@ -389,244 +368,7 @@ static void output_compression(int entnum, uint32 *size, int *count)
     }
 }
 
-static void output_file_z(void)
-{   char new_name[PATHLEN];
-    int32 length, blanks=0, i;
-    uint32 j, offset;
-    uint32 size, code_length, size_before_code, next_cons_check;
-    int use_function;
-
-    ASSERT_ZCODE();
-
-    /* At this point, construct_storyfile() has just been called. */
-
-    /*  Enter the length information into the header.                        */
-
-    length=((int32) Write_Strings_At) + static_strings_extent;
-
-    /*  Pad to a multiple of the scale factor (2, 4, or 8 bytes). This
-        avoids worry about an interpreter doing something strange when
-        accessing the highest possible packed address.                       */
-    while ((length%length_scale_factor)!=0) { length++; blanks++; }
-    length=length/length_scale_factor;
-    zmachine_paged_memory[26]=(length & 0xff00)/0x100;
-    zmachine_paged_memory[27]=(length & 0xff);
-
-    /*  To assist interpreters running a paged virtual memory system, Inform
-        writes files which are padded with zeros to the next multiple of
-        0.5K.  This calculates the number of bytes of padding needed:        */
-
-    if (ZCODE_FILE_END_PADDING) {
-        while (((length_scale_factor*length)+blanks-1)%512 != 511) blanks++;
-    }
-
-    translate_out_filename(new_name, Code_Name);
-
-    sf_handle = fopen(new_name,"wb");
-    if (sf_handle == NULL)
-        fatalerror_named("Couldn't open output file", new_name);
-
-#ifdef MAC_MPW
-    /*  Set the type and creator to Andrew Plotkin's MaxZip, a popular
-        Z-code interpreter on the Macintosh  */
-
-    fsetfileinfo(new_name, 'mxZR', 'ZCOD');
-#endif
-
-    /*  (1)  Output the paged memory.                                        */
-
-    for (i=0;i<64;i++)
-        fputc(zmachine_paged_memory[i], sf_handle);
-    size = 64;
-    checksum_low_byte = 0;
-    checksum_high_byte = 0;
-
-    for (i=64; i<Write_Code_At; i++)
-    {   sf_put(zmachine_paged_memory[i]); size++;
-    }
-
-    /*  (2)  Output the compiled code area.                                  */
-
-    if (!OMIT_UNUSED_ROUTINES) {
-        /* This is the old-fashioned case, which is easy. All of zcode_area
-           (zmachine_pc bytes) will be output. next_cons_check will be
-           ignored, because j will never reach it. */
-        code_length = zmachine_pc;
-        use_function = TRUE;
-        next_cons_check = code_length+1;
-    }
-    else {
-        /* With dead function stripping, life is more complicated. 
-           j will run from 0 to zmachine_pc, but only code_length of
-           those should be output. next_cons_check is the location of
-           the next function break; that's where we check whether
-           we're in a live function or a dead one.
-           (This logic is simplified by the assumption that a backpatch
-           marker will never straddle a function break.) */
-        if ((uint32)zmachine_pc != df_total_size_before_stripping)
-            compiler_error("Code size does not match (zmachine_pc and df_total_size).");
-        code_length = df_total_size_after_stripping;
-        use_function = TRUE;
-        next_cons_check = 0;
-        df_prepare_function_iterate();
-    }
-    size_before_code = size;
-
-    j=0;
-    for (i=0; i<zcode_backpatch_size; i=i+3)
-    {   int long_flag = TRUE;
-        offset
-            = 256*zcode_backpatch_table[i+1]
-              + zcode_backpatch_table[i+2];
-        backpatch_error_flag = FALSE;
-        backpatch_marker
-            = zcode_backpatch_table[i];
-        if (backpatch_marker >= 0x80) long_flag = FALSE;
-        backpatch_marker &= 0x7f;
-        offset = offset + (backpatch_marker/32)*0x10000;
-        while (offset+0x30000 < j) {
-            offset += 0x40000;
-            long_flag = !long_flag;
-        }
-        backpatch_marker &= 0x1f;
-
-        /* All code up until the next backpatch marker gets flushed out
-           as-is. (Unless we're in a stripped-out function.) */
-        while (j<offset) {
-            if (!use_function) {
-                while (j<offset && j<next_cons_check) {
-                    j++;
-                }
-            }
-            else {
-                while (j<offset && j<next_cons_check) {
-                    size++;
-                    sf_put(zcode_area[j]);
-                    j++;
-                }
-            }
-            if (j == next_cons_check)
-                next_cons_check = df_next_function_iterate(&use_function);
-        }
-
-        if (long_flag)
-        {   int32 v = zcode_area[j];
-            v = 256*v + (zcode_area[j+1]);
-            j += 2;
-            if (use_function) {
-                v = backpatch_value(v);
-                sf_put(v/256); sf_put(v%256);
-                size += 2;
-            }
-        }
-        else
-        {   int32 v = zcode_area[j];
-            j++;
-            if (use_function) {
-                v = backpatch_value(v);
-                sf_put(v);
-                size++;
-            }
-        }
-
-        if (j > next_cons_check)
-            compiler_error("Backpatch appears to straddle function break");
-
-        if (backpatch_error_flag)
-        {   printf("*** %s  zcode offset=%08lx  backpatch offset=%08lx ***\n",
-                (long_flag)?"long":"short", (long int) j, (long int) i);
-        }
-    }
-
-    /* Flush out the last bit of zcode_area, after the last backpatch
-       marker. */
-    offset = zmachine_pc;
-    while (j<offset) {
-        if (!use_function) {
-            while (j<offset && j<next_cons_check) {
-                j++;
-            }
-        }
-        else {
-            while (j<offset && j<next_cons_check) {
-                size++;
-                sf_put(zcode_area[j]);
-                j++;
-            }
-        }
-        if (j == next_cons_check)
-            next_cons_check = df_next_function_iterate(&use_function);
-    }
-
-    if (size_before_code + code_length != size)
-        compiler_error("Code output length did not match");
-
-    /*  (3)  Output any null bytes (required to reach a packed address)
-             before the strings area.                                        */
-
-    while (size<(uint32)Write_Strings_At) { sf_put(0); size++; }
-
-    /*  (4)  Output the static strings area.                                 */
-
-    for (i=0; i<static_strings_extent; i++) {
-        sf_put(static_strings_area[i]);
-        size++;
-    }
-
-    /*  (5)  When modules existed, we output link data here.                 */
-
-    /*  (6)  Output null bytes at the end.                                   */
-
-    while (blanks>0) { sf_put(0); blanks--; }
-
-    if (ferror(sf_handle))
-        fatalerror("I/O failure: couldn't write to story file");
-
-    fseek(sf_handle, 28, SEEK_SET);
-    fputc(checksum_high_byte, sf_handle);
-    fputc(checksum_low_byte, sf_handle);
-
-    if (ferror(sf_handle))
-        fatalerror("I/O failure: couldn't backtrack on story file for checksum");
-
-    fclose(sf_handle);
-
-    /*  Write a copy of the header into the debugging information file
-        (mainly so that it can be used to identify which story file matches
-        with which debugging info file).                                     */
-
-    if (debugfile_switch)
-    {   debug_file_printf("<story-file-prefix>");
-        for (i = 0; i < 63; i += 3)
-        {   if (i == 27)
-            {   debug_file_print_base_64_triple
-                    (zmachine_paged_memory[27],
-                     checksum_high_byte,
-                     checksum_low_byte);
-            } else
-            {   debug_file_print_base_64_triple
-                    (zmachine_paged_memory[i],
-                     zmachine_paged_memory[i + 1],
-                     zmachine_paged_memory[i + 2]);
-            }
-        }
-        debug_file_print_base_64_single(zmachine_paged_memory[63]);
-        debug_file_printf("</story-file-prefix>");
-    }
-
-#ifdef ARCHIMEDES
-    {   char settype_command[PATHLEN];
-        sprintf(settype_command, "settype %s %s",
-            new_name, riscos_file_type());
-        system(settype_command);
-    }
-#endif
-#ifdef MAC_FACE
-    InformFiletypes (new_name, INF_ZCODE_TYPE);
-#endif
-}
-
-static void output_file_g(void)
+extern void output_file(void)
 {   char new_name[PATHLEN];
     int32 i;
     uint32 j, offset;
@@ -634,7 +376,6 @@ static void output_file_g(void)
     int use_function;
     int first_byte_of_triple, second_byte_of_triple, third_byte_of_triple;
 
-    ASSERT_GLULX();
 
     /* At this point, construct_storyfile() has just been called. */
 
@@ -645,8 +386,7 @@ static void output_file_g(void)
         fatalerror_named("Couldn't open output file", new_name);
 
 #ifdef MAC_MPW
-    /*  Set the type and creator to Andrew Plotkin's MaxZip, a popular
-        Z-code interpreter on the Macintosh  */
+    /*  Set the type and creator to the Macintosh Glulx interpreter  */
 
     fsetfileinfo(new_name, 'mxZR', 'GLUL');
 #endif
@@ -771,23 +511,23 @@ static void output_file_g(void)
     /*  (2)  Output the compiled code area. */
 
     if (!OMIT_UNUSED_ROUTINES) {
-        /* This is the old-fashioned case, which is easy. All of zcode_area
-           (zmachine_pc bytes) will be output. next_cons_check will be
+        /* This is the old-fashioned case, which is easy. All of code_area
+           (code_pc bytes) will be output. next_cons_check will be
            ignored, because j will never reach it. */
-        code_length = zmachine_pc;
+        code_length = code_pc;
         use_function = TRUE;
         next_cons_check = code_length+1;
     }
     else {
         /* With dead function stripping, life is more complicated. 
-           j will run from 0 to zmachine_pc, but only code_length of
+           j will run from 0 to code_pc, but only code_length of
            those should be output. next_cons_check is the location of
            the next function break; that's where we check whether
            we're in a live function or a dead one.
            (This logic is simplified by the assumption that a backpatch
            marker will never straddle a function break.) */
-        if ((uint32)zmachine_pc != df_total_size_before_stripping)
-            compiler_error("Code size does not match (zmachine_pc and df_total_size).");
+        if ((uint32)code_pc != df_total_size_before_stripping)
+            compiler_error("Code size does not match (code_pc and df_total_size).");
         code_length = df_total_size_after_stripping;
         use_function = TRUE;
         next_cons_check = 0;
@@ -796,19 +536,19 @@ static void output_file_g(void)
     size_before_code = size;
 
     j=0;
-    for (i=0; i<zcode_backpatch_size; i=i+6) {
+    for (i=0; i<code_backpatch_size; i=i+6) {
         int data_len;
         int32 v;
         offset = 
-            (zcode_backpatch_table[i+2] << 24)
-            | (zcode_backpatch_table[i+3] << 16)
-            | (zcode_backpatch_table[i+4] << 8)
-            | (zcode_backpatch_table[i+5]);
+            (code_backpatch_table[i+2] << 24)
+            | (code_backpatch_table[i+3] << 16)
+            | (code_backpatch_table[i+4] << 8)
+            | (code_backpatch_table[i+5]);
         backpatch_error_flag = FALSE;
         backpatch_marker =
-            zcode_backpatch_table[i];
+            code_backpatch_table[i];
         data_len =
-            zcode_backpatch_table[i+1];
+            code_backpatch_table[i+1];
 
         /* All code up until the next backpatch marker gets flushed out
            as-is. (Unless we're in a stripped-out function.) */
@@ -821,7 +561,7 @@ static void output_file_g(void)
             else {
                 while (j<offset && j<next_cons_check) {
                     size++;
-                    sf_put(zcode_area[j]);
+                    sf_put(code_area[j]);
                     j++;
                 }
             }
@@ -834,10 +574,10 @@ static void output_file_g(void)
         switch (data_len) {
 
         case 4:
-            v = (zcode_area[j]);
-            v = (v << 8) | (zcode_area[j+1]);
-            v = (v << 8) | (zcode_area[j+2]);
-            v = (v << 8) | (zcode_area[j+3]);
+            v = (code_area[j]);
+            v = (v << 8) | (code_area[j+1]);
+            v = (v << 8) | (code_area[j+2]);
+            v = (v << 8) | (code_area[j+3]);
             j += 4;
             if (!use_function)
                 break;
@@ -850,8 +590,8 @@ static void output_file_g(void)
             break;
 
         case 2:
-            v = (zcode_area[j]);
-            v = (v << 8) | (zcode_area[j+1]);
+            v = (code_area[j]);
+            v = (v << 8) | (code_area[j+1]);
             j += 2;
             if (!use_function)
                 break;
@@ -866,7 +606,7 @@ static void output_file_g(void)
             break;
 
         case 1:
-            v = (zcode_area[j]);
+            v = (code_area[j]);
             j += 1;
             if (!use_function)
                 break;
@@ -894,9 +634,9 @@ static void output_file_g(void)
         }
     }
 
-    /* Flush out the last bit of zcode_area, after the last backpatch
+    /* Flush out the last bit of code_area, after the last backpatch
        marker. */
-    offset = zmachine_pc;
+    offset = code_pc;
     while (j<offset) {
         if (!use_function) {
             while (j<offset && j<next_cons_check) {
@@ -906,7 +646,7 @@ static void output_file_g(void)
         else {
             while (j<offset && j<next_cons_check) {
                 size++;
-                sf_put(zcode_area[j]);
+                sf_put(code_area[j]);
                 j++;
             }
         }
@@ -1121,7 +861,7 @@ static void output_file_g(void)
     /*  (6)  Output RAM. */
 
     for (i=0; i<RAM_Size; i++)
-    {   sf_put(zmachine_paged_memory[i]); size++;
+    {   sf_put(story_ram[i]); size++;
     }
 
     if (ferror(sf_handle))
@@ -1168,14 +908,6 @@ static void output_file_g(void)
 #ifdef MAC_FACE
     InformFiletypes (new_name, INF_GLULX_TYPE);
 #endif
-}
-
-extern void output_file(void)
-{
-    if (!glulx_mode)
-        output_file_z();
-    else
-        output_file_g();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1235,8 +967,6 @@ extern void open_transcript_file(char *what_of)
     write_to_transcript_file(topline_buffer, STRCTX_INFO);
     if (TRANSCRIPT_FORMAT == 1) {
         write_to_transcript_file("[I:info, G:game text, V:veneer text, L:lowmem string, A:abbreviation, D:dict word, O:object name, S:symbol, X:infix]", STRCTX_INFO);
-        if (!glulx_mode)
-            write_to_transcript_file("[H:game text inline in opcode, W:veneer text inline in opcode]", STRCTX_INFO);
     }
     write_to_transcript_file("",  STRCTX_INFO);
 }
@@ -1253,10 +983,7 @@ extern void close_transcript_file(void)
 
     write_to_transcript_file("",  STRCTX_INFO);
 
-    if (!glulx_mode) {
-        snprintf(botline_buffer, 256, "[Compiled Z-machine version %d]", version_number);
-    }
-    else {
+    {
         int32 major = (final_glulx_version >> 16) & 0xFFFF;
         int32 minor = (final_glulx_version >> 8) & 0xFF;
         int32 patch = final_glulx_version & 0xFF;
@@ -1378,14 +1105,6 @@ extern void debug_file_print_base_64_triple
          base_64_digits[third & 63]);
 }
 
-extern void debug_file_print_base_64_pair(uchar first, uchar second)
-{   debug_file_printf
-        ("%c%c%c=",
-         base_64_digits[first >> 2],
-         base_64_digits[((first & 3) << 4) | (second >> 4)],
-         base_64_digits[(second & 15) << 2]);
-}
-
 extern void debug_file_print_base_64_single(uchar first)
 {   debug_file_printf
         ("%c%c==",
@@ -1486,17 +1205,6 @@ extern void write_debug_optional_identifier(int32 symbol_index)
     debug_file_printf("                                           ");
 }
 
-extern void write_debug_symbol_backpatch(int32 symbol_index)
-{   if (symbol_debug_info[symbol_index].backpatch_pos.valid) {
-        compiler_error("Symbol entry incorrectly reused in debug information "
-                       "file backpatching");
-    }
-    fgetpos(Debug_fp, &symbol_debug_info[symbol_index].backpatch_pos.position);
-    symbol_debug_info[symbol_index].backpatch_pos.valid = TRUE;
-    /* Reserve space for up to 10 digits plus a negative sign. */
-    debug_file_printf("*BACKPATCH*");
-}
-
 extern void write_debug_symbol_optional_backpatch(int32 symbol_index)
 {   if (symbol_debug_info[symbol_index].backpatch_pos.valid) {
         compiler_error("Symbol entry incorrectly reused in debug information "
@@ -1536,31 +1244,11 @@ static void write_debug_backpatch
 }
 
 extern void write_debug_object_backpatch(int32 object_number)
-{   if (glulx_mode)
-    {   write_debug_backpatch(&object_backpatch_accumulator, object_number - 1);
-    }
-    else
-    {   debug_file_printf("%d", object_number);
-    }
+{   write_debug_backpatch(&object_backpatch_accumulator, object_number - 1);
 }
 
 static int32 backpatch_object_address(int32 index)
 {   return object_tree_offset + OBJECT_BYTE_LENGTH * index;
-}
-
-extern void write_debug_packed_code_backpatch(int32 offset)
-{   write_debug_backpatch(&packed_code_backpatch_accumulator, offset);
-}
-
-static int32 backpatch_packed_code_address(int32 offset)
-{
-    if (OMIT_UNUSED_ROUTINES) {
-        int stripped;
-        offset = df_stripped_offset_for_code_offset(offset, &stripped);
-        if (stripped)
-            return 0;
-    }
-    return (code_offset + offset) / scale_factor;
 }
 
 extern void write_debug_code_backpatch(int32 offset)
@@ -1591,7 +1279,7 @@ extern void write_debug_array_backpatch(int32 offset)
 }
 
 static int32 backpatch_array_address(int32 offset)
-{   return (glulx_mode ? arrays_offset : variables_offset) + offset;
+{   return (arrays_offset) + offset;
 }
 
 extern void write_debug_grammar_backpatch(int32 offset)
@@ -1689,7 +1377,7 @@ static void apply_debug_information_symbol_backpatches()
 
 static void write_debug_system_constants()
 {   int *system_constant_list =
-        glulx_mode ? glulx_system_constant_list : z_system_constant_list;
+        glulx_system_constant_list;
     int system_constant_index = 0;
 
     /* Store system constants. */
@@ -1711,11 +1399,7 @@ extern void end_debug_file()
 {   write_debug_system_constants();
     debug_file_printf("</inform-story-file>\n");
 
-    if (glulx_mode)
-    {   apply_debug_information_backpatches(&object_backpatch_accumulator);
-    } else
-    {   apply_debug_information_backpatches(&packed_code_backpatch_accumulator);
-    }
+    apply_debug_information_backpatches(&object_backpatch_accumulator);
     apply_debug_information_backpatches(&code_backpatch_accumulator);
     apply_debug_information_backpatches(&global_backpatch_accumulator);
     apply_debug_information_backpatches(&array_backpatch_accumulator);
@@ -1732,9 +1416,7 @@ extern void end_debug_file()
 
 extern void init_files_vars(void)
 {   malloced_bytes = 0;
-    checksum_low_byte = 0; /* Z-code */
-    checksum_high_byte = 0;
-    checksum_long = 0; /* Glulx */
+    checksum_long = 0;
     checksum_count = 0;
     transcript_open = FALSE;
 }
@@ -1771,14 +1453,8 @@ extern void files_allocate_arrays(void)
         sizeof(FileId), 16, (void**)&InputFiles,
         "input file storage");
     if (debugfile_switch)
-    {   if (glulx_mode)
-        {   initialise_accumulator
+    {   initialise_accumulator
                 (&object_backpatch_accumulator, &backpatch_object_address);
-        } else
-        {   initialise_accumulator
-                (&packed_code_backpatch_accumulator,
-                 &backpatch_packed_code_address);
-        }
         initialise_accumulator
             (&code_backpatch_accumulator, &backpatch_code_address);
         initialise_accumulator
@@ -1806,12 +1482,7 @@ extern void files_free_arrays(void)
     deallocate_memory_list(&InputFiles_memlist);
     
     if (debugfile_switch)
-    {   if (!glulx_mode)
-        {   tear_down_accumulator(&object_backpatch_accumulator);
-        } else
-        {   tear_down_accumulator(&packed_code_backpatch_accumulator);
-        }
-        tear_down_accumulator(&code_backpatch_accumulator);
+    {       tear_down_accumulator(&code_backpatch_accumulator);
         tear_down_accumulator(&global_backpatch_accumulator);
         tear_down_accumulator(&array_backpatch_accumulator);
         tear_down_accumulator(&grammar_backpatch_accumulator);

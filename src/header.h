@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------------- */
-/*   Header file for Inform:  Z-machine ("Infocom" format) compiler          */
+/*   Header file for Inform:  Glulx compiler                                 */
 /*                                                                           */
 /*                              Inform 6.45                                  */
 /*                                                                           */
@@ -357,12 +357,6 @@
 #define CHAR_IS_UNSIGNED
 /* 4 */
 #define FN_SEP '/'
-#define Code_Extension   ".zip"
-#define V4Code_Extension ".zip"
-#define V5Code_Extension ".zip"
-#define V6Code_Extension ".zip"
-#define V7Code_Extension ".zip"
-#define V8Code_Extension ".zip"
 #endif
 /* ========================================================================= */
 /* Default settings:                                                         */
@@ -399,24 +393,6 @@
 #ifndef Include_Extension
 #define Include_Extension ".h"
 #endif
-#ifndef Code_Extension
-#define Code_Extension    ".z3"
-#endif
-#ifndef V4Code_Extension
-#define V4Code_Extension  ".z4"
-#endif
-#ifndef V5Code_Extension
-#define V5Code_Extension  ".z5"
-#endif
-#ifndef V6Code_Extension
-#define V6Code_Extension  ".z6"
-#endif
-#ifndef V7Code_Extension
-#define V7Code_Extension  ".z7"
-#endif
-#ifndef V8Code_Extension
-#define V8Code_Extension  ".z8"
-#endif
 #ifndef GlulxCode_Extension
 #define GlulxCode_Extension  ".ulx"
 #endif
@@ -428,12 +404,6 @@
 
 #define Source_Extension  ""
 #define Include_Extension ""
-#define Code_Extension    ""
-#define V4Code_Extension  ""
-#define V5Code_Extension  ""
-#define V6Code_Extension  ""
-#define V7Code_Extension  ""
-#define V8Code_Extension  ""
 #define GlulxCode_Extension  ""
 #define ICL_Extension     ""
 #endif
@@ -568,12 +538,6 @@
 #define TRUE -1
 #define FALSE 0
 
-/* These checked the glulx_mode global during development, but are no
-   longer needed. */
-#define ASSERT_ZCODE()
-#define ASSERT_GLULX()
-
-
 #define ReadInt32(ptr)                                  \
     (   (((uint32)(((uchar *)(ptr))[0])) << 24)         \
       | (((uint32)(((uchar *)(ptr))[1])) << 16)         \
@@ -619,33 +583,21 @@ typedef enum optionindex {
     OPT_GRAMMAR_META_FLAG         = 5,
     OPT_MAX_DYNAMIC_STRINGS       = 6,
     OPT_HASH_TAB_SIZE             = 7,
-    OPT_ZCODE_HEADER_EXT_WORDS    = 8,
-    OPT_ZCODE_HEADER_FLAGS_1      = 9,
-    OPT_ZCODE_HEADER_FLAGS_1_CLR  = 10,
-    OPT_ZCODE_HEADER_FLAGS_2      = 11,
-    OPT_ZCODE_HEADER_FLAGS_2_CLR  = 12,
-    OPT_ZCODE_HEADER_FLAGS_3      = 13,
-    OPT_ZCODE_FILE_END_PADDING    = 14,
-    OPT_ZCODE_LESS_DICT_DATA      = 15,
-    OPT_ZCODE_MAX_INLINE_STRING   = 16,
-    OPT_ZCODE_COMPACT_GLOBALS     = 17,
-    OPT_INDIV_PROP_START          = 18,
-    OPT_MEMORY_MAP_EXTENSION      = 19,
-    OPT_GLULX_OBJECT_EXT_BYTES    = 20,
-    OPT_MAX_STACK_SIZE            = 21,
-    OPT_TRANSCRIPT_FORMAT         = 22,
-    OPT_WARN_UNUSED_ROUTINES      = 23,
-    OPT_OMIT_UNUSED_ROUTINES      = 24,
-    OPT_STRIP_UNREACHABLE_LABELS  = 25,
-    OPT_OMIT_SYMBOL_TABLE         = 26,
-    OPT_DICT_IMPLICIT_SINGULAR    = 27,
-    OPT_DICT_TRUNCATE_FLAG        = 28,
-    OPT_LONG_DICT_FLAG_BUG        = 29,
-    OPT_SERIAL                    = 30,
-    OPT_ZCHAR_TABLE               = 31,
-    OPT_ZALPHABET                 = 32,
-    OPT_LLVM                      = 33,
-    OPT_OPTIONS_COUNT             = 34, /* terminator */
+    OPT_INDIV_PROP_START          = 8,
+    OPT_MEMORY_MAP_EXTENSION      = 9,
+    OPT_GLULX_OBJECT_EXT_BYTES    = 10,
+    OPT_MAX_STACK_SIZE            = 11,
+    OPT_TRANSCRIPT_FORMAT         = 12,
+    OPT_WARN_UNUSED_ROUTINES      = 13,
+    OPT_OMIT_UNUSED_ROUTINES      = 14,
+    OPT_STRIP_UNREACHABLE_LABELS  = 15,
+    OPT_OMIT_SYMBOL_TABLE         = 16,
+    OPT_DICT_IMPLICIT_SINGULAR    = 17,
+    OPT_DICT_TRUNCATE_FLAG        = 18,
+    OPT_LONG_DICT_FLAG_BUG        = 19,
+    OPT_SERIAL                    = 20,
+    OPT_LLVM                      = 21,
+    OPT_OPTIONS_COUNT             = 22, /* terminator */
 } optionindex_e;
 
 /* ------------------------------------------------------------------------- */
@@ -663,16 +615,14 @@ typedef enum optionindex {
 #define  MAX_ERRORS            100
 #define  MAX_NUM_ATTR_BYTES     39
 
-#define  VENEER_CONSTRAINT_ON_CLASSES_Z       256
-#define  VENEER_CONSTRAINT_ON_IP_TABLE_SIZE_Z 128
-#define  VENEER_CONSTRAINT_ON_CLASSES_G       32768
-#define  VENEER_CONSTRAINT_ON_IP_TABLE_SIZE_G 32768
-#define  VENEER_CONSTRAINT_ON_CLASSES  \
-    (glulx_mode ? VENEER_CONSTRAINT_ON_CLASSES_G  \
-                : VENEER_CONSTRAINT_ON_CLASSES_Z)
-#define  VENEER_CONSTRAINT_ON_IP_TABLE_SIZE  \
-    (glulx_mode ? VENEER_CONSTRAINT_ON_IP_TABLE_SIZE_G  \
-                : VENEER_CONSTRAINT_ON_IP_TABLE_SIZE_Z)
+#define  VENEER_CONSTRAINT_ON_CLASSES       32768
+#define  VENEER_CONSTRAINT_ON_IP_TABLE_SIZE 32768
+/* Size of a machine word. */
+#define  WORDSIZE 4
+/* Maximum number of local variables, including "sp". This could really be
+   120, since the practical limit is the size of local_variables.keywords.
+   But historically it's been 119. */
+#define  MAX_LOCAL_VARIABLES 119
 
 #define  GLULX_HEADER_SIZE 36
 /* Number of bytes in the header. */
@@ -738,7 +688,7 @@ typedef struct verbt {
 
 typedef struct actioninfo_s {
     int32 symbol;      /* The symbol table index of the action name */
-    int32 byte_offset; /* The (byte) offset in the Z-machine code area of 
+    int32 byte_offset; /* The (byte) offset in the code area of 
                           the ...Sub routine */
     int meta;          /* Only used if $GRAMMAR_META_FLAG */
 } actioninfo;
@@ -784,13 +734,6 @@ typedef struct fpropt {
 } fpropt;
 
 /* Constructed object (Z). */
-typedef struct objecttz {
-    uchar atts[6];
-    int parent, next, child;
-    int propsize;
-    int32 symbol; /* name symbol or 0 */
-} objecttz;
-
 /* Property entry record (G). */
 typedef struct propg {
     int num;
@@ -921,7 +864,7 @@ typedef struct arrayinfo_s {
 } arrayinfo;
 
 typedef struct labelinfo_s {
-    int32 offset; /* Offset (zmachine_pc) value */
+    int32 offset; /* Offset (code_pc) value */
     int32 symbol; /* Symbol numbers if defined in source */
     int never_reaches;  /* Set if execution never reaches here (from above) */
     int next;     /* For linked list */
@@ -957,9 +900,6 @@ typedef struct ErrorPosition_s
     int32 orig_char;
 } ErrorPosition;
 
-/* This serves for both Z-code and Glulx instructions. Glulx doesn't use
-   the text, store_variable_number, branch_label_number, or branch_flag
-   fields. */
 typedef struct assembly_instruction_t
 {   int internal_number;
     int store_variable_number;
@@ -1035,11 +975,10 @@ typedef struct operator_s
                                             be an "lvalue" (the name of some
                                             storage object, such as a variable
                                             or an array entry)  */
-    int opcode_number_z;                /*  Translation number (see below)  */
     int opcode_number_g;                /*  Translation number (see below)  */
     int side_effect;                    /*  TRUE if evaluating the operator
                                             has potential side-effects in
-                                            terms of changing the Z-machine  */
+                                            terms of changing the VM state   */
     int negation;                       /*  0 for an unconditional operator,
                                             otherwise the negation operator  */
     char *description;                  /*  Text describing the operator
@@ -1048,15 +987,6 @@ typedef struct operator_s
 
 /*  The translation number of an operator is as follows:
 
-    Z-code:
-        an internal opcode number if the operator can be translated
-            directly to a single Z-machine opcode;
-        400+n if it can be translated to branch opcode n;
-        800+n if to the negated form of branch opcode n;
-            (using n = 200, 201 for two conditions requiring special
-            translation)
-        -1 otherwise
-    Glulx:
         an internal opcode number if the operator can be translated
             directly to a single Glulx opcode;
         FIRST_CC to LAST_CC if it is a condition;
@@ -1066,21 +996,12 @@ typedef struct operator_s
 /*   Assembly operand types.                                                 */
 /* ------------------------------------------------------------------------- */
 
-/* For Z-machine... */
-
-#define LONG_CONSTANT_OT   0    /* General constant */
-#define SHORT_CONSTANT_OT  1    /* Constant in range 0 to 255 */
-#define VARIABLE_OT        2    /* Variable (global, local or sp) */
 #define OMITTED_OT         3    /* Value used in type field to indicate
                                    that no operand is supplied */
 #define EXPRESSION_OT      4    /* Meaning: to determine this value, run code
                                    equivalent to the expression tree whose
                                    root node-number is the value given       */
 
-/* For Glulx... */
-
-/* #define OMITTED_OT      3 */ /* Same as above */
-/* #define EXPRESSION_OT   4 */ /* Same as above */
 #define CONSTANT_OT        5    /* Four-byte constant */
 #define HALFCONSTANT_OT    6    /* Two-byte constant */
 #define BYTECONSTANT_OT    7    /* One-byte constant */
@@ -1089,133 +1010,6 @@ typedef struct operator_s
 #define DEREFERENCE_OT     10   /* Value at this address */
 #define GLOBALVAR_OT       11   /* Global variable */
 #define LOCALVAR_OT        12   /* Local variable or sp */
-
-/* ------------------------------------------------------------------------- */
-/*   Internal numbers representing assemble-able Z-opcodes                   */
-/*   (Must match opcodes_table_z[] and opcode_list_z[])                      */
-/* ------------------------------------------------------------------------- */
-
-#define je_zc 0
-#define jl_zc 1
-#define jg_zc 2
-#define dec_chk_zc 3
-#define inc_chk_zc 4
-#define jin_zc 5
-#define test_zc 6
-#define or_zc 7
-#define and_zc 8
-#define test_attr_zc 9
-#define set_attr_zc 10
-#define clear_attr_zc 11
-#define store_zc 12
-#define insert_obj_zc 13
-#define loadw_zc 14
-#define loadb_zc 15
-#define get_prop_zc 16
-#define get_prop_addr_zc 17
-#define get_next_prop_zc 18
-#define add_zc 19
-#define sub_zc 20
-#define mul_zc 21
-#define div_zc 22
-#define mod_zc 23
-#define call_zc 24
-#define storew_zc 25
-#define storeb_zc 26
-#define put_prop_zc 27
-#define sread_zc 28
-#define print_char_zc 29
-#define print_num_zc 30
-#define random_zc 31
-#define push_zc 32
-#define pull_zc 33
-#define split_window_zc 34
-#define set_window_zc 35
-#define output_stream_zc 36
-#define input_stream_zc 37
-#define sound_effect_zc 38
-#define jz_zc 39
-#define get_sibling_zc 40
-#define get_child_zc 41
-#define get_parent_zc 42
-#define get_prop_len_zc 43
-#define inc_zc 44
-#define dec_zc 45
-#define print_addr_zc 46
-#define remove_obj_zc 47
-#define print_obj_zc 48
-#define ret_zc 49
-#define jump_zc 50
-#define print_paddr_zc 51
-#define load_zc 52
-#define not_zc 53
-#define rtrue_zc 54
-#define rfalse_zc 55
-#define print_zc 56
-#define print_ret_zc 57
-#define nop_zc 58
-#define save_zc 59
-#define restore_zc 60
-#define restart_zc 61
-#define ret_popped_zc 62
-#define pop_zc 63
-#define quit_zc 64
-#define new_line_zc 65
-#define show_status_zc 66
-#define verify_zc 67
-#define call_2s_zc 68
-#define call_vs_zc 69
-#define aread_zc 70
-#define call_vs2_zc 71
-#define erase_window_zc 72
-#define erase_line_zc 73
-#define set_cursor_zc 74
-#define get_cursor_zc 75
-#define set_text_style_zc 76
-#define buffer_mode_zc 77
-#define read_char_zc 78
-#define scan_table_zc 79
-#define call_1s_zc 80
-#define call_2n_zc 81
-#define set_colour_zc 82
-#define throw_zc 83
-#define call_vn_zc 84
-#define call_vn2_zc 85
-#define tokenise_zc 86
-#define encode_text_zc 87
-#define copy_table_zc 88
-#define print_table_zc 89
-#define check_arg_count_zc 90
-#define call_1n_zc 91
-#define catch_zc 92
-#define piracy_zc 93
-#define log_shift_zc 94
-#define art_shift_zc 95
-#define set_font_zc 96
-#define save_undo_zc 97
-#define restore_undo_zc 98
-#define draw_picture_zc 99
-#define picture_data_zc 100
-#define erase_picture_zc 101
-#define set_margins_zc 102
-#define move_window_zc 103
-#define window_size_zc 104
-#define window_style_zc 105
-#define get_wind_prop_zc 106
-#define scroll_window_zc 107
-#define pop_stack_zc 108
-#define read_mouse_zc 109
-#define mouse_window_zc 110
-#define push_stack_zc 111
-#define put_wind_prop_zc 112
-#define print_form_zc 113
-#define make_menu_zc 114
-#define picture_table_zc 115
-#define print_unicode_zc 116
-#define check_unicode_zc 117
-#define set_true_colour_zc 118
-#define buffer_screen_zc 119
-
 
 /* ------------------------------------------------------------------------- */
 /*   Internal numbers representing assemble-able Glulx opcodes               */
@@ -1999,25 +1793,12 @@ typedef struct operator_s
 /*   Z-region areas (used to refer to module positions in markers)           */
 /* ------------------------------------------------------------------------- */
 
-#define LOW_STRINGS_ZA         1
 #define PROP_DEFAULTS_ZA       2
-#define OBJECT_TREE_ZA         3
 #define PROP_ZA                4
-#define CLASS_NUMBERS_ZA       5
 #define INDIVIDUAL_PROP_ZA     6
 #define DYNAMIC_ARRAY_ZA       7
-#define GRAMMAR_ZA             8
-#define ACTIONS_ZA             9
-#define PREACTIONS_ZA         10
-#define ADJECTIVES_ZA         11
-#define DICTIONARY_ZA         12
-#define ZCODE_ZA              13
-#define STATIC_STRINGS_ZA     14
-#define LINK_DATA_ZA          15
 
-#define SYMBOLS_ZA            16
-#define STATIC_ARRAY_ZA       17 /* Z-code only */
-#define GLOBALVAR_ZA          18 /* Glulx only */
+#define GLOBALVAR_ZA          18
 
 /* ------------------------------------------------------------------------- */
 /*   "Marker values", used for backpatching and linkage                      */
@@ -2078,10 +1859,10 @@ typedef struct operator_s
 
 #define STRCTX_INFO      0  /* comment; not stored in game file */
 #define STRCTX_GAME      1  /* strings area */
-#define STRCTX_GAMEOPC   2  /* inline text in opcode (Z-code only) */
+#define STRCTX_GAMEOPC   2  /* unused */
 #define STRCTX_VENEER    3  /* strings area, from veneer code */
-#define STRCTX_VENEEROPC 4  /* inline text, veneer code (Z-code only) */
-#define STRCTX_LOWSTRING 5  /* lowmem (Z-code); also dynamic-str literals */
+#define STRCTX_VENEEROPC 4  /* unused */
+#define STRCTX_LOWSTRING 5  /* dynamic-string literals */
 #define STRCTX_ABBREV    6  /* abbreviation */
 #define STRCTX_DICT      7  /* dictionary word */
 #define STRCTX_OBJNAME   8  /* object "hardware name" */
@@ -2128,7 +1909,7 @@ typedef struct operator_s
                                       /* My Source Book                      */
 
 extern void init_arrays_vars(void);   /* arrays: construct tableaux          */
-extern void init_asm_vars(void);      /* asm: assemble even rare or v6 codes */
+extern void init_asm_vars(void);      
 extern void init_bpatch_vars(void);   /* bpatch: backpatches code            */
 extern void init_chars_vars(void);    /* chars: translate character sets     */
 extern void init_directs_vars(void);  /* directs: ponder directives          */
@@ -2154,7 +1935,6 @@ extern void lexer_begin_prepass(void);  /*  enough to begin loading source   */
 extern void arrays_begin_pass(void);
 extern void asm_begin_pass(void);
 extern void bpatch_begin_pass(void);
-extern void chars_begin_pass(void);
 extern void directs_begin_pass(void);
 extern void errors_begin_pass(void);
 extern void expressc_begin_pass(void);
@@ -2177,7 +1957,6 @@ extern void lexer_endpass(void);
 extern void arrays_allocate_arrays(void);
 extern void asm_allocate_arrays(void);
 extern void bpatch_allocate_arrays(void);
-extern void chars_allocate_arrays(void);
 extern void directs_allocate_arrays(void);
 extern void errors_allocate_arrays(void);
 extern void expressc_allocate_arrays(void);
@@ -2198,7 +1977,6 @@ extern void verbs_allocate_arrays(void);
 extern void arrays_free_arrays(void);
 extern void asm_free_arrays(void);
 extern void bpatch_free_arrays(void);
-extern void chars_free_arrays(void);
 extern void directs_free_arrays(void);
 extern void errors_free_arrays(void);
 extern void expressc_free_arrays(void);
@@ -2222,7 +2000,6 @@ extern void verbs_free_arrays(void);
 /*   Extern definitions for "arrays"                                         */
 /* ------------------------------------------------------------------------- */
 
-#define MAX_ZCODE_GLOBAL_VARS (240)
 
 extern int no_globals, no_arrays;
 extern int dynamic_array_area_size;
@@ -2235,30 +2012,19 @@ extern assembly_operand *global_initial_value;
 extern arrayinfo *arrays;
 
 extern void make_global(void);
-extern void set_variable_value(int i, int32 v);
-extern void ensure_builtin_globals(void);
 extern void make_array(void);
 extern int32 begin_table_array(void);
 extern int32 begin_word_array(void);
 extern void array_entry(int32 i, int is_static, assembly_operand VAL);
 extern void finish_array(int32 i, int is_static);
-extern int globalv_z_temp_var1;
-extern int globalv_z_temp_var2;
-extern int globalv_z_temp_var3;
-extern int globalv_z_temp_var4;
-extern int globalv_z_sw__var;
-extern int globalv_z_sender;
-extern int globalv_z_self;
-extern int zcode_user_global_start_no;
-extern int zcode_highest_allowed_global;
 
 /* ------------------------------------------------------------------------- */
 /*   Extern definitions for "asm"                                            */
 /* ------------------------------------------------------------------------- */
 
-extern uchar *zcode_area;
-extern memory_list zcode_area_memlist;
-extern int32 zmachine_pc;
+extern uchar *code_area;
+extern memory_list code_area_memlist;
+extern int32 code_pc;
 
 extern int32 no_instructions;
 extern int   sequence_point_follows;
@@ -2384,7 +2150,6 @@ extern void set_constant_ot(assembly_operand *AO);
 extern int  is_constant_ot(int otval);
 extern int  is_variable_ot(int otval);
 extern int  operands_identical(const assembly_operand *AO1, const assembly_operand *AO2);
-extern void assemblez_instruction(const assembly_instruction *a);
 extern void assembleg_instruction(const assembly_instruction *a);
 extern void assemble_label_no(int n);
 extern int assemble_forward_label_no(int n);
@@ -2399,62 +2164,6 @@ extern int  deferred_lowering_latch_conflict(void);
 extern void defer_replace_original(int rep_symbol);
 extern void emit_deferred_routines(void);
 
-extern void assemblez_0(int internal_number);
-extern void assemblez_0_to(int internal_number, assembly_operand o1);
-extern void assemblez_0_branch(int internal_number, int label, int flag);
-extern void assemblez_1(int internal_number, assembly_operand o1);
-extern void assemblez_1_to(int internal_number,
-                       assembly_operand o1, assembly_operand st);
-extern void assemblez_1_branch(int internal_number,
-                       assembly_operand o1, int label, int flag);
-extern void assemblez_objcode(int internal_number,
-                       assembly_operand o1, assembly_operand st,
-                       int label, int flag);
-extern void assemblez_2(int internal_number,
-                       assembly_operand o1, assembly_operand o2);
-extern void assemblez_2_to(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand st);
-extern void assemblez_2_branch(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       int label, int flag);
-extern void assemblez_3(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3);
-extern void assemblez_3_branch(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, int label, int flag);
-extern void assemblez_3_to(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand st);
-extern void assemblez_4(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4);
-extern void assemblez_5(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4,
-                       assembly_operand o5);
-extern void assemblez_6(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4,
-                       assembly_operand o5, assembly_operand o6);
-extern void assemblez_4_branch(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4,
-                       int label, int flag);
-extern void assemblez_4_to(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4,
-                       assembly_operand st);
-extern void assemblez_5_to(int internal_number,
-                       assembly_operand o1, assembly_operand o2,
-                       assembly_operand o3, assembly_operand o4,
-                       assembly_operand o5, assembly_operand st);
-
-extern void assemblez_inc(assembly_operand o1);
-extern void assemblez_dec(assembly_operand o1);
-extern void assemblez_store(assembly_operand o1, assembly_operand o2);
-extern void assemblez_jump(int n);
 
 extern void assembleg_0(int internal_number);
 extern void assembleg_1(int internal_number, assembly_operand o1);
@@ -2492,21 +2201,20 @@ extern void parse_assembly(void);
 
 extern uchar *staticarray_backpatch_table;
 extern memory_list staticarray_backpatch_table_memlist;
-extern uchar *zmachine_backpatch_table;
-extern memory_list zmachine_backpatch_table_memlist;
-extern uchar *zcode_backpatch_table;
-extern memory_list zcode_backpatch_table_memlist;
-extern int32 zcode_backpatch_size, staticarray_backpatch_size,
-    zmachine_backpatch_size;
+extern uchar *data_backpatch_table;
+extern memory_list data_backpatch_table_memlist;
+extern uchar *code_backpatch_table;
+extern memory_list code_backpatch_table_memlist;
+extern int32 code_backpatch_size, staticarray_backpatch_size,
+    data_backpatch_size;
 extern int   backpatch_marker, backpatch_error_flag;
 
 extern char *describe_mv(int mval);
 extern char *describe_mv_short(int mval);
 
 extern int32 backpatch_value(int32 value);
-extern void  backpatch_zmachine_image_z(void);
-extern void  backpatch_zmachine_image_g(void);
-extern void  backpatch_zmachine(int mv, int zmachine_area, int32 offset);
+extern void  backpatch_data_image(void);
+extern void  backpatch_data(int mv, int data_area, int32 offset);
 
 /* ------------------------------------------------------------------------- */
 /*   Extern definitions for "chars"                                          */
@@ -2516,27 +2224,17 @@ extern uchar source_to_iso_grid[];
 extern int32 iso_to_unicode_grid[];
 extern int   character_digit_value[];
 extern uchar alphabet[3][27];
-extern int   alphabet_modified;
 extern int   zscii_defn_modified;
 extern int   zscii_high_water_mark;
 extern int   alphabet_used[];
 extern int   iso_to_alphabet_grid[];
-extern int   zscii_to_alphabet_grid[];
 extern int   textual_form_length, textual_form_error;
 
 extern int   iso_to_unicode(int iso);
 extern int   unicode_to_zscii(int32 u);
-extern int32 zscii_to_unicode(int z);
 extern int32 text_to_unicode(char *text);
-extern int   zscii_to_text(char *text, int zscii);
 extern char *name_of_iso_set(int s);
 extern void  change_character_set(void);
-extern void  new_alphabet(char *text, int alphabet);
-extern void  new_zscii_character(int32 unicode, int plus_flag);
-extern void  new_zscii_finished(void);
-extern void  map_new_zchar(int32 unicode);
-extern void  make_lower_case(char *str);
-extern void  make_upper_case(char *str);
 
 
 /* ------------------------------------------------------------------------- */
@@ -2545,8 +2243,7 @@ extern void  make_upper_case(char *str);
 
 extern brief_location routine_starts_line;
 
-extern int  no_routines, no_named_routines, no_termcs;
-extern int  terminating_characters[];
+extern int  no_routines, no_named_routines;
 
 extern int  parse_given_directive(int internal_flag);
 
@@ -2574,9 +2271,7 @@ extern void ebf_error(char *s1, char *s2);
 extern void ebf_curtoken_error(char *s);
 extern void ebf_symbol_error(char *s1, char *name, char *type, brief_location report_line);
 extern void char_error(char *s, int ch);
-extern void unicode_char_error(char *s, int32 uni);
-extern void error_max_dynamic_strings(int index);
-extern void error_max_abbreviations(int index);
+extern void error_max_dynamic_strings(void);
 
 extern void warning(char *s);
 extern void warning_fmt(const char *format, ...);
@@ -2622,7 +2317,6 @@ assembly_operand check_nonzero_at_runtime(assembly_operand AO1, int label,
 extern int system_function_usage[];
 extern expression_tree_node *ET;
 
-extern int z_system_constant_list[];
 extern int glulx_system_constant_list[];
 
 extern int32 value_of_system_constant(int t);
@@ -2657,16 +2351,13 @@ extern void debug_file_printf(const char*format, ...);
 extern void debug_file_print_with_entities(const char*string);
 extern void debug_file_print_base_64_triple
     (uchar first, uchar second, uchar third);
-extern void debug_file_print_base_64_pair(uchar first, uchar second);
 extern void debug_file_print_base_64_single(uchar first);
 
 extern void write_debug_location(debug_location location);
 extern void write_debug_locations(debug_locations locations);
 extern void write_debug_optional_identifier(int32 symbol_index);
-extern void write_debug_symbol_backpatch(int32 symbol_index);
 extern void write_debug_symbol_optional_backpatch(int32 symbol_index);
 extern void write_debug_object_backpatch(int32 object_number);
-extern void write_debug_packed_code_backpatch(int32 offset);
 extern void write_debug_code_backpatch(int32 offset);
 extern void write_debug_global_backpatch(int32 offset);
 extern void write_debug_array_backpatch(int32 offset);
@@ -2692,14 +2383,10 @@ extern void output_file(void);
 /* ------------------------------------------------------------------------- */
 
 extern char Code_Name[];
-extern int endofpass_flag;
 
-extern int version_number,  instruction_set_number, extend_memory_map;
-extern int32 scale_factor,  length_scale_factor;
 
-extern int WORDSIZE, INDIV_PROP_START, 
+extern int INDIV_PROP_START,
     OBJECT_BYTE_LENGTH, DICT_ENTRY_BYTE_LENGTH, DICT_ENTRY_FLAG_POS;
-extern int32 MAXINTWORD;
 
 extern int asm_trace_level, expr_trace_level, tokens_trace_level;
 
@@ -2711,16 +2398,14 @@ extern int
     printactions_switch,
     obsolete_switch,        optabbrevs_trace_setting,
     transcript_switch,      statistics_switch,    optimise_switch,
-    version_set_switch,     nowarnings_switch,    hash_switch,
+ nowarnings_switch,    hash_switch,
     memory_map_setting,     errorwarnings_switch,
-    define_DEBUG_switch,    define_INFIX_switch,
-    runtime_error_checking_switch,
+    define_DEBUG_switch,    runtime_error_checking_switch,
     list_verbs_setting,     list_dict_setting,    list_objects_setting,
-    list_symbols_setting,   list_unicode_setting;
+    list_symbols_setting;
 
-extern int oddeven_packing_switch;
 
-extern int glulx_mode, compression_switch;
+extern int compression_switch;
 extern int32 requested_glulx_version, final_glulx_version;
 
 extern int error_format,    store_the_text,       asm_trace_setting,
@@ -2788,8 +2473,6 @@ extern void declare_systemfile(void);
 extern int  is_systemfile(void);
 extern void report_errors_at_current_line(void);
 extern debug_location get_current_debug_location(void);
-extern debug_location get_error_report_debug_location(void);
-extern int32 get_current_line_start(void);
 extern void set_origsource_location(char *source, int32 line, int32 charnum);
 extern brief_location get_brief_location(ErrorPosition *errpos);
 extern void export_brief_location(brief_location loc, ErrorPosition *errpos);
@@ -2817,16 +2500,8 @@ extern int HASH_TAB_SIZE,
 
 extern int32 MAX_STACK_SIZE, MEMORY_MAP_EXTENSION;
 
-extern int MAX_LOCAL_VARIABLES;
 extern int DICT_WORD_SIZE, DICT_CHAR_SIZE, DICT_WORD_BYTES;
 extern int GRAMMAR_META_FLAG;
-extern int ZCODE_HEADER_EXT_WORDS, ZCODE_HEADER_FLAGS_3;
-extern int ZCODE_HEADER_FLAGS_1_SET, ZCODE_HEADER_FLAGS_1_CLR;
-extern int ZCODE_HEADER_FLAGS_2_SET, ZCODE_HEADER_FLAGS_2_CLR;
-extern int ZCODE_FILE_END_PADDING;
-extern int ZCODE_LESS_DICT_DATA;
-extern int ZCODE_MAX_INLINE_STRING;
-extern int ZCODE_COMPACT_GLOBALS;
 extern int NUM_ATTR_BYTES, GLULX_OBJECT_EXT_BYTES;
 extern int WARN_UNUSED_ROUTINES, OMIT_UNUSED_ROUTINES;
 extern int STRIP_UNREACHABLE_LABELS;
@@ -2872,8 +2547,6 @@ extern int individuals_length;
 extern uchar *individuals_table;
 extern memory_list individuals_table_memlist;
 extern int no_classes, no_objects;
-extern objecttz *objectsz;
-extern memory_list objectsz_memlist;
 extern objecttg *objectsg;
 extern uchar *objectatts;
 extern classinfo *class_info;
@@ -2906,7 +2579,6 @@ extern void explain_compiler_option(char *str);
 extern void apply_compiler_options(void);
 extern int32 get_current_option_value(optionindex_e optnum);
 extern char *get_current_option_string_value(optionindex_e optnum);
-extern int get_current_option_precedence(optionindex_e optnum);
 extern int set_current_option_precedence(optionindex_e optnum, int32 val);
 
 /* ------------------------------------------------------------------------- */
@@ -2981,7 +2653,7 @@ extern int   parse_label(void);
 /*   Extern definitions for "tables"                                         */
 /* ------------------------------------------------------------------------- */
 
-extern uchar *zmachine_paged_memory;
+extern uchar *story_ram;
 extern int32
     code_offset,            actions_offset,       preactions_offset,
     dictionary_offset,      strings_offset,       adjectives_offset,
@@ -3004,7 +2676,6 @@ extern int release_number, statusline_flag;
 extern int flags2_requirements[];
 extern int serial_code_given_in_program;
 extern char serial_code_buffer[];
-extern int zcode_compact_globals_adjustment;
 
 extern void construct_storyfile(void);
 extern void write_serial_number(char *buffer);
@@ -3015,8 +2686,6 @@ extern void write_serial_number(char *buffer);
 
 extern uchar *translated_text;
 
-extern uchar *low_strings;
-extern int32 low_strings_top;
 
 extern int   no_abbreviations;
 extern int   abbrevs_lookup_table_made, is_abbreviation;
@@ -3024,7 +2693,6 @@ extern abbreviation *abbreviations;
 
 extern int32 total_chars_trans, total_bytes_trans,
              zchars_trans_in_last_string;
-extern int   put_strings_in_low_memory;
 extern int   dict_entries;
 extern uchar *dictionary;
 extern int32 dictionary_top;
@@ -3039,7 +2707,6 @@ extern int32 static_strings_extent;
 
 extern int32 no_strings, no_dynamic_strings;
 extern int no_unicode_chars;
-extern int no_user_strings;
 
 typedef struct unicode_usage_s unicode_usage_t;
 struct unicode_usage_s {
@@ -3119,7 +2786,7 @@ extern void grammar_backpatch_routines(void);
 /*   Extern definitions for "verbs"                                          */
 /* ------------------------------------------------------------------------- */
 
-extern int no_adjectives, no_Inform_verbs, no_grammar_token_routines,
+extern int no_Inform_verbs,
            no_fake_actions, no_actions, no_grammar_lines, no_grammar_tokens,
            grammar_version_number;
 extern int32 grammar_version_symbol, grammar_meta_value_symbol;
@@ -3130,8 +2797,6 @@ extern actioninfo *actions;
 extern actionsort *sorted_actions;
 extern int no_meta_actions;
 extern memory_list actions_memlist;
-extern int32 *grammar_token_routine,
-             *adjectives;
 
 extern void set_grammar_version(int val);
 extern int set_grammar_option_constant(int optnum, assembly_operand AO);

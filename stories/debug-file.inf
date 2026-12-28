@@ -1,6 +1,6 @@
-! Focused Z-machine baseline for shared parser and assembler changes.
+! Its debug file (-k) must match upstream's.
 
-Constant Story "Z-machine baseline";
+Constant Story "Debug file";
 Constant Headline "^Differential compiler fixture.^";
 Release 1;
 Serial "260718";

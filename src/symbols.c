@@ -20,9 +20,8 @@ int no_named_constants;                         /* Copied into story file    */
 /*   Plus an array of symbolinfo.  Each symbol has its own index n (an       */
 /*   int32) in the array. The struct there contains:                         */
 /*                                                                           */
-/*       value   is its value. In Z-code, this holds both the 16-bit value   */
-/*                  and the 16-bit backpatch marker, so it is an int32.      */
-/*       marker   is the backpatch marker in Glulx.                          */
+/*       value   is its value.                                               */
+/*       marker   is the backpatch marker.                                   */
 /*       flags  holds flags (see "header.h" for a list of ?_SFLAGS)          */
 /*       type  is the "type", distinguishing between the data type of        */
 /*                  different kinds of constants/variables.                  */
@@ -462,7 +461,7 @@ extern void check_warn_symbol_type(const assembly_operand *AO, int wanttype, int
     if (symtype == CONSTANT_T)
     {
         /* A constant could also have any value. This case also includes forward-declared constants (UNKNOWN_SFLAG). */
-        /* We try inferring its type by looking at the backpatch marker. Sadly, this only works for objects. (And not in Z-code, where object values are not backpatched.) */
+        /* We try inferring its type by looking at the backpatch marker. Sadly, this only works for objects. */
         if (sym->marker == OBJECT_MV) {
             /* Continue with inferred type. */
             symtype = OBJECT_T;
@@ -511,7 +510,7 @@ extern void check_warn_symbol_has_metaclass(const assembly_operand *AO, char *co
     if (symtype == CONSTANT_T)
     {
         /* A constant could also have any value. This case also includes forward-declared constants (UNKNOWN_SFLAG). */
-        /* We try inferring its type by looking at the backpatch marker. Sadly, this only works for objects. (And not in Z-code, where object values are not backpatched.) */
+        /* We try inferring its type by looking at the backpatch marker. Sadly, this only works for objects. */
         if (sym->marker == OBJECT_MV) {
             /* Continue with inferred type. */
             symtype = OBJECT_T;
@@ -532,10 +531,7 @@ extern void issue_unused_warnings(void)
 {   int32 i;
 
     /*  Update any ad-hoc variables that might help the library  */
-    if (glulx_mode)
-    {
-        set_constant_otv(&global_initial_value[10], statusline_flag);
-    }
+    set_constant_otv(&global_initial_value[10], statusline_flag);
     /*  Now back to mark anything necessary as used  */
 
     i = get_symbol_index("Main");
@@ -690,33 +686,6 @@ extern void write_the_identifier_names(void)
             = compile_string(symbols[i].name, STRCTX_SYMBOL);
     }
     
-    if (define_INFIX_switch)
-    {
-        for (i=0; i<no_symbols; i++)
-        {   if (symbols[i].type == GLOBAL_VARIABLE_T)
-            {
-                array_name_strings[no_arrays + symbols[i].value -16]
-                    = compile_string(symbols[i].name, STRCTX_SYMBOL);
-            }
-        }
-        
-        for (i=0; i<no_named_routines; i++)
-        {
-            array_name_strings[no_arrays + no_globals + i]
-                = compile_string(symbols[named_routine_symbols[i]].name, STRCTX_SYMBOL);
-        }
-        
-        for (i=0, no_named_constants=0; i<no_symbols; i++)
-        {   if (((symbols[i].type == OBJECT_T) || (symbols[i].type == CLASS_T)
-                 || (symbols[i].type == CONSTANT_T))
-                && ((symbols[i].flags & (UNKNOWN_SFLAG+ACTION_SFLAG))==0))
-            {
-                array_name_strings[no_arrays + no_globals + no_named_routines
-                                   + no_named_constants++]
-                    = compile_string(symbols[i].name, STRCTX_SYMBOL);
-            }
-        }
-    }
 
     veneer_mode = FALSE;
 }
@@ -861,10 +830,7 @@ static void create_rsymbol(char *p, int value, int type)
 
 static void stockup_symbols(void)
 {
-    if (!glulx_mode)
-        create_symbol("TARGET_ZCODE", 0, CONSTANT_T);
-    else 
-        create_symbol("TARGET_GLULX", 0, CONSTANT_T);
+    create_symbol("TARGET_GLULX", 0, CONSTANT_T);
 
     create_symbol("nothing",        0, OBJECT_T);
     create_symbol("name",           1, PROPERTY_T);
@@ -872,8 +838,8 @@ static void stockup_symbols(void)
     create_symbol("true",           1, CONSTANT_T);
     create_symbol("false",          0, CONSTANT_T);
 
-    /* Glulx defaults to GV2; Z-code to GV1. These may be modified by
-       command-line options, but we haven't applied that change yet. */
+    /* This may be modified by command-line options, but we haven't applied
+       that change yet. */
     create_rsymbol("Grammar__Version", grammar_version_number, CONSTANT_T);
     grammar_version_symbol = get_symbol_index("Grammar__Version");
 
@@ -883,10 +849,6 @@ static void stockup_symbols(void)
     if (define_DEBUG_switch)
         create_rsymbol("DEBUG",      0, CONSTANT_T);
 
-    if (define_INFIX_switch)
-    {   create_rsymbol("INFIX",      0, CONSTANT_T);
-        create_symbol("infix__watching", 0, ATTRIBUTE_T);
-    }
 
     if (OMIT_SYMBOL_TABLE)
         create_symbol("OMIT_SYMBOL_TABLE", 0, CONSTANT_T);
@@ -899,116 +861,84 @@ static void stockup_symbols(void)
     create_symbol("WORDSIZE",        WORDSIZE, CONSTANT_T);
     /* DICT_ENTRY_BYTES must be REDEFINABLE_SFLAG because the Version directive can change it. */
     create_rsymbol("DICT_ENTRY_BYTES", DICT_ENTRY_BYTE_LENGTH, CONSTANT_T);
-    if (!glulx_mode) {
-        create_symbol("DICT_WORD_SIZE", ((version_number==3)?4:6), CONSTANT_T);
-        create_symbol("NUM_ATTR_BYTES", ((version_number==3)?4:6), CONSTANT_T);
-    }
-    else {
-        create_symbol("DICT_WORD_SIZE",     DICT_WORD_SIZE, CONSTANT_T);
-        create_symbol("DICT_CHAR_SIZE",     DICT_CHAR_SIZE, CONSTANT_T);
-        if (DICT_CHAR_SIZE != 1)
-            create_symbol("DICT_IS_UNICODE", 1, CONSTANT_T);
-        create_symbol("NUM_ATTR_BYTES",     NUM_ATTR_BYTES, CONSTANT_T);
-        create_symbol("GOBJFIELD_CHAIN",    GOBJFIELD_CHAIN(), CONSTANT_T);
-        create_symbol("GOBJFIELD_NAME",     GOBJFIELD_NAME(), CONSTANT_T);
-        create_symbol("GOBJFIELD_PROPTAB",  GOBJFIELD_PROPTAB(), CONSTANT_T);
-        create_symbol("GOBJFIELD_PARENT",   GOBJFIELD_PARENT(), CONSTANT_T);
-        create_symbol("GOBJFIELD_SIBLING",  GOBJFIELD_SIBLING(), CONSTANT_T);
-        create_symbol("GOBJFIELD_CHILD",    GOBJFIELD_CHILD(), CONSTANT_T);
-        create_symbol("GOBJ_EXT_START",     1+NUM_ATTR_BYTES+6*WORDSIZE, CONSTANT_T);
-        create_symbol("GOBJ_TOTAL_LENGTH",  1+NUM_ATTR_BYTES+6*WORDSIZE+GLULX_OBJECT_EXT_BYTES, CONSTANT_T);
-        create_symbol("INDIV_PROP_START",   INDIV_PROP_START, CONSTANT_T);
-    }    
+    create_symbol("DICT_WORD_SIZE",     DICT_WORD_SIZE, CONSTANT_T);
+    create_symbol("DICT_CHAR_SIZE",     DICT_CHAR_SIZE, CONSTANT_T);
+    if (DICT_CHAR_SIZE != 1)
+        create_symbol("DICT_IS_UNICODE", 1, CONSTANT_T);
+    create_symbol("NUM_ATTR_BYTES",     NUM_ATTR_BYTES, CONSTANT_T);
+    create_symbol("GOBJFIELD_CHAIN",    GOBJFIELD_CHAIN(), CONSTANT_T);
+    create_symbol("GOBJFIELD_NAME",     GOBJFIELD_NAME(), CONSTANT_T);
+    create_symbol("GOBJFIELD_PROPTAB",  GOBJFIELD_PROPTAB(), CONSTANT_T);
+    create_symbol("GOBJFIELD_PARENT",   GOBJFIELD_PARENT(), CONSTANT_T);
+    create_symbol("GOBJFIELD_SIBLING",  GOBJFIELD_SIBLING(), CONSTANT_T);
+    create_symbol("GOBJFIELD_CHILD",    GOBJFIELD_CHILD(), CONSTANT_T);
+    create_symbol("GOBJ_EXT_START",     1+NUM_ATTR_BYTES+6*WORDSIZE, CONSTANT_T);
+    create_symbol("GOBJ_TOTAL_LENGTH",  1+NUM_ATTR_BYTES+6*WORDSIZE+GLULX_OBJECT_EXT_BYTES, CONSTANT_T);
+    create_symbol("INDIV_PROP_START",   INDIV_PROP_START, CONSTANT_T);    
 
-    if (!glulx_mode) {
-        create_symbol("temp_global",   globalv_z_temp_var1, GLOBAL_VARIABLE_T);
-        create_symbol("temp__global2", globalv_z_temp_var2, GLOBAL_VARIABLE_T);
-        create_symbol("temp__global3", globalv_z_temp_var3, GLOBAL_VARIABLE_T);
-        create_symbol("temp__global4", globalv_z_temp_var4, GLOBAL_VARIABLE_T);
-        create_symbol("self",          globalv_z_self, GLOBAL_VARIABLE_T);
-        create_symbol("sender",        globalv_z_sender, GLOBAL_VARIABLE_T);
-        create_symbol("sw__var",       globalv_z_sw__var, GLOBAL_VARIABLE_T);
+    /* In Glulx, these system globals are entered in order, not down 
+       from 255. */
+    create_symbol("temp_global",  MAX_LOCAL_VARIABLES+0, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("temp__global2", MAX_LOCAL_VARIABLES+1, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("temp__global3", MAX_LOCAL_VARIABLES+2, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("temp__global4", MAX_LOCAL_VARIABLES+3, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("self",         MAX_LOCAL_VARIABLES+4, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("sender",       MAX_LOCAL_VARIABLES+5, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("sw__var",      MAX_LOCAL_VARIABLES+6, 
+        GLOBAL_VARIABLE_T);
 
-        /* These three are always the first three Z-machine globals,
-           which are significant in v3 (but not any later version). */
-        create_symbol("sys__glob0",    16, GLOBAL_VARIABLE_T);
-        create_symbol("sys__glob1",    17, GLOBAL_VARIABLE_T);
-        create_symbol("sys__glob2",    18, GLOBAL_VARIABLE_T);
-        
-        create_symbol("create",        64, INDIVIDUAL_PROPERTY_T);
-        create_symbol("recreate",      65, INDIVIDUAL_PROPERTY_T);
-        create_symbol("destroy",       66, INDIVIDUAL_PROPERTY_T);
-        create_symbol("remaining",     67, INDIVIDUAL_PROPERTY_T);
-        create_symbol("copy",          68, INDIVIDUAL_PROPERTY_T);
-        create_symbol("call",          69, INDIVIDUAL_PROPERTY_T);
-        create_symbol("print",         70, INDIVIDUAL_PROPERTY_T);
-        create_symbol("print_to_array",71, INDIVIDUAL_PROPERTY_T);
-    }
-    else {
-        /* In Glulx, these system globals are entered in order, not down 
-           from 255. */
-        create_symbol("temp_global",  MAX_LOCAL_VARIABLES+0, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("temp__global2", MAX_LOCAL_VARIABLES+1, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("temp__global3", MAX_LOCAL_VARIABLES+2, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("temp__global4", MAX_LOCAL_VARIABLES+3, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("self",         MAX_LOCAL_VARIABLES+4, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("sender",       MAX_LOCAL_VARIABLES+5, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("sw__var",      MAX_LOCAL_VARIABLES+6, 
-            GLOBAL_VARIABLE_T);
+    /* These are almost certainly meaningless, and can be removed. */
+    create_symbol("sys__glob0",     MAX_LOCAL_VARIABLES+7, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("sys__glob1",     MAX_LOCAL_VARIABLES+8, 
+        GLOBAL_VARIABLE_T);
+    create_symbol("sys__glob2",     MAX_LOCAL_VARIABLES+9, 
+        GLOBAL_VARIABLE_T);
 
-        /* These are almost certainly meaningless, and can be removed. */
-        create_symbol("sys__glob0",     MAX_LOCAL_VARIABLES+7, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("sys__glob1",     MAX_LOCAL_VARIABLES+8, 
-            GLOBAL_VARIABLE_T);
-        create_symbol("sys__glob2",     MAX_LOCAL_VARIABLES+9, 
-            GLOBAL_VARIABLE_T);
+    /* value of statusline_flag to be written later */
+    create_symbol("sys_statusline_flag",  MAX_LOCAL_VARIABLES+10, 
+        GLOBAL_VARIABLE_T);
 
-        /* value of statusline_flag to be written later */
-        create_symbol("sys_statusline_flag",  MAX_LOCAL_VARIABLES+10, 
-            GLOBAL_VARIABLE_T);
+    /* These are created in order, but not necessarily at a fixed
+       value. */
+    create_symbol("create",        INDIV_PROP_START+0, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("recreate",      INDIV_PROP_START+1, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("destroy",       INDIV_PROP_START+2, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("remaining",     INDIV_PROP_START+3, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("copy",          INDIV_PROP_START+4, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("call",          INDIV_PROP_START+5, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("print",         INDIV_PROP_START+6, 
+        INDIVIDUAL_PROPERTY_T);
+    create_symbol("print_to_array",INDIV_PROP_START+7, 
+        INDIVIDUAL_PROPERTY_T);
 
-        /* These are created in order, but not necessarily at a fixed
-           value. */
-        create_symbol("create",        INDIV_PROP_START+0, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("recreate",      INDIV_PROP_START+1, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("destroy",       INDIV_PROP_START+2, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("remaining",     INDIV_PROP_START+3, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("copy",          INDIV_PROP_START+4, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("call",          INDIV_PROP_START+5, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("print",         INDIV_PROP_START+6, 
-            INDIVIDUAL_PROPERTY_T);
-        create_symbol("print_to_array",INDIV_PROP_START+7, 
-            INDIVIDUAL_PROPERTY_T);
-
-        /* Floating-point constants. Note that FLOAT_NINFINITY is not
-           -FLOAT_INFINITY, because float negation doesn't work that
-           way. Also note that FLOAT_NAN is just one of many possible
-           "not-a-number" values. */
-        create_symbol("FLOAT_INFINITY",  0x7F800000, CONSTANT_T);
-        create_symbol("FLOAT_NINFINITY", 0xFF800000, CONSTANT_T);
-        create_symbol("FLOAT_NAN",       0x7FC00000, CONSTANT_T);
-        /* Same for double constants. Each of these has a high 32-bit
-           word and a low 32-bit word. */
-        create_symbol("DOUBLE_HI_INFINITY",  0x7FF00000, CONSTANT_T);
-        create_symbol("DOUBLE_LO_INFINITY",  0x00000000, CONSTANT_T);
-        create_symbol("DOUBLE_HI_NINFINITY", 0xFFF00000, CONSTANT_T);
-        create_symbol("DOUBLE_LO_NINFINITY", 0x00000000, CONSTANT_T);
-        create_symbol("DOUBLE_HI_NAN",       0x7FF80000, CONSTANT_T);
-        create_symbol("DOUBLE_LO_NAN",       0x00000001, CONSTANT_T);
-    }
+    /* Floating-point constants. Note that FLOAT_NINFINITY is not
+       -FLOAT_INFINITY, because float negation doesn't work that
+       way. Also note that FLOAT_NAN is just one of many possible
+       "not-a-number" values. */
+    create_symbol("FLOAT_INFINITY",  0x7F800000, CONSTANT_T);
+    create_symbol("FLOAT_NINFINITY", 0xFF800000, CONSTANT_T);
+    create_symbol("FLOAT_NAN",       0x7FC00000, CONSTANT_T);
+    /* Same for double constants. Each of these has a high 32-bit
+       word and a low 32-bit word. */
+    create_symbol("DOUBLE_HI_INFINITY",  0x7FF00000, CONSTANT_T);
+    create_symbol("DOUBLE_LO_INFINITY",  0x00000000, CONSTANT_T);
+    create_symbol("DOUBLE_HI_NINFINITY", 0xFFF00000, CONSTANT_T);
+    create_symbol("DOUBLE_LO_NINFINITY", 0x00000000, CONSTANT_T);
+    create_symbol("DOUBLE_HI_NAN",       0x7FF80000, CONSTANT_T);
+    create_symbol("DOUBLE_LO_NAN",       0x00000001, CONSTANT_T);
 
     if (symbol_definitions && symbol_definitions_count) {
         int ix;
@@ -1097,7 +1027,7 @@ struct df_function_struct {
     char *name; /* borrowed reference, generally to the symbs[] table */
     brief_location source_line; /* copied from routine_starts_line */
     int sysfile; /* does this occur in a system file? */
-    uint32 address; /* function offset in zcode_area (not the final address) */
+    uint32 address; /* function offset in code_area (not the final address) */
     uint32 newaddress; /* function offset after stripping */
     uint32 length;
     int usage;
@@ -1110,7 +1040,7 @@ struct df_function_struct {
 };
 
 struct df_reference_struct {
-    uint32 address; /* function offset in zcode_area (not the final address) */
+    uint32 address; /* function offset in code_area (not the final address) */
     int symbol; /* index in symbols array */
 
     df_reference_t *refsnext; /* in the function's refs chain */
@@ -1220,7 +1150,7 @@ extern void df_note_function_end(uint32 endaddress)
 }
 
 /* Find the function record for a given address. (Addresses are offsets
-   in zcode_area.)
+   in code_area.)
 */
 static df_function_t *df_function_for_address(uint32 address)
 {
@@ -1310,14 +1240,14 @@ extern void locate_dead_functions(void)
 
     ix = get_symbol_index("Main__");
     if (ix >= 0 && symbols[ix].type == ROUTINE_T) {
-        uint32 addr = symbols[ix].value * (glulx_mode ? 1 : scale_factor);
+        uint32 addr = symbols[ix].value * 1;
         tofunc = df_function_for_address(addr);
         if (tofunc)
             tofunc->usage |= DF_USAGE_MAIN;
     }
     ix = get_symbol_index("Main");
     if (ix >= 0 && symbols[ix].type == ROUTINE_T) {
-        uint32 addr = symbols[ix].value * (glulx_mode ? 1 : scale_factor);
+        uint32 addr = symbols[ix].value * 1;
         tofunc = df_function_for_address(addr);
         if (tofunc)
             tofunc->usage |= DF_USAGE_MAIN;
@@ -1337,7 +1267,7 @@ extern void locate_dead_functions(void)
         int symbol = ent->symbol;
         if (symbols[symbol].type != ROUTINE_T)
             continue;
-        addr = symbols[symbol].value * (glulx_mode ? 1 : scale_factor);
+        addr = symbols[symbol].value * 1;
         tofunc = df_function_for_address(addr);
         if (!tofunc) {
             error_named("Internal error in stripping: global ROUTINE_T symbol is not found in df_function map:", symbols[symbol].name);
@@ -1394,7 +1324,7 @@ extern void locate_dead_functions(void)
                 int symbol = ent->symbol;
                 if (symbols[symbol].type != ROUTINE_T)
                     continue;
-                addr = symbols[symbol].value * (glulx_mode ? 1 : scale_factor);
+                addr = symbols[symbol].value * 1;
                 tofunc = df_function_for_address(addr);
                 if (!tofunc) {
                     error_named("Internal error in stripping: function ROUTINE_T symbol is not found in df_function map:", symbols[symbol].name);
@@ -1441,8 +1371,6 @@ extern void locate_dead_functions(void)
                 df_total_size_after_stripping += func->length;
             }
 
-            if (!glulx_mode && (df_total_size_after_stripping % scale_factor != 0))
-                compiler_error("DF: New function address is not aligned");
 
             if (WARN_UNUSED_ROUTINES && !func->usage) {
                 if (!func->sysfile || WARN_UNUSED_ROUTINES >= 2)
@@ -1469,10 +1397,7 @@ extern uint32 df_stripped_address_for_address(uint32 addr)
     if (!track_unused_routines)
         compiler_error("DF: df_stripped_address_for_address called, but function references have not been mapped");
 
-    if (!glulx_mode)
-        func = df_function_for_address(addr*scale_factor);
-    else
-        func = df_function_for_address(addr);
+    func = df_function_for_address(addr);
 
     if (!func) {
         compiler_error("DF: Unable to find function while backpatching");
@@ -1481,10 +1406,7 @@ extern uint32 df_stripped_address_for_address(uint32 addr)
     if (!func->usage)
         compiler_error("DF: Tried to backpatch a function address which should be stripped");
 
-    if (!glulx_mode)
-        return func->newaddress / scale_factor;
-    else
-        return func->newaddress;
+    return func->newaddress;
 }
 
 /* Given an address in the function area, return where it winds up after

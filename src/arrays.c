@@ -18,15 +18,10 @@
 /*    uchar  static_array_area[]          Initial values for the bytes of    */
 /*                                        the static array area              */
 /*    int32  global_initial_value[n]      The initialised value of the nth   */
-/*                                        global variable (counting 0 - 239, */
-/*                                        or higher for Glulx)               */
+/*                                        global variable (counting from 0)  */
 /*                                                                           */
-/*   The "dynamic array area" is the Z-machine area holding the current      */
-/*   values of the global variables (in 240x2 = 480 bytes) followed by any   */
-/*   (dynamic) arrays which may be defined.                                  */
-/*                                                                           */
-/*   In Glulx, we don't keep the global variables in dynamic_array_area.     */
-/*   Array data starts at the start.                                         */
+/*   The "dynamic array area" holds the (dynamic) arrays which may be        */
+/*   defined. The global variables are kept elsewhere.                       */
 /*                                                                           */
 /*   We can also store arrays (but not globals) into static memory (ROM).    */
 /*   The storage for these goes, unsurprisingly, into static_array_area.     */
@@ -68,28 +63,6 @@ static int array_entry_size,           /* 1 for byte array, 2 for word array */
 static memory_list current_array_name; /* The name of the global or array
                                           currently being compiled.          */
 
-/* In Z-code, the built-in globals may be numbered differently depending
-   on the version and the ZCODE_COMPACT_GLOBALS option. Here we store
-   the Z-code global index for each variable.
-*/
-int globalv_z_temp_var1;
-int globalv_z_temp_var2;
-int globalv_z_temp_var3;
-int globalv_z_temp_var4;
-int globalv_z_sw__var;
-int globalv_z_self;
-int globalv_z_sender;
-
-/* The range of global variables available to the user. These will be set
-   to avoid globalv_z_temp_var1..globalv_z_sender.
-   To make things just a bit confusing, zcode_user_global_start_no is in
-   the 0..239 range. zcode_highest_allowed_global, and the values above,
-   are shifted by 16. (Remember that variable indexes 0-15 are reserved
-   for the stack pointer and locals.)
-*/
-int zcode_user_global_start_no;
-int zcode_highest_allowed_global;
-
 /* Complete the array. Fill in the size field (if it has one) and 
    advance foo_array_area_size.
 */
@@ -115,37 +88,19 @@ extern void finish_array(int32 i, int is_static)
   
     /*  Write the array size into the 0th byte/word of the array, if it's
         a "table" or "string" array                                          */
-    if (!glulx_mode) {
-
-        if (array_base != area_size)
-        {   if (area_size-array_base==2)
-            {   area[array_base]   = i/256;
-                area[array_base+1] = i%256;
-            }
-            else
-            {   if (i>=256)
-                    error("A 'string' array can have at most 256 entries");
-                area[array_base] = i;
-            }
+    if (array_base != area_size)
+    {   if (area_size-array_base==4)
+        {   
+            area[array_base]   = (i >> 24) & 0xFF;
+            area[array_base+1] = (i >> 16) & 0xFF;
+            area[array_base+2] = (i >> 8) & 0xFF;
+            area[array_base+3] = (i) & 0xFF;
         }
-        
-    }
-    else {
-        if (array_base != area_size)
-        {   if (area_size-array_base==4)
-            {   
-                area[array_base]   = (i >> 24) & 0xFF;
-                area[array_base+1] = (i >> 16) & 0xFF;
-                area[array_base+2] = (i >> 8) & 0xFF;
-                area[array_base+3] = (i) & 0xFF;
-            }
-            else
-            {   if (i>=256)
-                    error("A 'string' array can have at most 256 entries");
-                area[array_base] = i;
-            }
+        else
+        {   if (i>=256)
+                error("A 'string' array can have at most 256 entries");
+            area[array_base] = i;
         }
-        
     }
 
     /*  Move on the static/dynamic array size so that it now points to the
@@ -180,83 +135,49 @@ extern void array_entry(int32 i, int is_static, assembly_operand VAL)
         area_size = static_array_area_size;
     }
   
-    if (!glulx_mode) {
-        /* Array entry i (initial entry has i=0) is set to Z-machine value j */
-
-        if (array_entry_size==1)
-        {   area[area_size+i] = (VAL.value)%256;
-            
-            if (VAL.marker != 0)
-                error("Entries in byte arrays and strings must be known constants");
-            
-            /*  If the entry is too large for a byte array, issue a warning
-                and truncate the value */
-            else
-                if (VAL.value >= 256)
-                    warning("Entry in '->', 'string' or 'buffer' array not in range 0 to 255");
-        }
+    /*  Array entry i (initial entry has i=0) is set to value j  */
+    
+    if (array_entry_size==1)
+    {   area[area_size+i] = (VAL.value) & 0xFF;
+        
+        if (VAL.marker != 0)
+            error("Entries in byte arrays and strings must be known constants");
+        
+        /*  If the entry is too large for a byte array, issue a warning
+            and truncate the value  */
         else
-        {
-            int32 addr = area_size + 2*i;
-            area[addr]   = (VAL.value)/256;
-            area[addr+1] = (VAL.value)%256;
-            if (VAL.marker != 0) {
-                if (!is_static) {
-                    backpatch_zmachine(VAL.marker, DYNAMIC_ARRAY_ZA,
-                                       addr);
-                }
-                else {
-                    backpatch_zmachine(VAL.marker, STATIC_ARRAY_ZA,
-                                       addr);
-                }
+            if (VAL.value >= 256)
+                warning("Entry in '->', 'string' or 'buffer' array not in range 0 to 255");
+    }
+    else if (array_entry_size==4)
+    {
+        int32 addr = area_size + 4*i;
+        area[addr]   = (VAL.value >> 24) & 0xFF;
+        area[addr+1] = (VAL.value >> 16) & 0xFF;
+        area[addr+2] = (VAL.value >> 8) & 0xFF;
+        area[addr+3] = (VAL.value) & 0xFF;
+        if (VAL.marker != 0) {
+            if (!is_static) {
+                backpatch_data(VAL.marker, DYNAMIC_ARRAY_ZA,
+                                   addr);
+            }
+            else {
+                /* We can't use backpatch_data() because that only applies to RAM. Instead we add an entry to staticarray_backpatch_table.
+                   A backpatch entry is five bytes: *_MV followed by the array offset (in static array area). */
+                if (bpatch_trace_setting >= 2)
+                    printf("BP added: MV %d staticarray %04x\n", VAL.marker, addr);
+                ensure_memory_list_available(&staticarray_backpatch_table_memlist, staticarray_backpatch_size+5);
+                staticarray_backpatch_table[staticarray_backpatch_size++] = VAL.marker;
+                staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 24) & 0xFF);
+                staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 16) & 0xFF);
+                staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 8) & 0xFF);
+                staticarray_backpatch_table[staticarray_backpatch_size++] = (addr & 0xFF);
             }
         }
     }
-    else {
-        /*  Array entry i (initial entry has i=0) is set to value j  */
-        
-        if (array_entry_size==1)
-        {   area[area_size+i] = (VAL.value) & 0xFF;
-            
-            if (VAL.marker != 0)
-                error("Entries in byte arrays and strings must be known constants");
-            
-            /*  If the entry is too large for a byte array, issue a warning
-                and truncate the value  */
-            else
-                if (VAL.value >= 256)
-                    warning("Entry in '->', 'string' or 'buffer' array not in range 0 to 255");
-        }
-        else if (array_entry_size==4)
-        {
-            int32 addr = area_size + 4*i;
-            area[addr]   = (VAL.value >> 24) & 0xFF;
-            area[addr+1] = (VAL.value >> 16) & 0xFF;
-            area[addr+2] = (VAL.value >> 8) & 0xFF;
-            area[addr+3] = (VAL.value) & 0xFF;
-            if (VAL.marker != 0) {
-                if (!is_static) {
-                    backpatch_zmachine(VAL.marker, DYNAMIC_ARRAY_ZA,
-                                       addr);
-                }
-                else {
-                    /* We can't use backpatch_zmachine() because that only applies to RAM. Instead we add an entry to staticarray_backpatch_table.
-                       A backpatch entry is five bytes: *_MV followed by the array offset (in static array area). */
-                    if (bpatch_trace_setting >= 2)
-                        printf("BP added: MV %d staticarray %04x\n", VAL.marker, addr);
-                    ensure_memory_list_available(&staticarray_backpatch_table_memlist, staticarray_backpatch_size+5);
-                    staticarray_backpatch_table[staticarray_backpatch_size++] = VAL.marker;
-                    staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 24) & 0xFF);
-                    staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 16) & 0xFF);
-                    staticarray_backpatch_table[staticarray_backpatch_size++] = ((addr >> 8) & 0xFF);
-                    staticarray_backpatch_table[staticarray_backpatch_size++] = (addr & 0xFF);
-                }
-            }
-        }
-        else
-        {
-            error("Somehow created an array of shorts");
-        }
+    else
+    {
+        error("Somehow created an array of shorts");
     }
 }
 
@@ -278,28 +199,6 @@ extern void array_entry(int32 i, int is_static, assembly_operand VAL)
 /*   The "static" keyword (arrays only) places the array in static memory.   */
 /*                                                                           */
 /* ------------------------------------------------------------------------- */
-
-extern void set_variable_value(int i, int32 v)
-{
-    /* This isn't currently called to create a new global, but it has
-       been used that way within living memory. So we call ensure. */
-    ensure_memory_list_available(&global_initial_value_memlist, i+1);
-    set_constant_otv(&global_initial_value[i], v);
-}
-
-extern void ensure_builtin_globals(void)
-{
-    /* A corner case: in v3 ZCODE_COMPACT_GLOBALS mode, we might not
-       have allocated enough globals to hit the "skip ahead 7" point.
-       Adjust the global count to ensure that the built-ins are
-       reserved.
-       In all other cases, this does nothing and can be peacefully
-       ignored. */
-       
-    if (!glulx_mode && ZCODE_COMPACT_GLOBALS && version_number <= 3 && no_globals < 10) {
-        no_globals = 10;
-    }
-}
 
 /*  There are four ways to initialise arrays:                                */
 
@@ -360,22 +259,7 @@ extern void make_global()
     else {
         put_token_back();
     }
-    
-    if (!glulx_mode && ZCODE_COMPACT_GLOBALS && version_number <= 3 && no_globals == 3) {
-        /* Special handling for ZCODE_COMPACT_GLOBALS in z3.
-           Because z3 requires that the first three globals contain
-           location, turns and score, we've let those be user globals.
-           Now we've reached globalv_z_temp_var1, so we skip ahead
-           7. */
-        no_globals += 7;
-    }
 
-    if (!glulx_mode && no_globals == (233 + zcode_user_global_start_no))
-    {   discard_token_location(beginning_debug_location);
-        error("All 233 global variables already declared");
-        panic_mode_error_recovery();
-        return;
-    }
 
     globalnum = no_globals;
     
@@ -464,16 +348,9 @@ extern void make_global()
         return;
     }
     
-    if (!glulx_mode) {
-        if (AO.marker != 0)
-            backpatch_zmachine(AO.marker, DYNAMIC_ARRAY_ZA,
-                2*globalnum);
-    }
-    else {
-        if (AO.marker != 0)
-            backpatch_zmachine(AO.marker, GLOBALVAR_ZA,
-                4*globalnum);
-    }
+    if (AO.marker != 0)
+        backpatch_data(AO.marker, GLOBALVAR_ZA,
+            4*globalnum);
     
     global_initial_value[globalnum] = AO;
     
@@ -648,17 +525,9 @@ extern void make_array()
                 break;
             }
 
-            if (!glulx_mode) {
-                if ((AO.value <= 0) || (AO.value >= 32768))
-                {   error("An array must have between 1 and 32767 entries");
-                    AO.value = 1;
-                }
-            }
-            else {
-                if (AO.value <= 0 || (AO.value & 0x80000000))
-                {   error("An array may not have 0 or fewer entries");
-                    AO.value = 1;
-                }
+            if (AO.value <= 0 || (AO.value & 0x80000000))
+            {   error("An array may not have 0 or fewer entries");
+                AO.value = 1;
             }
 
             {   for (i=0; i<AO.value; i++) array_entry(i, is_static, zero_operand);
@@ -727,28 +596,15 @@ extern void make_array()
                 INITAO(&chars);
                 for (i=0,j=0; token_text[j]!=0; i++,j+=textual_form_length)
                 {
-                    int32 unicode; int zscii;
+                    int32 unicode;
                     unicode = text_to_unicode(token_text+j);
-                    if (glulx_mode)
+                    if (array_entry_size == 1 && (unicode < 0 || unicode >= 256))
                     {
-                        if (array_entry_size == 1 && (unicode < 0 || unicode >= 256))
-                        {
-                            error("Unicode characters beyond Latin-1 cannot be used in a byte array");
-                        }
-                        else
-                        {
-                            chars.value = unicode;
-                        }
+                        error("Unicode characters beyond Latin-1 cannot be used in a byte array");
                     }
-                    else  /* Z-code */
-                    {                          
-                        zscii = unicode_to_zscii(unicode);
-                        if ((zscii != 5) && (zscii < 0x100)) chars.value = zscii;
-                        else
-                        {   unicode_char_error("Character can only be used if declared in \
-advance as part of 'Zcharacter table':", unicode);
-                            chars.value = '?';
-                        }
+                    else
+                    {
+                        chars.value = unicode;
                     }
                     chars.marker = 0;
                     set_constant_ot(&chars);
@@ -865,63 +721,6 @@ extern void init_arrays_vars(void)
     global_initial_value = NULL;
     variables = NULL;
 
-    if (!glulx_mode) {
-        if (ZCODE_COMPACT_GLOBALS == 0) {
-            /* The traditional layout for Z-code globals is that the
-               built-ins are numbered from 255 down to 249. User
-               globals run from 16 to 248. */
-            globalv_z_temp_var1 = 255;
-            globalv_z_temp_var2 = 254;
-            globalv_z_temp_var3 = 253;
-            globalv_z_temp_var4 = 252;
-            globalv_z_self = 251;
-            globalv_z_sender = 250;
-            globalv_z_sw__var = 249;
-            zcode_user_global_start_no = 0;
-            zcode_highest_allowed_global = 249;
-        }
-        else {
-            /* In the compact arrangement, the built-ins are numbered
-               16-22... */
-            zcode_highest_allowed_global = 256;
-            if (version_number > 3) {
-                globalv_z_temp_var1 = 16;
-                globalv_z_temp_var2 = 17;
-                globalv_z_temp_var3 = 18;
-                globalv_z_temp_var4 = 19;
-                globalv_z_self = 20;
-                globalv_z_sender = 21;
-                globalv_z_sw__var = 22;
-                zcode_user_global_start_no = 7;
-            }
-            else {
-                /* ...Except that in version 3, the first three globals are
-                   hard-wired to the status line (displaying the location,
-                   moves, and score). So the built-ins are 19-25;
-                   user globals are 16-18 and then 26+. Yes, it's messy. */
-                globalv_z_temp_var1 = 19;
-                globalv_z_temp_var2 = 20;
-                globalv_z_temp_var3 = 21;
-                globalv_z_temp_var4 = 22;
-                globalv_z_self = 23;
-                globalv_z_sender = 24;
-                globalv_z_sw__var = 25;
-                zcode_user_global_start_no = 0;
-            }
-        }
-    }
-    else {
-        /* These are not used in Glulx. */
-        globalv_z_temp_var1 = -1;
-        globalv_z_temp_var2 = -1;
-        globalv_z_temp_var3 = -1;
-        globalv_z_temp_var4 = -1;
-        globalv_z_self = -1;
-        globalv_z_sender = -1;
-        globalv_z_sw__var = -1;
-        zcode_user_global_start_no = -1;
-        zcode_highest_allowed_global = -1;
-    }
 }
 
 extern void arrays_begin_pass(void)
@@ -929,18 +728,9 @@ extern void arrays_begin_pass(void)
     int ix, totalvar;
     
     no_arrays = 0; 
-    if (!glulx_mode) {
-        no_globals = zcode_user_global_start_no;
-        /* The compiler-defined globals start at 239 and go down...
-           well, they might or might not. We'll just initialize the
-           entire globals list. */
-        totalvar = MAX_ZCODE_GLOBAL_VARS;
-    }
-    else {
-        /* The compiler-defined globals run from 0 to 10. */
-        no_globals = 11;
-        totalvar = no_globals;
-    }
+    /* The compiler-defined globals run from 0 to 10. */
+    no_globals = 11;
+    totalvar = no_globals;
     
     ensure_memory_list_available(&global_initial_value_memlist, totalvar);
     for (ix=0; ix<totalvar; ix++) {
@@ -955,19 +745,6 @@ extern void arrays_begin_pass(void)
     
     dynamic_array_area_size = 0;
 
-    if (!glulx_mode) {
-        int ix;
-        /* This initial segment of dynamic_array_area is never used. It's
-           notionally space for the global variables, but that data is
-           kept in the global_initial_value array. Nonetheless, all the
-           Z-compiler math is set up with the idea that arrays start at
-           WORDSIZE * MAX_ZCODE_GLOBAL_VARS, so we need the blank segment.
-        */
-        dynamic_array_area_size = WORDSIZE * MAX_ZCODE_GLOBAL_VARS;
-        ensure_memory_list_available(&dynamic_array_area_memlist, dynamic_array_area_size);
-        for (ix=0; ix<WORDSIZE * MAX_ZCODE_GLOBAL_VARS; ix++)
-            dynamic_array_area[ix] = 0;
-    }
     
     static_array_area_size = 0;
 }

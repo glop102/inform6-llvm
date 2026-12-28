@@ -19,41 +19,13 @@
 static int in_compilation;    /* set when inside compile() */
 static int no_compilations;   /* number of times we've entered compile() */
 
-int endofpass_flag;      /* set to TRUE when an "end" directive is reached
-                            (the inputs routines insert one into the stream
-                            if necessary)                                    */
-
 /* ------------------------------------------------------------------------- */
 /*   Version control                                                         */
 /* ------------------------------------------------------------------------- */
 
-int version_number,      /* 3 to 8 (Z-code)                                  */
-    instruction_set_number,
-                         /* 3 to 6: versions 7 and 8 use instruction set of
-                            version 5                                        */
-    extend_memory_map;   /* extend using function- and string-offsets        */
-int32 scale_factor,      /* packed address multiplier                        */
-    length_scale_factor; /* length-in-header multiplier                      */
-
 int32 requested_glulx_version; /* version requested via -v switch            */
 int32 final_glulx_version;     /* requested version combined with game
                                   feature requirements                       */
-
-extern void select_version(int vn)
-{   version_number = vn;
-    extend_memory_map = FALSE;
-    if ((version_number==6)||(version_number==7)) extend_memory_map = TRUE;
-
-    scale_factor = 4;
-    if (version_number==3) scale_factor = 2;
-    if (version_number==8) scale_factor = 8;
-
-    length_scale_factor = scale_factor;
-    if ((version_number==6)||(version_number==7)) length_scale_factor = 8;
-
-    instruction_set_number = version_number;
-    if ((version_number==7)||(version_number==8)) instruction_set_number = 5;
-}
 
 static int select_glulx_version(char *str)
 {
@@ -81,11 +53,8 @@ static int select_glulx_version(char *str)
 }
 
 /* ------------------------------------------------------------------------- */
-/*   Target: variables which vary between the Z-machine and Glulx            */
+/*   Layout values                                                           */
 /* ------------------------------------------------------------------------- */
-
-int   WORDSIZE;            /* Size of a machine word: 2 or 4 */
-int32 MAXINTWORD;          /* 0x7FFF or 0x7FFFFFFF */
 
 /* The first property number which is an individual property. The
    eight class-system i-props (create, recreate, ... print_to_array)
@@ -95,93 +64,35 @@ int INDIV_PROP_START;
 
 /* The length of an object, as written in tables.c. It's easier to define
    it here than to repeat the same expression all over the source code.
-   Not used in Z-code. 
 */
 int OBJECT_BYTE_LENGTH;
-/* The total length of a dict entry, in bytes. Not used in Z-code. 
-*/
+/* The total length of a dict entry, in bytes. */
 int DICT_ENTRY_BYTE_LENGTH;
-/* The position in a dict entry that the flag values begin.
-   Not used in Z-code. 
-*/
+/* The position in a dict entry that the flag values begin. */
 int DICT_ENTRY_FLAG_POS;
 
 static void set_compile_variables()
 {
-    /* Set all the compiler's globals, such as WORDSIZE.
-     
-       Most of these are taken from the options module; see
-       apply_compiler_options().
-     
-       Some globals must already be set when this is called: glulx_mode,
-       scale_factor, requested_glulx_version, and a few others. These
-       exceptional cases are handled directly by the switches() routine
-       during option parsing. */
+    /* Set all the compiler's layout globals. Most of these are taken from
+       the options module; see apply_compiler_options(). */
 
-    /* First we set a few values that depend only on glulx_mode. */
-    
-    if (!glulx_mode) {
-        /* Z-machine */
-        WORDSIZE = 2;
-        MAXINTWORD = 0x7FFF;
-
-        MAX_LOCAL_VARIABLES = 16; /* including "sp" */
-    }
-    else {
-        /* Glulx */
-        WORDSIZE = 4;
-        MAXINTWORD = 0x7FFFFFFF;
-        scale_factor = 0; /* It should never even get used in Glulx */
-
-        /* This could really be 120, since the practical limit is the size
-           of local_variables.keywords. But historically it's been 119. */
-        MAX_LOCAL_VARIABLES = 119; /* including "sp" */
-    }
-
-    /* Set all those option variables. */
-  
     apply_compiler_options();
 
     /* Now we do final safety checks on them. */
   
-    if (!glulx_mode) {
-        if (INDIV_PROP_START != 64) {
-            INDIV_PROP_START = 64;
-            fatalerror("You cannot change INDIV_PROP_START in Z-code");
-        }
-        if (DICT_WORD_SIZE != 6) {
-            DICT_WORD_SIZE = 6;
-            fatalerror("You cannot change DICT_WORD_SIZE in Z-code");
-        }
-        if (DICT_CHAR_SIZE != 1) {
-            DICT_CHAR_SIZE = 1;
-            fatalerror("You cannot change DICT_CHAR_SIZE in Z-code");
-        }
-        if (NUM_ATTR_BYTES != 6) {
-            NUM_ATTR_BYTES = 6;
-            fatalerror("You cannot change NUM_ATTR_BYTES in Z-code");
-        }
-    }
-    else {
-        if (INDIV_PROP_START < 256) {
-            INDIV_PROP_START = 256;
-            warning_fmt("INDIV_PROP_START should be at least 256 in Glulx; setting to %d", INDIV_PROP_START);
-        }
-
-        if (NUM_ATTR_BYTES % 4 != 3) {
-            NUM_ATTR_BYTES += (3 - (NUM_ATTR_BYTES % 4)); 
-            warning_fmt("NUM_ATTR_BYTES must be a multiple of four, plus three; increasing to %d", NUM_ATTR_BYTES);
-        }
-
-        if (DICT_CHAR_SIZE != 1 && DICT_CHAR_SIZE != 4) {
-            DICT_CHAR_SIZE = 4;
-            warning_fmt("DICT_CHAR_SIZE must be either 1 or 4; setting to %d", DICT_CHAR_SIZE);
-        }
+    if (INDIV_PROP_START < 256) {
+        INDIV_PROP_START = 256;
+        warning_fmt("INDIV_PROP_START should be at least 256 in Glulx; setting to %d", INDIV_PROP_START);
     }
 
-    if (MAX_LOCAL_VARIABLES > MAX_KEYWORD_GROUP_SIZE) {
-        compiler_error("MAX_LOCAL_VARIABLES cannot exceed MAX_KEYWORD_GROUP_SIZE");
-        MAX_LOCAL_VARIABLES = MAX_KEYWORD_GROUP_SIZE;
+    if (NUM_ATTR_BYTES % 4 != 3) {
+        NUM_ATTR_BYTES += (3 - (NUM_ATTR_BYTES % 4)); 
+        warning_fmt("NUM_ATTR_BYTES must be a multiple of four, plus three; increasing to %d", NUM_ATTR_BYTES);
+    }
+
+    if (DICT_CHAR_SIZE != 1 && DICT_CHAR_SIZE != 4) {
+        DICT_CHAR_SIZE = 4;
+        warning_fmt("DICT_CHAR_SIZE must be either 1 or 4; setting to %d", DICT_CHAR_SIZE);
     }
 
     if (NUM_ATTR_BYTES > MAX_NUM_ATTR_BYTES) {
@@ -194,46 +105,18 @@ static void set_compile_variables()
 
     /* Set up a few more variables that depend on the above values */
 
-    if (!glulx_mode) {
-        /* Z-machine */
-        DICT_WORD_BYTES = DICT_WORD_SIZE;
-        OBJECT_BYTE_LENGTH = 0;
-        DICT_ENTRY_BYTE_LENGTH = ((version_number==3)?7:9) - (ZCODE_LESS_DICT_DATA?1:0);
-        DICT_ENTRY_FLAG_POS = 0;
+    /* Glulx */
+    OBJECT_BYTE_LENGTH = (1 + (NUM_ATTR_BYTES) + 6*4 + (GLULX_OBJECT_EXT_BYTES));
+    DICT_WORD_BYTES = DICT_WORD_SIZE*DICT_CHAR_SIZE;
+    if (DICT_CHAR_SIZE == 1) {
+        DICT_ENTRY_BYTE_LENGTH = (7+DICT_WORD_BYTES);
+        DICT_ENTRY_FLAG_POS = (1+DICT_WORD_BYTES);
     }
     else {
-        /* Glulx */
-        OBJECT_BYTE_LENGTH = (1 + (NUM_ATTR_BYTES) + 6*4 + (GLULX_OBJECT_EXT_BYTES));
-        DICT_WORD_BYTES = DICT_WORD_SIZE*DICT_CHAR_SIZE;
-        if (DICT_CHAR_SIZE == 1) {
-            DICT_ENTRY_BYTE_LENGTH = (7+DICT_WORD_BYTES);
-            DICT_ENTRY_FLAG_POS = (1+DICT_WORD_BYTES);
-        }
-        else {
-            DICT_ENTRY_BYTE_LENGTH = (12+DICT_WORD_BYTES);
-            DICT_ENTRY_FLAG_POS = (4+DICT_WORD_BYTES);
-        }
+        DICT_ENTRY_BYTE_LENGTH = (12+DICT_WORD_BYTES);
+        DICT_ENTRY_FLAG_POS = (4+DICT_WORD_BYTES);
     }
 
-    if (!glulx_mode) {
-        /* Z-machine */
-        /* The Z-machine's 96 abbreviations are used for these two purposes.
-           Make sure they are set consistently. If exactly one has been
-           set non-default, set the other to match. */
-        if (MAX_DYNAMIC_STRINGS == 32 && MAX_ABBREVS != 64) {
-            MAX_DYNAMIC_STRINGS = 96 - MAX_ABBREVS;
-        }
-        if (MAX_ABBREVS == 64 && MAX_DYNAMIC_STRINGS != 32) {
-            MAX_ABBREVS = 96 - MAX_DYNAMIC_STRINGS;
-        }
-        if (MAX_ABBREVS + MAX_DYNAMIC_STRINGS != 96
-            || MAX_ABBREVS < 0
-            || MAX_DYNAMIC_STRINGS < 0) {
-            warning("MAX_ABBREVS plus MAX_DYNAMIC_STRINGS must be 96 in Z-code; resetting both");
-            MAX_DYNAMIC_STRINGS = 32;
-            MAX_ABBREVS = 64;
-        }
-    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -266,15 +149,12 @@ int concise_switch,                 /* -c */
     transcript_switch,              /* -r */
     statistics_switch,              /* $!STATS, -s */
     optimise_switch,                /* -u */
-    version_set_switch,             /* -v */
     nowarnings_switch,              /* -w */
     errorwarnings_switch,           /* -w2 */
     hash_switch,                    /* -x */
     memory_map_setting,             /* $!MAP, -z */
-    oddeven_packing_switch,         /* -B */
     define_DEBUG_switch,            /* -D */
-    runtime_error_checking_switch,  /* -S */
-    define_INFIX_switch;            /* -X */
+    runtime_error_checking_switch;   /* -S */
 #ifdef ARC_THROWBACK
 int throwback_switch;               /* -T */
 #endif
@@ -299,14 +179,11 @@ int character_set_setting,          /* set by -C0 through -C9 */
     files_trace_setting,            /* $!FILES */
     list_verbs_setting,             /* $!VERBS */
     list_dict_setting,              /* $!DICT */
-    list_unicode_setting,           /* $!UNICODE */
     list_objects_setting,           /* $!OBJECTS */
     list_symbols_setting,           /* $!SYMBOLS */
     store_the_text;                 /* when set, record game text to a chunk
                                        of memory (used by -u) */
-static int r_e_c_s_set;             /* has -S been explicitly set? */
 
-int glulx_mode;                     /* -G */
 
 static void reset_switch_settings(void)
 {   asm_trace_setting = 0;
@@ -316,7 +193,6 @@ static void reset_switch_settings(void)
     symdef_trace_setting = 0;
     list_verbs_setting = 0;
     list_dict_setting = 0;
-    list_unicode_setting = 0;
     list_objects_setting = 0;
     list_symbols_setting = 0;
 
@@ -338,19 +214,15 @@ static void reset_switch_settings(void)
     statistics_switch = FALSE;
     optimise_switch = FALSE;
     optabbrevs_trace_setting = 0;
-    version_set_switch = FALSE;
     nowarnings_switch = FALSE;
     errorwarnings_switch = FALSE;
     hash_switch = FALSE;
     memory_map_setting = 0;
-    oddeven_packing_switch = FALSE;
     define_DEBUG_switch = FALSE;
 #ifdef ARC_THROWBACK
     throwback_switch = FALSE;
 #endif
     runtime_error_checking_switch = TRUE;
-    r_e_c_s_set = FALSE;
-    define_INFIX_switch = FALSE;
 #ifdef ARCHIMEDES
     riscos_file_type_format = 0;
 #endif
@@ -360,7 +232,6 @@ static void reset_switch_settings(void)
     character_set_unicode = FALSE;
 
     compression_switch = TRUE;
-    glulx_mode = FALSE;
     requested_glulx_version = 0;
     final_glulx_version = 0;
 
@@ -414,14 +285,12 @@ static void begin_pass(void)
     arrays_begin_pass();
     asm_begin_pass();
     bpatch_begin_pass();
-    chars_begin_pass();
     directs_begin_pass();
     errors_begin_pass();
     expressc_begin_pass();
     expressp_begin_pass();
     files_begin_pass();
 
-    endofpass_flag = FALSE;
     expr_trace_level = expr_trace_setting;
     asm_trace_level = asm_trace_setting;
     tokens_trace_level = tokens_trace_setting;
@@ -459,7 +328,6 @@ extern void allocate_arrays(void)
     arrays_allocate_arrays();
     asm_allocate_arrays();
     bpatch_allocate_arrays();
-    chars_allocate_arrays();
     directs_allocate_arrays();
     errors_allocate_arrays();
     expressc_allocate_arrays();
@@ -487,7 +355,6 @@ extern void free_arrays(void)
     arrays_free_arrays();
     asm_free_arrays();
     bpatch_free_arrays();
-    chars_free_arrays();
     directs_free_arrays();
     errors_free_arrays();
     expressc_free_arrays();
@@ -836,19 +703,7 @@ extern void translate_out_filename(char *new_name, char *old_name)
 
     prefix_path = NULL;
     
-    if (!glulx_mode) {
-        switch(version_number)
-        {   case 3: extension = Code_Extension;   break;
-            case 4: extension = V4Code_Extension; break;
-            case 5: extension = V5Code_Extension; break;
-            case 6: extension = V6Code_Extension; break;
-            case 7: extension = V7Code_Extension; break;
-            case 8: extension = V8Code_Extension; break;
-        }
-    }
-    else {
-        extension = GlulxCode_Extension;
-    }
+    extension = GlulxCode_Extension;
     if (Code_Path[0]!=0) prefix_path = Code_Path;
 
 #ifdef FILE_EXTENSIONS
@@ -945,11 +800,9 @@ Inform translates plain filenames (such as \"xyzzy\") into full pathnames\n\
     printf("3. The following file extensions are added:\n\n\
       Source code:     %s\n\
       Include files:   %s\n\
-      Story files:     %s (Version 3), %s (v4), %s (v5, the default),\n\
-                       %s (v6), %s (v7), %s (v8), %s (Glulx)\n\n",
+      Story files:     %s\n\n",
       Source_Extension, Include_Extension,
-      Code_Extension, V4Code_Extension, V5Code_Extension, V6Code_Extension,
-      V7Code_Extension, V8Code_Extension, GlulxCode_Extension);
+      GlulxCode_Extension);
     printf("\
    except that any extension you give (on the command line or in a filename\n\
    used in a program) will override these.  If you give the null extension\n\
@@ -1036,7 +889,6 @@ static void run_pass(void)
 
     parse_program(NULL);
 
-    ensure_builtin_globals();
     find_the_actions(TRUE);
     issue_unused_warnings();
     compile_veneer();
@@ -1137,12 +989,6 @@ static int compile(int number_of_files_specified, char *file1, char *file2)
 
     set_compile_variables();
 
-    if (define_INFIX_switch && glulx_mode) {
-        printf("Infix (-X) facilities are not available in Glulx: \
-disabling -X switch\n");
-        define_INFIX_switch = FALSE;
-    }
-
     TIMEVALUE_NOW(&time_start);
     
     no_compilations++;
@@ -1209,8 +1055,7 @@ disabling -X switch\n");
 static void cli_print_help(int help_level)
 {
     printf(
-"\nThis program is a compiler of Infocom format (also called \"Z-machine\")\n\
-story files, as well as \"Glulx\" story files:\n\
+"\nThis program is a compiler of Glulx story files:\n\
 Copyright (c) Graham Nelson 1993 - 2025.\n\n");
 
    /* For people typing just "inform", a summary only: */
@@ -1310,19 +1155,13 @@ One or more words can be supplied as \"commands\". These may be:\n\n\
 
     printf("\
   u   work out most useful abbreviations (very very slowly)\n\
-  v3  compile to version-3 (\"Standard\"/\"ZIP\") story file\n\
-  v4  compile to version-4 (\"Plus\"/\"EZIP\") story file\n\
-  v5  compile to version-5 (\"Advanced\"/\"XZIP\") story file: the default\n\
-  v6  compile to version-6 (graphical/\"YZIP\") story file\n\
-  v7  compile to version-7 (expanded \"Advanced\") story file\n\
-  v8  compile to version-8 (expanded \"Advanced\") story file\n\
+  vX.Y.Z  compile for Glulx version X.Y.Z\n\
   w   disable warning messages\n\
   w2  treat warning messages as errors\n\
   x   print # for every 100 lines compiled\n\
   z   print memory map of the virtual machine\n\n");
 
     printf("\
-  B   use big memory model (for large V6/V7 files)\n\
   C0  text character set is plain ASCII only\n\
   Cu  text character set is UTF-8\n\
   Cn  text character set is ISO 8859-n (n = 1 to 9)\n\
@@ -1335,7 +1174,7 @@ One or more words can be supplied as \"commands\". These may be:\n\n\
         (error_format==1)?" (current setting)":"");
     printf("  E2  Macintosh MPW-style error messages%s\n",
         (error_format==2)?" (current setting)":"");
-    printf("  G   compile a Glulx game file\n");
+    printf("  G   compile a Glulx game file (always on)\n");
     printf("  H   use Huffman encoding to compress Glulx strings\n");
 
 #ifdef ARCHIMEDES
@@ -1348,8 +1187,6 @@ One or more words can be supplied as \"commands\". These may be:\n\n\
     printf("  T   enable throwback of errors in the DDE\n");
 #endif
     printf("  V   print the version and date of this program\n");
-    printf("  Wn  header extension table is at least n words (n = 3 to 99)\n");
-    printf("  X   compile with INFIX debugging facilities present\n");
     printf("\n");
 }
 
@@ -1422,23 +1259,12 @@ extern void switches(char *p, int cmode)
                       break;
                   }
                   optimise_switch = state; break;
-        case 'v': if (glulx_mode) { s = select_glulx_version(p+i+1)+1; break; }
-                  if ((cmode==0) && (version_set_switch)) { s=2; break; }
-                  version_set_switch = TRUE; s=2;
-                  switch(p[i+1])
-                  {   case '3': select_version(3); break;
-                      case '4': select_version(4); break;
-                      case '5': select_version(5); break;
-                      case '6': select_version(6); break;
-                      case '7': select_version(7); break;
-                      case '8': select_version(8); break;
-                      default:  printf("-v must be followed by 3 to 8\n");
-                                version_set_switch=0; s=1;
-                                break;
-                  }
-                  if ((version_number < 5) && (r_e_c_s_set == FALSE))
-                      runtime_error_checking_switch = FALSE;
-                  break;
+        case 'v': if (p[i+1] >= '3' && p[i+1] <= '8'
+                      && p[i+2] != '.' && !isdigit((uchar)p[i+2]))
+                      fatalerror("Z-machine versions (-v3 to -v8) are not \
+supported: only Glulx story files can be compiled. Write a Glulx version \
+as -vX.Y.Z");
+                  s = select_glulx_version(p+i+1)+1; break;
         case 'w': if (p[i+1] == '2') {
                       s=2;
                       errorwarnings_switch = state;
@@ -1449,7 +1275,6 @@ extern void switches(char *p, int cmode)
                   break;
         case 'x': hash_switch = state; break;
         case 'z': memory_map_setting = (state ? 1 : 0); break;
-        case 'B': oddeven_packing_switch = state; break;
         case 'C': s=2;
                   if (p[i+1] == 'u') {
                       character_set_unicode = TRUE;
@@ -1487,26 +1312,21 @@ extern void switches(char *p, int cmode)
 #ifdef ARC_THROWBACK
         case 'T': throwback_switch = state; break;
 #endif
-        case 'S': runtime_error_checking_switch = state;
-                  r_e_c_s_set = TRUE; break;
-        case 'G': if (cmode == 0)
-                      error("The switch '-G' can't be set with 'Switches'");
-                  else if (version_set_switch)
-                      error("The '-G' switch cannot follow the '-v' switch");
-                  else
-                      glulx_mode = state;
+        case 'S': runtime_error_checking_switch = state; break;
+        case 'G': /* Glulx is the only target. */
+                  if (!state)
+                      fatalerror("-~G is not supported: only Glulx story \
+files can be compiled");
                   break;
         case 'H': compression_switch = state; break;
         case 'V': exit(0); break;
-        case 'W': if ((p[i+1]>='0') && (p[i+1]<='9'))
-                  {   s=2; ZCODE_HEADER_EXT_WORDS = p[i+1]-'0';
-                      if ((p[i+2]>='0') && (p[i+2]<='9'))
-                      {   s=3; ZCODE_HEADER_EXT_WORDS *= 10;
-                          ZCODE_HEADER_EXT_WORDS += p[i+2]-'0';
-                      }
-                  }
+        case 'W': while (isdigit((uchar)p[i+s])) s++;
+                  /* Fall through */
+        case 'B':
+        case 'X': if (!nowarnings_switch)
+                      printf("The switch \"-%c\" applies only to the \
+Z-machine and is ignored.\n", p[i]);
                   break;
-        case 'X': define_INFIX_switch = state; break;
         default:
           printf("Switch \"-%c\" unknown (try \"inform -h2\" for the list)\n",
               p[i]);
@@ -1979,7 +1799,7 @@ static int sub_main(int argc, char **argv)
 
     prepare_compiler_options();
     set_default_paths();
-    reset_switch_settings(); select_version(5);
+    reset_switch_settings();
 
     in_compilation = FALSE;
     no_compilations = 0;

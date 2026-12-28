@@ -12,18 +12,9 @@
 /* ------------------------------------------------------------------------- */
 /*   Grammar version.                                                        */
 /* ------------------------------------------------------------------------- */
-/* The grammar version is handled in a somewhat messy way. It can be:
-     1 for pre-Inform 6.06 table format
-     2 for modern Inform format
-     3 for alternate more-compact format.
-     
-   The default is 1 for Z-code (for backwards compatibility), 2 for Glulx.
-   This can be altered by the $GRAMMAR_VERSION compiler setting, or during
-   compilation by a "Constant Grammar__Version" directive. (Note double
-   underscore.)
-
-   Typically the library has a "Constant Grammar__Version 2;" line to
-   ensure we get the modern version for both VMs.
+/* The only supported grammar version is 2, the modern Inform format. A
+   source file may still request it, by "Constant Grammar__Version 2" or
+   the $GRAMMAR_VERSION compiler setting; any other value is an error.
 
    Note also the $GRAMMAR_META_FLAG setting, which lets us indicate
    which actions are meta, rather than relying on dict word flags.
@@ -56,19 +47,6 @@ int no_actions,                        /* Number of actions made so far      */
 int any_action_symbols;            /* Have we evaluated action-name symbols? */
 
 /* ------------------------------------------------------------------------- */
-/*   Adjectives.  (The term "adjective" is traditional; they are mainly      */
-/*                prepositions, such as "onto".)                             */
-/* ------------------------------------------------------------------------- */
-/*   Arrays defined below:                                                   */
-/*                                                                           */
-/*    int32 adjectives[n]                 Byte address of dictionary entry   */
-/*                                        for the nth adjective              */
-/*    dict_word adjective_sort_code[n]    Dictionary sort code of nth adj    */
-/* ------------------------------------------------------------------------- */
-
-int no_adjectives;                     /* Number of adjectives made so far   */
-
-/* ------------------------------------------------------------------------- */
 /*   Verbs.  Note that Inform-verbs are not quite the same as English verbs: */
 /*           for example the English verbs "take" and "drop" both normally   */
 /*           correspond in a game's dictionary to the same Inform verb.  An  */
@@ -83,12 +61,9 @@ int no_adjectives;                     /* Number of adjectives made so far   */
 /*    verbt Inform_verbs[n]               The n-th grammar line sequence:    */
 /*                                        see "header.h" for the definition  */
 /*                                        of the typedef struct verbt        */
-/*    int32 grammar_token_routine[n]      The byte offset from start of code */
-/*                                        area of the n-th one               */
 /* ------------------------------------------------------------------------- */
 
-int no_Inform_verbs,                   /* Number of Inform-verbs made so far */
-    no_grammar_token_routines;         /* Number of routines given in tokens */
+int no_Inform_verbs;                   /* Number of Inform-verbs made so far */
 
 /* ------------------------------------------------------------------------- */
 /*   We keep a list of English verb-words known (e.g. "take" or "eat") and   */
@@ -123,8 +98,6 @@ int      no_grammar_lines, no_grammar_tokens;
 
 actioninfo *actions; /* Allocated to no_actions */
 memory_list actions_memlist;
-int32   *grammar_token_routine; /* Allocated to no_grammar_token_routines */
-static memory_list grammar_token_routine_memlist;
 
 /* Deferred lowering: a GV2 grammar token bakes a routine's address into
    grammar_lines[] while parsing, before that routine has been addressed.
@@ -167,12 +140,6 @@ extern void grammar_backpatch_routines(void)
 actionsort *sorted_actions; /* only used if GRAMMAR_META_FLAG */
 int no_meta_actions; /* only used if GRAMMAR_META_FLAG */
 
-int32   *adjectives; /* Allocated to no_adjectives */
-static memory_list adjectives_memlist;
-
-static uchar *adjective_sort_code; /* Allocated to no_adjectives*DICT_WORD_BYTES, except it's sometimes no_adjectives+1 because we can bump it tentatively */
-static memory_list adjective_sort_code_memlist;
-
 static memory_list action_symname_memlist; /* Used for temporary symbols */
 
 /* ------------------------------------------------------------------------- */
@@ -187,17 +154,9 @@ static memory_list action_symname_memlist; /* Used for temporary symbols */
 */
 void set_grammar_version(int val)
 {
-    if (!glulx_mode) {
-        if (val != 1 && val != 2 && val != 3) {
-            error("Z-code only supports grammar version 1, 2, or 3.");
-            return;
-        }
-    }
-    else {
-        if (val != 2) {
-            error("Glulx only supports grammar version 2.");
-            return;
-        }
+    if (val != 2) {
+        error("Glulx only supports grammar version 2.");
+        return;
     }
     
     grammar_version_number = val;
@@ -287,118 +246,24 @@ int set_grammar_option_constant(int optnum, assembly_operand AO)
 
 static void print_verbs_by_number(int num);
 
-static void list_grammar_line_v1(int mark)
-{
-    int action, actsym;
-    int ix, len;
-    char *str;
-
-    /* There is no GV1 for Glulx. */
-    if (glulx_mode)
-        return;
-    
-    action = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
-    mark += 2;
-    
-    printf("  *");
-    while (grammar_lines[mark] != 15) {
-        uchar tok = grammar_lines[mark];
-        mark += 3;
-        
-        switch (tok) {
-        case 0:
-            printf(" noun");
-            break;
-        case 1:
-            printf(" held");
-            break;
-        case 2:
-            printf(" multi");
-            break;
-        case 3:
-            printf(" multiheld");
-            break;
-        case 4:
-            printf(" multiexcept");
-            break;
-        case 5:
-            printf(" multiinside");
-            break;
-        case 6:
-            printf(" creature");
-            break;
-        case 7:
-            printf(" special");
-            break;
-        case 8:
-            printf(" number");
-            break;
-        default:
-            if (tok >= 16 && tok < 48) {
-                printf(" noun=%d", tok-16);
-            }
-            else if (tok >= 48 && tok < 80) {
-                printf(" routine=%d", tok-48);
-            }
-            else if (tok >= 80 && tok < 128) {
-                printf(" scope=%d", tok-80);
-            }
-            else if (tok >= 128 && tok < 160) {
-                printf(" attr=%d", tok-128);
-            }
-            else if (tok >= 160) {
-                printf(" prep=%d", tok);
-            }
-            else {
-                printf(" ???");
-            }
-        }
-    }
-
-    printf(" -> ");
-    actsym = actions[action].symbol;
-    str = (symbols[actsym].name);
-    len = strlen(str) - 3;   /* remove "__A" */
-    for (ix=0; ix<len; ix++) putchar(str[ix]);
-    if (actions[action].meta) printf(" (meta)");
-    printf("\n");
-}
-
 static void list_grammar_line_v2(int mark)
 {
     int action, flags, actsym;
     int ix, len;
     char *str;
     
-    if (!glulx_mode) {
-        action = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
-        flags = (action & 0x400);
-        action &= 0x3FF;
-        mark += 2;
-    }
-    else {
-        action = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
-        mark += 2;
-        flags = grammar_lines[mark++];
-    }
+    action = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
+    mark += 2;
+    flags = grammar_lines[mark++];
     
     printf("  *");
     while (grammar_lines[mark] != 15) {
         int toktype, tokdat, tokalt;
-        if (!glulx_mode) {
-            toktype = grammar_lines[mark] & 0x0F;
-            tokalt = (grammar_lines[mark] >> 4) & 0x03;
-            mark += 1;
-            tokdat = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
-            mark += 2;
-        }
-        else {
-            toktype = grammar_lines[mark] & 0x0F;
-            tokalt = (grammar_lines[mark] >> 4) & 0x03;
-            mark += 1;
-            tokdat = (grammar_lines[mark] << 24) | (grammar_lines[mark+1] << 16) | (grammar_lines[mark+2] << 8) | (grammar_lines[mark+3]);
-            mark += 4;
-        }
+        toktype = grammar_lines[mark] & 0x0F;
+        tokalt = (grammar_lines[mark] >> 4) & 0x03;
+        mark += 1;
+        tokdat = (grammar_lines[mark] << 24) | (grammar_lines[mark+1] << 16) | (grammar_lines[mark+2] << 8) | (grammar_lines[mark+3]);
+        mark += 4;
 
         if (tokalt == 3 || tokalt == 1)
             printf(" /");
@@ -451,82 +316,6 @@ static void list_grammar_line_v2(int mark)
     printf("\n");
 }
 
-static void list_grammar_line_v3(int mark)
-{
-    int action, flags, actsym, tokcount;
-    int ix, len, tx;
-    char *str;
-    
-    /* There is no GV3 for Glulx. */
-    if (glulx_mode)
-        return;
-    
-    action = (grammar_lines[mark] << 8) | (grammar_lines[mark+1]);
-    flags = (action & 0x400);
-    tokcount = (action >> 11) & 0x1F;
-    action &= 0x3FF;
-    mark += 2;
-    
-    printf("  *");
-    for (tx=0; tx<tokcount; tx++) {
-        int toktype, tokdat, tokalt;
-        toktype = grammar_lines[mark] & 0x0F;
-        tokalt = (grammar_lines[mark] >> 4) & 0x03;
-        mark += 1;
-        tokdat = grammar_lines[mark];
-        mark += 1;
-
-        if (tokalt == 3 || tokalt == 1)
-            printf(" /");
-                
-        switch (toktype) {
-        case 1:
-            switch (tokdat) {
-            case 0: printf(" noun"); break;
-            case 1: printf(" held"); break;
-            case 2: printf(" multi"); break;
-            case 3: printf(" multiheld"); break;
-            case 4: printf(" multiexcept"); break;
-            case 5: printf(" multiinside"); break;
-            case 6: printf(" creature"); break;
-            case 7: printf(" special"); break;
-            case 8: printf(" number"); break;
-            case 9: printf(" topic"); break;
-            default: printf(" ???"); break;
-            }
-            break;
-        case 2:
-            printf(" '");
-            print_dict_word(adjectives[tokdat]);
-            printf("'");
-            break;
-        case 3:
-            printf(" noun=%d", tokdat);
-            break;
-        case 4:
-            printf(" attr=%d", tokdat);
-            break;
-        case 5:
-            printf(" scope=%d", tokdat);
-            break;
-        case 6:
-            printf(" routine=%d", tokdat);
-            break;
-        default:
-            printf(" ???%d:%d", toktype, tokdat);
-            break;
-        }
-    }
-    printf(" -> ");
-    actsym = actions[action].symbol;
-    str = (symbols[actsym].name);
-    len = strlen(str) - 3;   /* remove "__A" */
-    for (ix=0; ix<len; ix++) putchar(str[ix]);
-    if (actions[action].meta) printf(" (meta)");
-    if (flags) printf(" (reversed)");
-    printf("\n");
-}
-
 extern void list_verb_table(void)
 {
     int verb, lx;
@@ -537,17 +326,7 @@ extern void list_verb_table(void)
         printf("\n");
         for (lx=0; lx<Inform_verbs[verb].lines; lx++) {
             int mark = Inform_verbs[verb].l[lx];
-            switch (grammar_version_number) {
-            case 1:
-                list_grammar_line_v1(mark);
-                break;
-            case 2:
-                list_grammar_line_v2(mark);
-                break;
-            case 3:
-                list_grammar_line_v3(mark);
-                break;
-            }
+            list_grammar_line_v2(mark);
         }
     }
 }
@@ -586,16 +365,11 @@ static void new_action(char *b, int c)
 }
 
 /* Note that fake actions are numbered from a high base point upwards;
-   real actions are numbered from 0 upward in GV2/3.                         */
+   real actions are numbered from 0 upward.                                  */
 
 extern int lowest_fake_action(void)
 {
-    if (grammar_version_number == 1)
-        return 256;
-    else if (grammar_version_number == 2)
-        return 4096;
-    else if (grammar_version_number == 3)
-        return 4096;
+    return 4096;
     compiler_error("invalid grammar version");
     return 0;
 }
@@ -669,10 +443,7 @@ extern assembly_operand action_of_name(char *name)
     if (symbols[j].type == FAKE_ACTION_T)
     {   INITAO(&AO);
         AO.value = symbols[j].value;
-        if (!glulx_mode)
-            AO.type = LONG_CONSTANT_OT;
-        else
-            set_constant_ot(&AO);
+        set_constant_ot(&AO);
         symbols[j].flags |= USED_SFLAG;
         return AO;
     }
@@ -680,19 +451,8 @@ extern assembly_operand action_of_name(char *name)
     if (symbols[j].flags & UNKNOWN_SFLAG)
     {
         if (no_actions >= lowest_fake_action()) {
-            if (grammar_version_number == 1) {
-                error_named("Cannot create action (grammar version 1 is limited to 256):", name);
-            }
-            else {
-                /* Note that we'll never reach this limit in Z-code (see below), but it still applies in Glulx because we run into the fake action values. */
-                error_named("Cannot create action (grammar is limited to 4096):", name);
-            }
-            INITAO(&AO);
-            return AO;
-        }
-        if (!glulx_mode && no_actions >= 1024) {
-            /* Z grammar tokens store the action number in a 10-bit field, so we have this additional limit. */
-            error_named("Cannot create action (Z-machine grammar is limited to 1024):", name);
+            /* Beyond this we would run into the fake action values. */
+            error_named("Cannot create action (grammar is limited to 4096):", name);
             INITAO(&AO);
             return AO;
         }
@@ -712,13 +472,7 @@ extern assembly_operand action_of_name(char *name)
     INITAO(&AO);
     AO.value = symbols[j].value;
     AO.marker = ACTION_MV;
-    if (!glulx_mode) {
-        AO.type = SHORT_CONSTANT_OT;
-        if (symbols[j].value >= 256) AO.type = LONG_CONSTANT_OT;
-    }
-    else {
-        AO.type = CONSTANT_OT;
-    }
+    AO.type = CONSTANT_OT;
     return AO;
 }
 
@@ -765,95 +519,9 @@ extern void find_the_actions(int report_errors)
 /*   Adjectives.                                                             */
 /* ------------------------------------------------------------------------- */
 
-static int make_adjective_v1(char *English_word)
-{
-    /*  Returns adjective number of the English word supplied, creating
-        a new adjective number if need be.
-
-        Note that (partly for historical reasons) adjectives are numbered
-        from 0xff downwards.  (And partly to make them stand out as tokens.)
-
-        This routine is used only in grammar version 1: the corresponding
-        table is left empty in GV2. For GV3, see below.                      */
-
-    uchar *new_sort_code;
-    int i; 
-
-    if (no_adjectives >= 255) {
-        error("Grammar version 1 cannot support more than 255 prepositions");
-        return 0;
-    }
-    if (ZCODE_LESS_DICT_DATA && !glulx_mode) {
-        /* We need to use #dict_par3 for the preposition number. */
-        error("Grammar version 1 cannot be used with ZCODE_LESS_DICT_DATA");
-        return 0;
-    }
-
-    /* Allocate the extra space even though we might not need it. We'll use
-       the prospective new adjective_sort_code slot as a workspace. */
-    ensure_memory_list_available(&adjectives_memlist, no_adjectives+1);
-    ensure_memory_list_available(&adjective_sort_code_memlist, (no_adjectives+1) * DICT_WORD_BYTES);
-
-    new_sort_code = adjective_sort_code+no_adjectives*DICT_WORD_BYTES;
-    dictionary_prepare(English_word, new_sort_code);
-    for (i=0; i<no_adjectives; i++)
-        if (compare_sorts(new_sort_code,
-            adjective_sort_code+i*DICT_WORD_BYTES) == 0)
-                return(0xff-i);
-    adjectives[no_adjectives]
-        = dictionary_add(English_word,PREP_DFLAG,0,0xff-no_adjectives);
-    return(0xff-no_adjectives++);
-}
-
-static int make_adjective_v3(char* English_word)
-{
-    /*  Returns adjective number of the English word supplied, creating
-        a new adjective number if need be.
-
-        Adjectives are numbered from 0 upwards.
- 
-        This routine is used only in grammar version 3.
-    */
-
-    int l;
-    int32 dict_address;
-
-    if (no_adjectives >= 255) {
-        error("Grammar version 3 cannot support more than 255 prepositions");
-        return 0;
-    }
-
-    dict_address = dictionary_add(English_word, PREP_DFLAG, 0, 0);
-    for (l = 0; l < no_adjectives; l++)
-        if (adjectives[l] == dict_address)
-            return l;
-
-    ensure_memory_list_available(&adjectives_memlist, no_adjectives + 1);
-
-    adjectives[no_adjectives] = dict_address;
-    return(no_adjectives++);
-}
-
-
 /* ------------------------------------------------------------------------- */
 /*   Parsing routines.                                                       */
 /* ------------------------------------------------------------------------- */
-
-static int make_parsing_routine(int32 routine_address)
-{
-    /*  This routine is used only in grammar version 1 and 3: the
-        corresponding table is left empty in GV2.                            */
-
-    int l;
-    for (l=0; l<no_grammar_token_routines; l++)
-        if (grammar_token_routine[l] == routine_address)
-            return l;
-
-    ensure_memory_list_available(&grammar_token_routine_memlist, no_grammar_token_routines+1);
-    
-    grammar_token_routine[no_grammar_token_routines] = routine_address;
-    return(no_grammar_token_routines++);
-}
 
 /* ------------------------------------------------------------------------- */
 /*   The English-verb list.                                                  */
@@ -1005,20 +673,13 @@ static int grammar_line(int verbnum, int allmeta, int line)
                 <action : word>
                 <token 1> ... <token n> <ENDIT>
 
-        where <ENDIT> is the byte 15, and each <token> is 2 or 3 bytes
+        where <ENDIT> is the byte 15, and each <token> is 5 bytes
         long. The action word contains the action number (bottom 10 bits)
         and the "reverse" flag (bit 10).
 
         The token format is:
 
-                <bytecode> 00    00     [GV1]
-                <bytecode> <dat> <dat>  [GV2]
-                <bytecode> <dat>        [GV3]
-
-        If grammar_version_number is 3, we omit the <ENDIT> and instead
-        encode the token count in the top 5 bits of the action word.
-        Also, tokens only have one byte of data; we store adjective
-        and parsing routine index numbers instead of addresses.
+                <bytecode> <dat> <dat> <dat> <dat>
 
         Return TRUE if grammar continues after the line, FALSE if the
         directive comes to an end.                                           */
@@ -1046,14 +707,8 @@ static int grammar_line(int verbnum, int allmeta, int line)
     ensure_grammar_lines_available(verbnum, line+1);
     Inform_verbs[verbnum].l[line] = mark;
 
-    if (!glulx_mode) {
-        mark = mark + 2;
-        TOKEN_SIZE = (grammar_version_number == 3) ? 2 : 3;
-    }
-    else {
-        mark = mark + 3;
-        TOKEN_SIZE = 5;
-    }
+    mark = mark + 3;
+    TOKEN_SIZE = 5;
     ensure_memory_list_available(&grammar_lines_memlist, mark);
 
     grammar_token = 0; last_was_slash = TRUE; slash_mode = FALSE;
@@ -1076,8 +731,7 @@ static int grammar_line(int verbnum, int allmeta, int line)
 
         if (!last_was_slash) slash_mode = FALSE;
         if ((token_type == SEP_TT) && (token_value == DIVIDE_SEP))
-        {   if (grammar_version_number == 1)
-                error("'/' can only be used with grammar version 2 or later");
+        { 
             if (last_was_slash)
                 ebf_curtoken_error("grammar token or '->'");
             else
@@ -1092,17 +746,8 @@ static int grammar_line(int verbnum, int allmeta, int line)
         else last_was_slash = FALSE;
 
         if ((token_type == DQ_TT) || (token_type == SQ_TT))
-        {    if (grammar_version_number == 1)
-             {   bytecode = make_adjective_v1(token_text);
-             }
-             else if (grammar_version_number == 2)
-             {   bytecode = 0x42;
-                 wordcode = dictionary_add(token_text, PREP_DFLAG, 0, 0);
-             }
-             else if (grammar_version_number == 3)
-             {   bytecode = 0x42;
-                 wordcode = make_adjective_v3(token_text);
-             }
+        {    bytecode = 0x42;
+             wordcode = dictionary_add(token_text, PREP_DFLAG, 0, 0);
         }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==NOUN_DK))
              {   get_next_token();
@@ -1118,55 +763,33 @@ static int grammar_line(int verbnum, int allmeta, int line)
                          panic_mode_error_recovery();
                          return FALSE;
                      }
-                     if (grammar_version_number == 1)
-                     {   bytecode = 16 +
-                             make_parsing_routine(symbols[token_value].value);
-                     }
-                     else if (grammar_version_number == 2)
-                     {   bytecode = 0x83;
-                         wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
-                     }
-                     else if (grammar_version_number == 3)
-                     {   bytecode = 0x83;
-                         wordcode = make_parsing_routine(symbols[token_value].value);
-                     }
+                     bytecode = 0x83;
+                     wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
                      symbols[token_value].flags |= USED_SFLAG;
                  }
                  else
                  {   put_token_back();
-                     if (grammar_version_number == 1) bytecode=0;
-                     else { bytecode = 1; wordcode = 0; }
+                     bytecode = 1; wordcode = 0;
                  }
              }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==HELD_DK))
-             {   if (grammar_version_number==1) bytecode=1;
-                 else { bytecode=1; wordcode=1; } }
+             {   bytecode=1; wordcode=1; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==MULTI_DK))
-             {   if (grammar_version_number==1) bytecode=2;
-                 else { bytecode=1; wordcode=2; } }
+             {   bytecode=1; wordcode=2; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==MULTIHELD_DK))
-             {   if (grammar_version_number==1) bytecode=3;
-                 else { bytecode=1; wordcode=3; } }
+             {   bytecode=1; wordcode=3; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==MULTIEXCEPT_DK))
-             {   if (grammar_version_number==1) bytecode=4;
-                 else { bytecode=1; wordcode=4; } }
+             {   bytecode=1; wordcode=4; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==MULTIINSIDE_DK))
-             {   if (grammar_version_number==1) bytecode=5;
-                 else { bytecode=1; wordcode=5; } }
+             {   bytecode=1; wordcode=5; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==CREATURE_DK))
-             {   if (grammar_version_number==1) bytecode=6;
-                 else { bytecode=1; wordcode=6; } }
+             {   bytecode=1; wordcode=6; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==SPECIAL_DK))
-             {   if (grammar_version_number==1) bytecode=7;
-                 else { bytecode=1; wordcode=7; } }
+             {   bytecode=1; wordcode=7; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==NUMBER_DK))
-             {   if (grammar_version_number==1) bytecode=8;
-                 else { bytecode=1; wordcode=8; } }
+             {   bytecode=1; wordcode=8; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==TOPIC_DK))
-             {   if (grammar_version_number==1)
-                     error("The 'topic' token is only available if you \
-are using grammar version 2 or later");
-                 else { bytecode=1; wordcode=9; } }
+             {   bytecode=1; wordcode=9; }
         else if ((token_type==DIR_KEYWORD_TT)&&(token_value==SCOPE_DK))
              {
                  /*  scope = <routine> */
@@ -1188,18 +811,8 @@ are using grammar version 2 or later");
                      return FALSE;
                  }
 
-                 if (grammar_version_number == 1)
-                 {   bytecode = 80 +
-                         make_parsing_routine(symbols[token_value].value);
-                 }
-                 else if (grammar_version_number == 2)
-                 {   bytecode = 0x85;
-                     wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
-                 }
-                 else if (grammar_version_number == 3)
-                 {   bytecode = 0x85;
-                     wordcode = make_parsing_routine(symbols[token_value].value);
-                 }
+                 bytecode = 0x85;
+                 wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
                  symbols[token_value].flags |= USED_SFLAG;
              }
         else if ((token_type == SEP_TT) && (token_value == SETEQUALS_SEP))
@@ -1219,77 +832,39 @@ are using grammar version 2 or later");
                      return FALSE;
                  }
                  if (symbols[token_value].type==ATTRIBUTE_T)
-                 {   if (grammar_version_number == 1)
-                         bytecode = 128 + symbols[token_value].value;
-                     else { bytecode = 4; wordcode = symbols[token_value].value; }
+                 {   bytecode = 4; wordcode = symbols[token_value].value;
                      /* Attribute numbers are final at parse time: no
                         routine-address fixup is registered for them. */
                  }
                  else
-                 {   if (grammar_version_number == 1)
-                     {   bytecode = 48 +
-                             make_parsing_routine(symbols[token_value].value);
-                     }
-                     else if (grammar_version_number == 2)
-                     {   bytecode = 0x86;
-                         wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
-                     }
-                     else if (grammar_version_number == 3)
-                     {   bytecode = 0x86;
-                         wordcode = make_parsing_routine(symbols[token_value].value);
-                     }
+                 {   bytecode = 0x86;
+                     wordcode = symbols[token_value].value; grammar_pending_routine_sym = token_value;
                  }
                  symbols[token_value].flags |= USED_SFLAG;
              }
 
         grammar_token++; no_grammar_tokens++;
-        if ((grammar_version_number == 1) && (grammar_token > 6))
-        {   if (grammar_token == 7)
-                warning("Grammar line cut short: you can only have up to 6 \
-tokens in any line (for grammar version 1)");
+        if (slash_mode)
+        {   if (bytecode != 0x42)
+                error("'/' can only be applied to prepositions");
+            bytecode |= 0x10;
         }
-        else if ((grammar_version_number == 3) && (grammar_token > 31))
-        {
-            if (grammar_token == 32)
-                warning("Grammar line cut short: you can only have up to 31 \
-tokens in any line (for grammar version 3)");
-        }        
-        else
-        {   if (slash_mode)
-            {   if (bytecode != 0x42)
-                    error("'/' can only be applied to prepositions");
-                bytecode |= 0x10;
-            }
-            ensure_memory_list_available(&grammar_lines_memlist, mark+5);
-            grammar_lines[mark++] = bytecode;
-            if (!glulx_mode) {
-                if (grammar_version_number == 3) {
-                    grammar_lines[mark++] = (wordcode & 0xFF);
-                }
-                else {
-                    grammar_lines[mark++] = wordcode/256;
-                    grammar_lines[mark++] = wordcode%256;
-                }
-            }
-            else {
-                /* A baked routine address here is a placeholder under
-                   deferred lowering; record it for later rewrite. */
-                if (grammar_pending_routine_sym >= 0
-                    && deferred_lowering_active())
-                    record_grammar_rfixup(mark, grammar_pending_routine_sym);
-                grammar_lines[mark++] = ((wordcode >> 24) & 0xFF);
-                grammar_lines[mark++] = ((wordcode >> 16) & 0xFF);
-                grammar_lines[mark++] = ((wordcode >> 8) & 0xFF);
-                grammar_lines[mark++] = ((wordcode) & 0xFF);
-            }
-        }
+        ensure_memory_list_available(&grammar_lines_memlist, mark+5);
+        grammar_lines[mark++] = bytecode;
+        /* A baked routine address here is a placeholder under
+           deferred lowering; record it for later rewrite. */
+        if (grammar_pending_routine_sym >= 0
+            && deferred_lowering_active())
+            record_grammar_rfixup(mark, grammar_pending_routine_sym);
+        grammar_lines[mark++] = ((wordcode >> 24) & 0xFF);
+        grammar_lines[mark++] = ((wordcode >> 16) & 0xFF);
+        grammar_lines[mark++] = ((wordcode >> 8) & 0xFF);
+        grammar_lines[mark++] = ((wordcode) & 0xFF);
 
     } while (TRUE);
 
     ensure_memory_list_available(&grammar_lines_memlist, mark+1);
-    if (grammar_version_number != 3) {
-        grammar_lines[mark++] = 15; /* ENDIT */
-    }
+    grammar_lines[mark++] = 15; /* ENDIT */
     grammar_lines_top = mark;
 
     dont_enter_into_symbol_table = TRUE;
@@ -1318,8 +893,6 @@ tokens in any line (for grammar version 3)");
         get_next_token();
         if ((token_type == DIR_KEYWORD_TT) && (token_value == REVERSE_DK))
         {
-            if (grammar_version_number == 1)
-                error("'reverse' actions can only be used with grammar version 2 or later");
             reverse_action = TRUE;
         }
         else if ((token_type == DIR_KEYWORD_TT) && (token_value == META_DK))
@@ -1358,19 +931,9 @@ tokens in any line (for grammar version 3)");
     }
 
     ensure_memory_list_available(&grammar_lines_memlist, mark+3);
-    if (!glulx_mode) {
-        if (grammar_version_number == 3)
-            j = j + (grammar_token << 11);
-        if (reverse_action)
-            j = j + 0x400;
-        grammar_lines[mark++] = j/256;
-        grammar_lines[mark++] = j%256;
-    }
-    else {
-        grammar_lines[mark++] = ((j >> 8) & 0xFF);
-        grammar_lines[mark++] = ((j) & 0xFF);
-        grammar_lines[mark++] = (reverse_action ? 1 : 0);
-    }
+    grammar_lines[mark++] = ((j >> 8) & 0xFF);
+    grammar_lines[mark++] = ((j) & 0xFF);
+    grammar_lines[mark++] = (reverse_action ? 1 : 0);
 
     return TRUE;
 }
@@ -1509,10 +1072,6 @@ extern void make_verb(void)
     else
     {   /* Define those E-verbs to be a brand-new I-verb. */
         verb_equals_form = FALSE;
-        if (!glulx_mode && no_Inform_verbs >= 255) {
-            error("Z-code is limited to 255 verbs.");
-            panic_mode_error_recovery(); return;
-        }
         if (no_Inform_verbs >= 65535) {
             error("Inform is limited to 65535 verbs.");
             panic_mode_error_recovery(); return;
@@ -1565,10 +1124,6 @@ extern void extend_verb(void)
     get_next_token();
     if ((token_type == DIR_KEYWORD_TT) && (token_value == ONLY_DK))
     {
-        if (!glulx_mode && no_Inform_verbs >= 255) {
-            error("Z-code is limited to 255 verbs.");
-            panic_mode_error_recovery(); return;
-        }
         if (no_Inform_verbs >= 65535) {
             error("Inform is limited to 65535 verbs.");
             panic_mode_error_recovery(); return;
@@ -1733,25 +1288,18 @@ extern void init_verbs_vars(void)
     Inform_verbs = NULL;
     actions = NULL;
     grammar_lines = NULL;
-    grammar_token_routine = NULL;
-    adjectives = NULL;
-    adjective_sort_code = NULL;
     English_verbs = NULL;
     English_verbs_text = NULL;
 
     /* Set the default grammar version value (will be adjusted later) */
-    if (!glulx_mode)
-        grammar_version_number = 1;
-    else
-        grammar_version_number = 2;
+    grammar_version_number = 2;
     /* This is set at allocate_arrays time */
     grammar_version_symbol = -1;
 }
 
 extern void verbs_begin_pass(void)
 {
-    no_Inform_verbs=0; no_adjectives=0;
-    no_grammar_token_routines=0;
+    no_Inform_verbs=0;
     no_actions=0;
 
     no_fake_actions = 0;
@@ -1778,17 +1326,6 @@ extern void verbs_allocate_arrays(void)
 
     sorted_actions = NULL;
     
-    initialise_memory_list(&grammar_token_routine_memlist,
-        sizeof(int32), 50, (void**)&grammar_token_routine,
-        "grammar token routines");
-
-    initialise_memory_list(&adjectives_memlist,
-        sizeof(int32), 50, (void**)&adjectives,
-        "adjectives");
-    initialise_memory_list(&adjective_sort_code_memlist,
-        sizeof(uchar), 50*DICT_WORD_BYTES, (void**)&adjective_sort_code,
-        "adjective sort codes");
-
     initialise_memory_list(&action_symname_memlist,
         sizeof(uchar), 32, NULL,
         "action temporary symbols");
@@ -1817,9 +1354,6 @@ extern void verbs_free_arrays(void)
     deallocate_memory_list(&Inform_verbs_memlist);
     deallocate_memory_list(&grammar_lines_memlist);
     deallocate_memory_list(&actions_memlist);
-    deallocate_memory_list(&grammar_token_routine_memlist);
-    deallocate_memory_list(&adjectives_memlist);
-    deallocate_memory_list(&adjective_sort_code_memlist);
     deallocate_memory_list(&action_symname_memlist);
     deallocate_memory_list(&English_verbs_memlist);
     deallocate_memory_list(&English_verbs_text_memlist);

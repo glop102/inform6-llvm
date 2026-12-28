@@ -23,15 +23,6 @@ static int no_embedded_routines;       /* Used for naming routines which
                                           are given as property values: these
                                           are called EmbeddedRoutine__1, ... */
 
-static fpropt full_object;             /* "fpropt" is a typedef for a struct
-                                          containing an array to hold the
-                                          attribute and property values of
-                                          a single object.  We only keep one
-                                          of these, for the current object
-                                          being made, and compile it into
-                                          Z-machine tables when each object
-                                          definition is complete, since
-                                          sizeof(fpropt) is about 6200 bytes */
 static fproptg full_object_g;          /* Equivalent for Glulx. This object
                                           is very small, since the large arrays
                                           are allocated dynamically as
@@ -105,30 +96,15 @@ extern void make_attribute(void)
     debug_location_beginning beginning_debug_location =
         get_token_location_beginning();
 
-    if (!glulx_mode) { 
-        if (no_attributes==((version_number==3)?32:48))
-            {   discard_token_location(beginning_debug_location);
-                if (version_number==3)
-                    error("All 32 attributes already declared (compile as Advanced \
-game to get an extra 16)");
-                else
-                    error("All 48 attributes already declared");
-                panic_mode_error_recovery();
-                put_token_back();
-                return;
-            }
-    }
-    else {
-        if (no_attributes==NUM_ATTR_BYTES*8) {
-            discard_token_location(beginning_debug_location);
-            error_fmt(
-                "All %d attributes already declared -- increase NUM_ATTR_BYTES to use \
+    if (no_attributes==NUM_ATTR_BYTES*8) {
+        discard_token_location(beginning_debug_location);
+        error_fmt(
+            "All %d attributes already declared -- increase NUM_ATTR_BYTES to use \
 more", 
-                NUM_ATTR_BYTES*8);
-            panic_mode_error_recovery(); 
-            put_token_back();
-            return;
-        }
+            NUM_ATTR_BYTES*8);
+        panic_mode_error_recovery(); 
+        put_token_back();
+        return;
     }
 
     get_next_token();
@@ -329,32 +305,14 @@ extern void make_property(void)
 
     /* We now know we're allocating a new common property. Make sure 
        there's room. */
-    if (!glulx_mode) {
-        if (no_properties==((version_number==3)?32:64))
-        {   discard_token_location(beginning_debug_location);
-            /* The maximum listed here includes "name" but not the 
-               unused zero value or the two hidden properties (class
-               inheritance and indiv table). */
-            if (version_number==3)
-                error("All 29 properties already declared (compile as \
-Advanced game to get 32 more)");
-            else
-                error("All 61 properties already declared");
-            panic_mode_error_recovery();
-            put_token_back();
-            return;
-        }
-    }
-    else {
-        if (no_properties==INDIV_PROP_START) {
-            discard_token_location(beginning_debug_location);
-            error_fmt(
-                "All %d properties already declared (increase INDIV_PROP_START to get more)",
-                INDIV_PROP_START-3);
-            panic_mode_error_recovery(); 
-            put_token_back();
-            return;
-        }
+    if (no_properties==INDIV_PROP_START) {
+        discard_token_location(beginning_debug_location);
+        error_fmt(
+            "All %d properties already declared (increase INDIV_PROP_START to get more)",
+            INDIV_PROP_START-3);
+        panic_mode_error_recovery(); 
+        put_token_back();
+        return;
     }
 
     default_value = 0;
@@ -365,7 +323,7 @@ Advanced game to get 32 more)");
         assembly_operand AO = parse_expression(CONSTANT_CONTEXT);
         default_value = AO.value;
         if (AO.marker != 0)
-            backpatch_zmachine(AO.marker, PROP_DEFAULTS_ZA, 
+            backpatch_data(AO.marker, PROP_DEFAULTS_ZA, 
                 (no_properties-1) * WORDSIZE);
     }
 
@@ -447,11 +405,9 @@ static int individual_prop_table_size; /* Size of the table of individual
 /*   Arrays used by this file                                                */
 /* ------------------------------------------------------------------------- */
 
-objecttz     *objectsz;              /* Allocated to no_objects; Z-code only */
-memory_list objectsz_memlist;
-objecttg     *objectsg;              /* Allocated to no_objects; Glulx only  */
+objecttg     *objectsg;              /* Allocated to no_objects */
 static memory_list objectsg_memlist;
-uchar        *objectatts;            /* Allocated to no_objects; Glulx only  */
+uchar        *objectatts;            /* Allocated to no_objects */
 static memory_list objectatts_memlist;
 static int   *classes_to_inherit_from; /* Allocated to no_classes_to_inherit_from */
 static memory_list classes_to_inherit_from_memlist;
@@ -467,20 +423,11 @@ extern void list_object_tree(void)
     printf("Object tree:\n");
     printf("obj name                             par nxt chl:\n");
     for (i=0; i<no_objects; i++) {
-        if (!glulx_mode) {
-            int sym = objectsz[i].symbol;
-            char *symname = ((sym > 0) ? symbols[sym].name : "...");
-            printf("%3d %-32s %3d %3d %3d\n",
-                i+1, symname,
-                objectsz[i].parent, objectsz[i].next, objectsz[i].child);
-        }
-        else {
-            int sym = objectsg[i].symbol;
-            char *symname = ((sym > 0) ? symbols[sym].name : "...");
-            printf("%3d %-32s %3d %3d %3d\n",
-                i+1, symname,
-                objectsg[i].parent, objectsg[i].next, objectsg[i].child);
-        }
+        int sym = objectsg[i].symbol;
+        char *symname = ((sym > 0) ? symbols[sym].name : "...");
+        printf("%3d %-32s %3d %3d %3d\n",
+            i+1, symname,
+            objectsg[i].parent, objectsg[i].next, objectsg[i].child);
     }
 }
 
@@ -513,204 +460,7 @@ extern void list_object_tree(void)
 /*   Property inheritance from classes.                                      */
 /* ------------------------------------------------------------------------- */
 
-static void property_inheritance_z(void)
-{
-    /*  Apply the property inheritance rules to full_object, which should
-        initially be complete (i.e., this routine takes place after the whole
-        Nearby/Object/Class definition has been parsed through).
-
-        On exit, full_object contains the final state of the properties to
-        be written.                                                          */
-
-    int i, j, k, kmax, class, mark,
-        prop_number, prop_length, prop_in_current_defn;
-    uchar *class_prop_block;
-
-    ASSERT_ZCODE();
-
-    for (class=0; class<no_classes_to_inherit_from; class++)
-    {
-        j=0;
-        mark = class_info[classes_to_inherit_from[class] - 1].begins_at;
-        class_prop_block = (properties_table + mark);
-
-        while (class_prop_block[j]!=0)
-        {   if (version_number == 3)
-            {   prop_number = class_prop_block[j]%32;
-                prop_length = 1 + class_prop_block[j++]/32;
-            }
-            else
-            {   prop_number = class_prop_block[j]%64;
-                prop_length = 1 + class_prop_block[j++]/64;
-                if (prop_length > 2)
-                    prop_length = class_prop_block[j++]%64;
-            }
-
-            /*  So we now have property number prop_number present in the
-                property block for the class being read: its bytes are
-
-                class_prop_block[j, ..., j + prop_length - 1]
-
-                Question now is: is there already a value given in the
-                current definition under this property name?                 */
-
-            prop_in_current_defn = FALSE;
-
-            kmax = full_object.l;
-            if (kmax > 64)
-                fatalerror("More than 64 property entries in an object");
-
-            for (k=0; k<kmax; k++)
-                if (full_object.pp[k].num == prop_number)
-                {   prop_in_current_defn = TRUE;
-
-                    /*  (Note that the built-in "name" property is additive) */
-
-                    if ((prop_number==1) || (commonprops[prop_number].is_additive))
-                    {
-                        /*  The additive case: we accumulate the class
-                            property values onto the end of the full_object
-                            property                                         */
-
-                        for (i=full_object.pp[k].l;
-                             i<full_object.pp[k].l+prop_length/2; i++)
-                        {
-                            if (i >= 32)
-                            {   error("An additive property has inherited \
-so many values that the list has overflowed the maximum 32 entries");
-                                break;
-                            }
-                            if ((version_number==3) && i >= 4)
-                            {   error("An additive property has inherited \
-so many values that the list has overflowed the maximum 4 entries");
-                                break;
-                            }
-                            INITAOTV(&full_object.pp[k].ao[i], LONG_CONSTANT_OT, mark + j);
-                            j += 2;
-                            full_object.pp[k].ao[i].marker = INHERIT_MV;
-                        }
-                        full_object.pp[k].l += prop_length/2;
-                    }
-                    else
-                        /*  The ordinary case: the full_object property
-                            values simply overrides the class definition,
-                            so we skip over the values in the class table    */
-
-                        j+=prop_length;
-
-                    if (prop_number==3)
-                    {   int y, z, class_block_offset;
-
-                        /*  Property 3 holds the address of the table of
-                            instance variables, so this is the case where
-                            the object already has instance variables in its
-                            own table but must inherit some more from the
-                            class  */
-
-                        class_block_offset = class_prop_block[j-2]*256
-                                             + class_prop_block[j-1];
-
-                        z = class_block_offset;
-                        while ((individuals_table[z]!=0)||(individuals_table[z+1]!=0))
-                        {   int already_present = FALSE, l;
-                            for (l = full_object.pp[k].ao[0].value; l < i_m;
-                                 l = l + 3 + individuals_table[l + 2])
-                                if (individuals_table[l] == individuals_table[z]
-                                    && individuals_table[l + 1] == individuals_table[z+1])
-                                {   already_present = TRUE; break;
-                                }
-                            if (already_present == FALSE)
-                            {
-                                ensure_memory_list_available(&individuals_table_memlist, i_m+3+individuals_table[z+2]);
-                                individuals_table[i_m++] = individuals_table[z];
-                                individuals_table[i_m++] = individuals_table[z+1];
-                                individuals_table[i_m++] = individuals_table[z+2];
-                                for (y=0;y < individuals_table[z+2]/2;y++)
-                                {   individuals_table[i_m++] = (z+3+y*2)/256;
-                                    individuals_table[i_m++] = (z+3+y*2)%256;
-                                    backpatch_zmachine(INHERIT_INDIV_MV,
-                                        INDIVIDUAL_PROP_ZA, i_m-2);
-                                }
-                            }
-                            z += individuals_table[z+2] + 3;
-                        }
-                        individuals_length = i_m;
-                    }
-
-                    /*  For efficiency we exit the loop now (this property
-                        number has been dealt with)                          */
-
-                    break;
-                }
-
-            if (!prop_in_current_defn)
-            {
-                /*  The case where the class defined a property which wasn't
-                    defined at all in full_object: we copy out the data into
-                    a new property added to full_object                      */
-
-                k=full_object.l++;
-                if (k >= 64)
-                    fatalerror("More than 64 property entries in an object");
-                full_object.pp[k].num = prop_number;
-                full_object.pp[k].l = prop_length/2;
-                for (i=0; i<prop_length/2; i++)
-                {
-                    INITAOTV(&full_object.pp[k].ao[i], LONG_CONSTANT_OT, mark + j);
-                    j+=2;
-                    full_object.pp[k].ao[i].marker = INHERIT_MV;
-                }
-
-                if (prop_number==3)
-                {   int y, z, class_block_offset;
-
-                    /*  Property 3 holds the address of the table of
-                        instance variables, so this is the case where
-                        the object had no instance variables of its own
-                        but must inherit some more from the class  */
-
-                    if (individual_prop_table_size++ == 0)
-                    {   full_object.pp[k].num = 3;
-                        full_object.pp[k].l = 1;
-                        INITAOTV(&full_object.pp[k].ao[0], LONG_CONSTANT_OT, individuals_length);
-                        full_object.pp[k].ao[0].marker = INDIVPT_MV;
-                        i_m = individuals_length;
-                    }
-                    class_block_offset = class_prop_block[j-2]*256
-                                         + class_prop_block[j-1];
-
-                    z = class_block_offset;
-                    while ((individuals_table[z]!=0)||(individuals_table[z+1]!=0))
-                    {
-                        ensure_memory_list_available(&individuals_table_memlist, i_m+3+individuals_table[z+2]);
-                        individuals_table[i_m++] = individuals_table[z];
-                        individuals_table[i_m++] = individuals_table[z+1];
-                        individuals_table[i_m++] = individuals_table[z+2];
-                        for (y=0;y < individuals_table[z+2]/2;y++)
-                        {   individuals_table[i_m++] = (z+3+y*2)/256;
-                            individuals_table[i_m++] = (z+3+y*2)%256;
-                            backpatch_zmachine(INHERIT_INDIV_MV,
-                                INDIVIDUAL_PROP_ZA, i_m-2);
-                        }
-                        z += individuals_table[z+2] + 3;
-                    }
-                    individuals_length = i_m;
-                }
-            }
-        }
-    }
-
-    if (individual_prop_table_size > 0)
-    {
-        ensure_memory_list_available(&individuals_table_memlist, i_m+2);
-
-        individuals_table[i_m++] = 0;
-        individuals_table[i_m++] = 0;
-        individuals_length += 2;
-    }
-}
-
-static void property_inheritance_g(void)
+static void property_inheritance(void)
 {
     /*  Apply the property inheritance rules to full_object, which should
         initially be complete (i.e., this routine takes place after the whole
@@ -724,7 +474,6 @@ static void property_inheritance_g(void)
     int32 mark, prop_addr;
     uchar *cpb, *pe;
 
-    ASSERT_GLULX();
 
     for (class=0; class<no_classes_to_inherit_from; class++) {
         mark = class_info[classes_to_inherit_from[class] - 1].begins_at;
@@ -826,97 +575,8 @@ static void property_inheritance_g(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/*   Construction of Z-machine-format property blocks.                       */
+/*   Construction of property blocks.                                        */
 /* ------------------------------------------------------------------------- */
-
-static int write_properties_between(int mark, int from, int to)
-{   int j, k, prop_number;
-
-    for (prop_number=to; prop_number>=from; prop_number--)
-    {   for (j=0; j<full_object.l; j++)
-        {   if ((full_object.pp[j].num == prop_number)
-                && (full_object.pp[j].l != 100))
-            {
-                int prop_length = 2*full_object.pp[j].l;
-                ensure_memory_list_available(&properties_table_memlist, mark+2+prop_length);
-                if (version_number == 3)
-                    properties_table[mark++] = prop_number + (prop_length - 1)*32;
-                else
-                {   switch(prop_length)
-                    {   case 1:
-                          properties_table[mark++] = prop_number; break;
-                        case 2:
-                          properties_table[mark++] = prop_number + 0x40; break;
-                        default:
-                          properties_table[mark++] = prop_number + 0x80;
-                          properties_table[mark++] = prop_length + 0x80; break;
-                    }
-                }
-
-                for (k=0; k<full_object.pp[j].l; k++)
-                {
-                    if (k >= 32) {
-                        /* We catch this earlier, but we'll check again to avoid overflowing ao[] */
-                        error("Too many values for Z-machine property");
-                        break;
-                    }
-                    if (full_object.pp[j].ao[k].marker != 0)
-                        backpatch_zmachine(full_object.pp[j].ao[k].marker,
-                            PROP_ZA, mark);
-                    properties_table[mark++] = full_object.pp[j].ao[k].value/256;
-                    properties_table[mark++] = full_object.pp[j].ao[k].value%256;
-                }
-            }
-        }
-    }
-
-    ensure_memory_list_available(&properties_table_memlist, mark+1);
-    properties_table[mark++]=0;
-    return(mark);
-}
-
-static int write_property_block_z(char *shortname)
-{
-    /*  Compile the (now complete) full_object properties into a
-        property-table block at "p" in Inform's memory.
-        "shortname" is the object's short name, if specified; otherwise
-        NULL.
-
-        Return the number of bytes written to the block.                     */
-
-    int32 mark = properties_table_size, i;
-
-    /* printf("Object at %04x\n", mark); */
-
-    if (shortname != NULL)
-    {
-        /* The limit of 510 bytes, or 765 Z-characters, is a Z-spec limit. */
-        i = translate_text(510,shortname,STRCTX_OBJNAME);
-        if (i < 0) {
-            error ("Short name of object exceeded 765 Z-characters");
-            i = 0;
-        }
-        ensure_memory_list_available(&properties_table_memlist, mark+1+i);
-        memcpy(properties_table + mark+1, translated_text, i);
-        properties_table[mark] = i/2;
-        mark += i+1;
-    }
-    if (current_defn_is_class)
-    {   mark = write_properties_between(mark,3,3);
-        ensure_memory_list_available(&properties_table_memlist, mark+6);
-        for (i=0;i<6;i++)
-            properties_table[mark++] = full_object.atts[i];
-        ensure_memory_list_available(&class_info_memlist, no_classes+1);
-        class_info[no_classes++].begins_at = mark;
-    }
-
-    mark = write_properties_between(mark, 1, (version_number==3)?31:63);
-
-    i = mark - properties_table_size;
-    properties_table_size = mark;
-
-    return(i);
-}
 
 static int gpropsort(void *ptr1, void *ptr2)
 {
@@ -935,7 +595,7 @@ static int gpropsort(void *ptr1, void *ptr2)
     return (prop1->continuation - prop2->continuation);
 }
 
-static int32 write_property_block_g(void)
+static int32 write_property_block(void)
 {
     /*  Compile the (now complete) full_object properties into a
         property-table block at "p" in Inform's memory. 
@@ -996,7 +656,7 @@ static int32 write_property_block_g(void)
                 int32 val = full_object_g.propdata[datastart+kx].value;
                 WriteInt32(properties_table+datamark, val);
                 if (full_object_g.propdata[datastart+kx].marker != 0)
-                    backpatch_zmachine(full_object_g.propdata[datastart+kx].marker,
+                    backpatch_data(full_object_g.propdata[datastart+kx].marker,
                                        PROP_ZA, datamark);
                 totallen++;
                 datamark += 4;
@@ -1024,55 +684,7 @@ static int32 write_property_block_g(void)
 /*   The final stage in Nearby/Object/Class definition processing.           */
 /* ------------------------------------------------------------------------- */
 
-static void manufacture_object_z(void)
-{   int i, j;
-
-    segment_markers.enabled = FALSE;
-    directives.enabled = TRUE;
-
-    ensure_memory_list_available(&objectsz_memlist, no_objects+1);
-
-    objectsz[no_objects].symbol = full_object.symbol;
-    
-    property_inheritance_z();
-
-    objectsz[no_objects].parent = parent_of_this_obj;
-    objectsz[no_objects].next = 0;
-    objectsz[no_objects].child = 0;
-
-    if ((parent_of_this_obj > 0) && (parent_of_this_obj != 0x7fff))
-    {   i = objectsz[parent_of_this_obj-1].child;
-        if (i == 0)
-            objectsz[parent_of_this_obj-1].child = no_objects + 1;
-        else
-        {   while(objectsz[i-1].next != 0) i = objectsz[i-1].next;
-            objectsz[i-1].next = no_objects+1;
-        }
-    }
-
-        /*  The properties table consists simply of a sequence of property
-            blocks, one for each object in order of definition, exactly as
-            it will appear in the final Z-machine.                           */
-
-    j = write_property_block_z(shortname_buffer);
-
-    objectsz[no_objects].propsize = j;
-
-    if (current_defn_is_class)
-        for (i=0;i<6;i++) objectsz[no_objects].atts[i] = 0;
-    else
-        for (i=0;i<6;i++)
-            objectsz[no_objects].atts[i] = full_object.atts[i];
-
-    no_objects++;
-
-    if (version_number == 3 && no_objects == 256) {
-        /* Only complain once, when no_objects reaches 256. */
-        error("Version 3 cannot have more than 255 objects");
-    }
-}
-
-static void manufacture_object_g(void)
+static void manufacture_object(void)
 {   int32 i, j;
 
     segment_markers.enabled = FALSE;
@@ -1083,7 +695,7 @@ static void manufacture_object_g(void)
     
     objectsg[no_objects].symbol = full_object_g.symbol;
     
-    property_inheritance_g();
+    property_inheritance();
 
     objectsg[no_objects].parent = parent_of_this_obj;
     objectsg[no_objects].next = 0;
@@ -1106,7 +718,7 @@ static void manufacture_object_g(void)
             blocks, one for each object in order of definition, exactly as
             it will appear in the final machine image.                      */
 
-    j = write_property_block_g();
+    j = write_property_block();
 
     objectsg[no_objects].propaddr = full_object_g.finalpropaddr;
 
@@ -1142,279 +754,7 @@ static void ensure_defined_this_segment(int newsize)
         defined_this_segment_size, "defined this segment table");
 }
 
-static void properties_segment_z(int this_segment)
-{
-    /*  Parse through the "with" part of an object/class definition:
-
-        <prop-1> <values...>, <prop-2> <values...>, ..., <prop-n> <values...>
-
-        This routine also handles "private", with this_segment being equal
-        to the token value for the introductory word ("private" or "with").  */
-
-
-    int   i, property_name_symbol, property_number=0, next_prop=0, length,
-          individual_property, this_identifier_number;
-
-    do
-    {   get_next_token_with_directives();
-        if ((token_type == SEGMENT_MARKER_TT)
-            || (token_type == EOF_TT)
-            || ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP)))
-        {   put_token_back(); return;
-        }
-
-        if (token_type != SYMBOL_TT)
-        {   ebf_curtoken_error("property name");
-            return;
-        }
-
-        individual_property = (symbols[token_value].type != PROPERTY_T);
-
-        if (individual_property)
-        {   if (symbols[token_value].flags & UNKNOWN_SFLAG)
-            {   this_identifier_number = no_individual_properties++;
-                assign_symbol(token_value, this_identifier_number,
-                    INDIVIDUAL_PROPERTY_T);
-
-                if (debugfile_switch)
-                {   debug_file_printf("<property>");
-                    debug_file_printf
-                        ("<identifier>%s</identifier>", token_text);
-                    debug_file_printf
-                        ("<value>%d</value>", this_identifier_number);
-                    debug_file_printf("</property>");
-                }
-
-                trace_s(token_text, symbols[token_value].value, 2);
-            }
-            else
-            {   if (symbols[token_value].type==INDIVIDUAL_PROPERTY_T)
-                    this_identifier_number = symbols[token_value].value;
-                else
-                {   ebf_symbol_error("property name", token_text, typename(symbols[token_value].type), symbols[token_value].line);
-                    return;
-                }
-            }
-
-            if (def_t_s >= defined_this_segment_size)
-                ensure_defined_this_segment(def_t_s*2);
-            defined_this_segment[def_t_s++] = token_value;
-
-            if (individual_prop_table_size++ == 0)
-            {
-                int k=full_object.l++;
-                if (k >= 64)
-                    fatalerror("More than 64 property entries in an object");
-                full_object.pp[k].num = 3;
-                full_object.pp[k].l = 1;
-                INITAOTV(&full_object.pp[k].ao[0], LONG_CONSTANT_OT, individuals_length);
-                full_object.pp[k].ao[0].marker = INDIVPT_MV;
-
-                i_m = individuals_length;
-            }
-            ensure_memory_list_available(&individuals_table_memlist, i_m+3);
-            individuals_table[i_m] = this_identifier_number/256;
-            if (this_segment == PRIVATE_SEGMENT)
-                individuals_table[i_m] |= 0x80;
-            individuals_table[i_m+1] = this_identifier_number%256;
-            individuals_table[i_m+2] = 0;
-        }
-        else
-        {   if (symbols[token_value].flags & UNKNOWN_SFLAG)
-            {   error_named("No such property name as", token_text);
-                return;
-            }
-            if (this_segment == PRIVATE_SEGMENT)
-                error_named("Property should be declared in 'with', \
-not 'private':", token_text);
-            if (def_t_s >= defined_this_segment_size)
-                ensure_defined_this_segment(def_t_s*2);
-            defined_this_segment[def_t_s++] = token_value;
-            property_number = symbols[token_value].value;
-
-            next_prop=full_object.l++;
-            if (next_prop >= 64)
-                fatalerror("More than 64 property entries in an object");
-            full_object.pp[next_prop].num = property_number;
-        }
-
-        for (i=0; i<(def_t_s-1); i++)
-            if (defined_this_segment[i] == token_value)
-            {   error_named("Property given twice in the same declaration:",
-                    symbols[token_value].name);
-            }
-            else
-            if (symbols[defined_this_segment[i]].value == symbols[token_value].value)
-            {
-                error_fmt(
-                    "Property given twice in the same declaration, because \
-the names \"%s\" and \"%s\" actually refer to the same property",
-                    symbols[defined_this_segment[i]].name,
-                    symbols[token_value].name);
-            }
-
-        property_name_symbol = token_value;
-        symbols[token_value].flags |= USED_SFLAG;
-
-        length=0;
-        do
-        {   assembly_operand AO;
-            get_next_token_with_directives();
-            if ((token_type == EOF_TT)
-                || ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP))
-                || ((token_type == SEP_TT) && (token_value == COMMA_SEP)))
-                break;
-
-            if (token_type == SEGMENT_MARKER_TT) { put_token_back(); break; }
-
-            if ((!individual_property) && (property_number==1)
-                && ((token_type != SQ_TT) || (strlen(token_text) <2 )) 
-                && (token_type != DQ_TT)
-                )
-                warning ("'name' property should only contain dictionary words");
-
-            if ((token_type == SEP_TT) && (token_value == OPEN_SQUARE_SEP))
-            {
-                char *prefix, *sep, *sym;
-                sym = symbols[property_name_symbol].name;
-                if (current_defn_is_class)
-                {
-                    prefix = symbols[current_classname_symbol].name;
-                    sep = "::";
-                }
-                else
-                {
-                    prefix = current_object_name.data;
-                    sep = ".";
-                }
-                ensure_memory_list_available(&embedded_function_name, strlen(prefix)+strlen(sep)+strlen(sym)+1);
-                sprintf(embedded_function_name.data, "%s%s%s", prefix, sep, sym);
-
-                /* No deferred-lowering branch here: deferral requires
-                   Glulx, and this is the Z-code segment parser. */
-                /* parse_routine() releases lexer text! */
-                AO.value = parse_routine(NULL, TRUE,
-                    embedded_function_name.data, FALSE, -1);
-                AO.type = LONG_CONSTANT_OT;
-                AO.marker = IROUTINE_MV;
-
-                directives.enabled = FALSE;
-                segment_markers.enabled = TRUE;
-
-                statements.enabled = FALSE;
-                misc_keywords.enabled = FALSE;
-                local_variables.enabled = FALSE;
-                system_functions.enabled = FALSE;
-                conditions.enabled = FALSE;
-            }
-            else
-
-            /*  A special rule applies to values in double-quotes of the
-                built-in property "name", which always has number 1: such
-                property values are dictionary entries and not static
-                strings                                                      */
-
-            if ((!individual_property) &&
-                (property_number==1) && (token_type == DQ_TT))
-            {   AO.value = dictionary_add(token_text, NOUN_DFLAG, 0, 0);
-                AO.type = LONG_CONSTANT_OT;
-                AO.marker = DWORD_MV;
-            }
-            else
-            {   if (length!=0)
-                {
-                    if ((token_type == SYMBOL_TT)
-                        && (symbols[token_value].type==PROPERTY_T))
-                    {
-                        /*  This is not necessarily an error: it's possible
-                            to imagine a property whose value is a list
-                            of other properties to look up, but far more
-                            likely that a comma has been omitted in between
-                            two property blocks                              */
-
-                        warning_named(
-               "Missing ','? Property data seems to contain the property name",
-                            token_text);
-                    }
-                }
-
-                /*  An ordinary value, then:                                 */
-
-                put_token_back();
-                AO = parse_expression(ARRAY_CONTEXT);
-            }
-
-            /* length is in bytes here, but we report the limit in words. */
-
-            if (length == 64)
-            {   error_named("Limit (of 32 values) exceeded for property",
-                    symbols[property_name_symbol].name);
-                break;
-            }
-
-            if ((version_number==3) && (!individual_property) && length == 8)
-            {   error_named("Limit (of 4 values) exceeded for property",
-                    symbols[property_name_symbol].name);
-                break;
-            }
-            
-            if (individual_property)
-            {   if (AO.marker != 0)
-                    backpatch_zmachine(AO.marker, INDIVIDUAL_PROP_ZA,
-                        i_m+3+length);
-                ensure_memory_list_available(&individuals_table_memlist, i_m+3+length+2);
-                individuals_table[i_m+3+length++] = AO.value/256;
-                individuals_table[i_m+3+length++] = AO.value%256;
-            }
-            else
-            {   full_object.pp[next_prop].ao[length/2] = AO;
-                length = length + 2;
-            }
-
-        } while (TRUE);
-
-        /*  People rarely do, but it is legal to declare a property without
-            a value at all:
-
-                with  name "fish", number, time_left;
-
-            in which case the properties "number" and "time_left" are
-            created as in effect variables and initialised to zero.          */
-
-        if (length == 0)
-        {   if (individual_property)
-            {
-                ensure_memory_list_available(&individuals_table_memlist, i_m+3+length+2);
-                individuals_table[i_m+3+length++] = 0;
-                individuals_table[i_m+3+length++] = 0;
-            }
-            else
-            {
-                INITAOTV(&full_object.pp[next_prop].ao[0], LONG_CONSTANT_OT, 0);
-                length = 2;
-            }
-        }
-
-        if (individual_property)
-        {
-            ensure_memory_list_available(&individuals_table_memlist, individuals_length+length+3);
-            individuals_table[i_m + 2] = length;
-            individuals_length += length+3;
-            i_m = individuals_length;
-        }
-        else
-            full_object.pp[next_prop].l = length/2;
-
-        if ((token_type == EOF_TT)
-            || ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP)))
-        {   put_token_back(); return;
-        }
-
-    } while (TRUE);
-}
-
-
-static void properties_segment_g(int this_segment)
+static void properties_segment(int this_segment)
 {
     /*  Parse through the "with" part of an object/class definition:
 
@@ -1687,14 +1027,6 @@ the names \"%s\" and \"%s\" actually refer to the same property",
     } while (TRUE);
 }
 
-static void properties_segment(int this_segment)
-{
-    if (!glulx_mode)
-        properties_segment_z(this_segment);
-    else
-        properties_segment_g(this_segment);
-}
-
 /* ------------------------------------------------------------------------- */
 /*   Attributes ("has") segment.                                             */
 /* ------------------------------------------------------------------------- */
@@ -1735,17 +1067,11 @@ static void attributes_segment(void)
         attribute_number = symbols[token_value].value;
         symbols[token_value].flags |= USED_SFLAG;
 
-        if (!glulx_mode) {
-            bitmask = (1 << (7-attribute_number%8));
-            attrbyte = &(full_object.atts[attribute_number/8]);
-        }
-        else {
-            /* In Glulx, my prejudices rule, and therefore bits are numbered
-               from least to most significant. This is the opposite of the
-               way the Z-machine works. */
-            bitmask = (1 << (attribute_number%8));
-            attrbyte = &(full_object_g.atts[attribute_number/8]);
-        }
+        /* In Glulx, my prejudices rule, and therefore bits are numbered
+           from least to most significant. This is the opposite of the
+           way the Z-machine works. */
+        bitmask = (1 << (attribute_number%8));
+        attrbyte = &(full_object_g.atts[attribute_number/8]);
 
         if (truth_state)
             *attrbyte |= bitmask;     /* Set attribute bit */
@@ -1781,17 +1107,10 @@ static void add_class_to_inheritance_list(int class_number)
 
     /*  Inheriting attributes from the class at once:                        */
 
-    if (!glulx_mode) {
-        for (i=0; i<6; i++)
-            full_object.atts[i]
-                |= properties_table[class_info[class_number-1].begins_at - 6 + i];
-    }
-    else {
-        for (i=0; i<NUM_ATTR_BYTES; i++)
-            full_object_g.atts[i]
-                |= properties_table[class_info[class_number-1].begins_at 
-                    - NUM_ATTR_BYTES + i];
-    }
+    for (i=0; i<NUM_ATTR_BYTES; i++)
+        full_object_g.atts[i]
+            |= properties_table[class_info[class_number-1].begins_at 
+                - NUM_ATTR_BYTES + i];
 }
 
 static void classes_segment(void)
@@ -1885,23 +1204,11 @@ object/class definition but found", token_text);
 static void initialise_full_object(void)
 {
     int i;
-    if (!glulx_mode) {
-        full_object.symbol = 0;
-        full_object.l = 0;
-        full_object.atts[0] = 0;
-        full_object.atts[1] = 0;
-        full_object.atts[2] = 0;
-        full_object.atts[3] = 0;
-        full_object.atts[4] = 0;
-        full_object.atts[5] = 0;
-    }
-    else {
-        full_object_g.symbol = 0;
-        full_object_g.numprops = 0;
-        full_object_g.propdatasize = 0;
-        for (i=0; i<NUM_ATTR_BYTES; i++)
-            full_object_g.atts[i] = 0;
-    }
+    full_object_g.symbol = 0;
+    full_object_g.numprops = 0;
+    full_object_g.propdatasize = 0;
+    for (i=0; i<NUM_ATTR_BYTES; i++)
+        full_object_g.atts[i] = 0;
 }
 
 extern void make_class(char * metaclass_name)
@@ -1951,14 +1258,9 @@ inconvenience, please contact the maintainers.");
     assign_symbol(token_value, class_number, CLASS_T);
     current_classname_symbol = token_value;
 
-    if (!glulx_mode) {
-        if (metaclass_flag) symbols[token_value].flags |= SYSTEM_SFLAG;
-    }
-    else {
-        /*  In Glulx, metaclasses have to be backpatched too! So we can't 
-            mark it as "system", but we should mark it "used". */
-        if (metaclass_flag) symbols[token_value].flags |= USED_SFLAG;
-    }
+    /*  In Glulx, metaclasses have to be backpatched too! So we can't 
+        mark it as "system", but we should mark it "used". */
+    if (metaclass_flag) symbols[token_value].flags |= USED_SFLAG;
 
     /*  "Class" (object 1) has no parent, whereas all other classes are
         the children of "Class".                                             */
@@ -1977,28 +1279,18 @@ inconvenience, please contact the maintainers.");
         the inheritance property of any object inheriting from the class,
         since property 2 is always set to "additive" -- see below)           */
 
-    if (!glulx_mode) {
-        full_object.symbol = current_classname_symbol;
-        full_object.l = 1;
-        full_object.pp[0].num = 2;
-        full_object.pp[0].l = 1;
-        INITAOTV(&full_object.pp[0].ao[0], LONG_CONSTANT_OT, no_objects + 1);
-        full_object.pp[0].ao[0].marker = OBJECT_MV;
-    }
-    else {
-        full_object_g.symbol = current_classname_symbol;
-        full_object_g.numprops = 1;
-        ensure_memory_list_available(&full_object_g.props_memlist, 1);
-        full_object_g.props[0].num = 2;
-        full_object_g.props[0].flags = 0;
-        full_object_g.props[0].datastart = 0;
-        full_object_g.props[0].continuation = 0;
-        full_object_g.props[0].datalen = 1;
-        full_object_g.propdatasize = 1;
-        ensure_memory_list_available(&full_object_g.propdata_memlist, 1);
-        INITAOTV(&full_object_g.propdata[0], CONSTANT_OT, no_objects + 1);
-        full_object_g.propdata[0].marker = OBJECT_MV;
-    }
+    full_object_g.symbol = current_classname_symbol;
+    full_object_g.numprops = 1;
+    ensure_memory_list_available(&full_object_g.props_memlist, 1);
+    full_object_g.props[0].num = 2;
+    full_object_g.props[0].flags = 0;
+    full_object_g.props[0].datastart = 0;
+    full_object_g.props[0].continuation = 0;
+    full_object_g.props[0].datalen = 1;
+    full_object_g.propdatasize = 1;
+    ensure_memory_list_available(&full_object_g.propdata_memlist, 1);
+    INITAOTV(&full_object_g.propdata[0], CONSTANT_OT, no_objects + 1);
+    full_object_g.propdata[0].marker = OBJECT_MV;
 
     if (!metaclass_flag)
     {   get_next_token();
@@ -2041,10 +1333,7 @@ inconvenience, please contact the maintainers.");
         debug_file_printf("</class>");
     }
 
-    if (!glulx_mode)
-        manufacture_object_z();
-    else
-        manufacture_object_g();
+    manufacture_object();
 
     if (individual_prop_table_size >= VENEER_CONSTRAINT_ON_IP_TABLE_SIZE)
         error("This class is too complex: it now carries too many properties. \
@@ -2218,17 +1507,8 @@ extern void make_object(int nearby_flag,
     }
     else
     {
-        if (!glulx_mode) {
-            /* This check is only advisory. It's possible that a string of less than 765 characters will encode to more than 510 bytes. We'll double-check in write_property_block_z(). */
-            if (strlen(textual_name)>765)
-                error("Short name of object (in quotes) exceeded 765 Z-characters");
-            ensure_memory_list_available(&shortname_buffer_memlist, 766);
-            strncpy(shortname_buffer, textual_name, 765);
-        }
-        else {
-            ensure_memory_list_available(&shortname_buffer_memlist, strlen(textual_name)+1);
-            strcpy(shortname_buffer, textual_name);
-        }
+        ensure_memory_list_available(&shortname_buffer_memlist, strlen(textual_name)+1);
+        strcpy(shortname_buffer, textual_name);
     }
 
     if (specified_parent != -1)
@@ -2254,18 +1534,10 @@ extern void make_object(int nearby_flag,
                 if (i<4)
                     continue;
 
-                if (!glulx_mode) {
-                    if (objectsz[i].parent == 1)
-                        continue;
-                    while (objectsz[j].parent != 0)
-                    {   j = objectsz[j].parent - 1; k++; }
-                }
-                else {
-                    if (objectsg[i].parent == 1)
-                        continue;
-                    while (objectsg[j].parent != 0)
-                    {   j = objectsg[j].parent - 1; k++; }
-                }
+                if (objectsg[i].parent == 1)
+                    continue;
+                while (objectsg[j].parent != 0)
+                {   j = objectsg[j].parent - 1; k++; }
 
                 if (k == tree_depth - 1)
                 {   parent_of_this_obj = i+1;
@@ -2282,10 +1554,7 @@ extern void make_object(int nearby_flag,
     }
 
     initialise_full_object();
-    if (!glulx_mode)
-        full_object.symbol = internal_name_symbol;
-    else
-        full_object_g.symbol = internal_name_symbol;
+    full_object_g.symbol = internal_name_symbol;
 
     if (instance_of != -1) add_class_to_inheritance_list(instance_of);
 
@@ -2310,10 +1579,7 @@ extern void make_object(int nearby_flag,
         debug_file_printf("</object>");
     }
 
-    if (!glulx_mode)
-        manufacture_object_z();
-    else
-        manufacture_object_g();
+    manufacture_object();
 }
 
 /* ========================================================================= */
@@ -2327,7 +1593,6 @@ extern void init_objects_vars(void)
     commonprops = NULL;
     shortname_buffer = NULL;
     
-    objectsz = NULL;
     objectsg = NULL;
     objectatts = NULL;
     classes_to_inherit_from = NULL;
@@ -2355,8 +1620,7 @@ extern void objects_begin_pass(void)
     commonprops[2].is_additive = TRUE;
 
     /* instance variables table address */
-    /* (This property is only meaningful in Z-code; in Glulx its entry is
-       reserved but never used.) */
+    /* (Reserved but never used: a relic of the Z-machine.) */
     commonprops[3].default_value = 0;
     commonprops[3].is_long = TRUE;
     commonprops[3].is_additive = FALSE;
@@ -2381,21 +1645,13 @@ extern void objects_begin_pass(void)
         debug_file_printf("</property>");
     }
 
-    if (define_INFIX_switch) no_attributes = 1;
-    else no_attributes = 0;
+    no_attributes = 0;
 
     no_objects = 0;
     /* Setting the info for object zero is probably a relic of very old code, but we do it. */
-    if (!glulx_mode) {
-        ensure_memory_list_available(&objectsz_memlist, 1);
-        objectsz[0].parent = 0; objectsz[0].child = 0; objectsz[0].next = 0;
-        no_individual_properties=72;
-    }
-    else {
-        ensure_memory_list_available(&objectsg_memlist, 1);
-        objectsg[0].parent = 0; objectsg[0].child = 0; objectsg[0].next = 0;
-        no_individual_properties = INDIV_PROP_START+8;
-    }
+    ensure_memory_list_available(&objectsg_memlist, 1);
+    objectsg[0].parent = 0; objectsg[0].child = 0; objectsg[0].next = 0;
+    no_individual_properties = INDIV_PROP_START+8;
     no_classes = 0;
     current_classname_symbol = 0;
 
@@ -2406,7 +1662,6 @@ extern void objects_begin_pass(void)
 
 extern void objects_allocate_arrays(void)
 {
-    objectsz = NULL;
     objectsg = NULL;
     objectatts = NULL;
 
@@ -2441,25 +1696,18 @@ extern void objects_allocate_arrays(void)
         sizeof(char), 32, NULL,
         "temporary storage for inline function name");
     
-    if (!glulx_mode) {
-        initialise_memory_list(&objectsz_memlist,
-            sizeof(objecttz), 256, (void**)&objectsz,
-            "z-objects");
-    }
-    else {
-        initialise_memory_list(&objectsg_memlist,
-            sizeof(objecttg), 256, (void**)&objectsg,
-            "g-objects");
-        initialise_memory_list(&objectatts_memlist,
-            NUM_ATTR_BYTES, 256, (void**)&objectatts,
-            "g-attributes");
-        initialise_memory_list(&full_object_g.props_memlist,
-            sizeof(propg), 64, (void**)&full_object_g.props,
-            "object property list");
-        initialise_memory_list(&full_object_g.propdata_memlist,
-            sizeof(assembly_operand), 1024, (void**)&full_object_g.propdata,
-            "object property data table");
-    }
+    initialise_memory_list(&objectsg_memlist,
+        sizeof(objecttg), 256, (void**)&objectsg,
+        "g-objects");
+    initialise_memory_list(&objectatts_memlist,
+        NUM_ATTR_BYTES, 256, (void**)&objectatts,
+        "g-attributes");
+    initialise_memory_list(&full_object_g.props_memlist,
+        sizeof(propg), 64, (void**)&full_object_g.props,
+        "object property list");
+    initialise_memory_list(&full_object_g.propdata_memlist,
+        sizeof(assembly_operand), 1024, (void**)&full_object_g.propdata,
+        "object property data table");
 }
 
 extern void objects_free_arrays(void)
@@ -2469,7 +1717,6 @@ extern void objects_free_arrays(void)
     deallocate_memory_list(&current_object_name);
     deallocate_memory_list(&shortname_buffer_memlist);
     deallocate_memory_list(&embedded_function_name);
-    deallocate_memory_list(&objectsz_memlist);
     deallocate_memory_list(&objectsg_memlist);
     deallocate_memory_list(&objectatts_memlist);
     deallocate_memory_list(&class_info_memlist);
@@ -2479,12 +1726,6 @@ extern void objects_free_arrays(void)
     deallocate_memory_list(&individuals_table_memlist);
 
     my_free(&defined_this_segment,"defined this segment table");
-
-    if (!glulx_mode) {
-        deallocate_memory_list(&full_object_g.props_memlist);
-        deallocate_memory_list(&full_object_g.propdata_memlist);
-    }
-    
 }
 
 /* ========================================================================= */

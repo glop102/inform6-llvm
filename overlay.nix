@@ -2,13 +2,13 @@
 flakeInputs: final: prev:
 let
   testApps = {
+    commandLine = final.callPackage ./tests/commandLineTest.nix { };
     compliance = final.callPackage ./tests/complianceTest.nix { };
     corpus = final.callPackage ./tests/corpusTest.nix {
       inform6lib = flakeInputs.inform6lib;
     };
     directIr = final.callPackage ./tests/directIrTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
-    zMachine = final.callPackage ./tests/zMachineTest.nix { };
   };
 in {
   cheapglk = final.stdenv.mkDerivation {

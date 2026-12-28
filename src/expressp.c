@@ -91,24 +91,11 @@ static int get_next_etoken(void)
             {   int32 unicode = text_to_unicode(token_text);
                 if (token_text[textual_form_length] == 0)
                 {
-                    if (!glulx_mode) {
-                        current_token.value = unicode_to_zscii(unicode);
-                        if (current_token.value == 5)
-                        {   unicode_char_error("Character can be printed \
-but not used as a value:", unicode);
-                            current_token.value = '?';
-                        }
-                        if (current_token.value >= 0x100)
-                            current_token.type = LARGE_NUMBER_TT;
-                        else current_token.type = SMALL_NUMBER_TT;
-                    }
-                    else {
-                        current_token.value = unicode;
-                        if (current_token.value >= 0x8000
-                          || current_token.value < -0x8000) 
-                            current_token.type = LARGE_NUMBER_TT;
-                        else current_token.type = SMALL_NUMBER_TT;
-                    }
+                    current_token.value = unicode;
+                    if (current_token.value >= 0x8000
+                      || current_token.value < -0x8000) 
+                        current_token.type = LARGE_NUMBER_TT;
+                    else current_token.type = SMALL_NUMBER_TT;
                 }
                 else
                 {   current_token.type = DICTWORD_TT;
@@ -143,11 +130,9 @@ but not used as a value:", unicode);
                        set symbols[symbol].value after this reference is
                        emitted. Same final address; the operand is a 4-byte
                        backpatched constant either way. */
-                    if (glulx_mode)
-                    {   current_token.marker = SYMBOL_MV;
-                        v = symbol;
-                        break;
-                    }
+                    current_token.marker = SYMBOL_MV;
+                    v = symbol;
+                    break;
                     current_token.marker = IROUTINE_MV;
                     break;
                 case GLOBAL_VARIABLE_T:
@@ -156,8 +141,7 @@ but not used as a value:", unicode);
                 case OBJECT_T:
                 case CLASS_T:
                     /* All objects must be backpatched in Glulx. */
-                    if (glulx_mode)
-                        current_token.marker = OBJECT_MV;
+                    current_token.marker = OBJECT_MV;
                     break;
                 case ARRAY_T:
                     current_token.marker = ARRAY_MV;
@@ -186,20 +170,11 @@ but not used as a value:", unicode);
 
             current_token.value = v;
 
-            if (!glulx_mode) {
-                if (((current_token.marker != 0)
-                  && (current_token.marker != VARIABLE_MV))
-                  || (v < 0) || (v > 255))
-                    current_token.type = LARGE_NUMBER_TT;
-                else current_token.type = SMALL_NUMBER_TT;
-            }
-            else {
-                if (((current_token.marker != 0)
-                  && (current_token.marker != VARIABLE_MV))
-                  || (v < -0x8000) || (v >= 0x8000)) 
-                    current_token.type = LARGE_NUMBER_TT;
-                else current_token.type = SMALL_NUMBER_TT;
-            }
+            if (((current_token.marker != 0)
+              && (current_token.marker != VARIABLE_MV))
+              || (v < -0x8000) || (v >= 0x8000)) 
+                current_token.type = LARGE_NUMBER_TT;
+            else current_token.type = SMALL_NUMBER_TT;
 
             if (symbols[symbol].type == GLOBAL_VARIABLE_T)
             {   current_token.type = VARIABLE_TT;
@@ -208,19 +183,11 @@ but not used as a value:", unicode);
             break;
 
         case NUMBER_TT:
-            if (!glulx_mode) {
-                if (current_token.value >= 256)
-                    current_token.type = LARGE_NUMBER_TT;
-                else
-                    current_token.type = SMALL_NUMBER_TT;
-            }
-            else {
-                if (current_token.value < -0x8000 
-                  || current_token.value >= 0x8000)
-                    current_token.type = LARGE_NUMBER_TT;
-                else
-                    current_token.type = SMALL_NUMBER_TT;
-            }
+            if (current_token.value < -0x8000 
+              || current_token.value >= 0x8000)
+                current_token.type = LARGE_NUMBER_TT;
+            else
+                current_token.type = SMALL_NUMBER_TT;
             break;
 
         case SEP_TT:
@@ -340,17 +307,10 @@ but not used as a value:", unicode);
                     mark_symbol_as_used = TRUE;
                     current_token.value = symbols[symbol].value - MAX_LOCAL_VARIABLES;
                     current_token.marker = 0;
-                    if (!glulx_mode) {
-                        if (current_token.value >= 0x100)
-                            current_token.type = LARGE_NUMBER_TT;
-                        else current_token.type = SMALL_NUMBER_TT;
-                    }
-                    else {
-                        if (current_token.value >= 0x8000
-                          || current_token.value < -0x8000) 
-                            current_token.type = LARGE_NUMBER_TT;
-                        else current_token.type = SMALL_NUMBER_TT;
-                    }
+                    if (current_token.value >= 0x8000
+                      || current_token.value < -0x8000) 
+                        current_token.type = LARGE_NUMBER_TT;
+                    else current_token.type = SMALL_NUMBER_TT;
                     break;
 
                 case HASHNDOLLAR_SEP:
@@ -590,55 +550,6 @@ static int find_prec(const token_data *a, const token_data *b)
 
 /* --- Converting token to operand ----------------------------------------- */
 
-/* List used to generate gameinfo.dbg.
-   Must match the switch statement below. */
-int z_system_constant_list[] =
-    { adjectives_table_SC,
-      actions_table_SC,
-      classes_table_SC,
-      identifiers_table_SC,
-      preactions_table_SC,
-      largest_object_SC,
-      strings_offset_SC,
-      code_offset_SC,
-      actual_largest_object_SC,
-      static_memory_offset_SC,
-      array_names_offset_SC,
-      readable_memory_offset_SC,
-      cpv__start_SC,
-      cpv__end_SC,
-      ipv__start_SC,
-      ipv__end_SC,
-      array__start_SC,
-      array__end_SC,
-      highest_attribute_number_SC,
-      attribute_names_array_SC,
-      highest_property_number_SC,
-      property_names_array_SC,
-      highest_action_number_SC,
-      action_names_array_SC,
-      highest_fake_action_number_SC,
-      fake_action_names_array_SC,
-      highest_routine_number_SC,
-      routine_names_array_SC,
-      routines_array_SC,
-      routine_flags_array_SC,
-      highest_global_number_SC,
-      global_names_array_SC,
-      globals_array_SC,
-      global_flags_array_SC,
-      highest_array_number_SC,
-      array_names_array_SC,
-      array_flags_array_SC,
-      highest_constant_number_SC,
-      constant_names_array_SC,
-      highest_class_number_SC,
-      class_objects_array_SC,
-      highest_object_number_SC,
-      dictionary_table_SC,
-      grammar_table_SC,
-      -1 };
-
 static void check_system_constant_available(int t)
 {
     if (OMIT_SYMBOL_TABLE) {
@@ -662,114 +573,6 @@ static void check_system_constant_available(int t)
     }
 }
 
-static int32 value_of_system_constant_z(int t)
-{
-    switch(t)
-    {   case adjectives_table_SC:
-            return adjectives_offset;
-        case actions_table_SC:
-            return actions_offset;
-        case classes_table_SC:
-            return class_numbers_offset;
-        case identifiers_table_SC:
-            return identifier_names_offset;
-        case preactions_table_SC:
-            return preactions_offset;
-        case largest_object_SC:
-            return 256 + no_objects - 1;
-        case strings_offset_SC:
-            return strings_offset/scale_factor;
-        case code_offset_SC:
-            return code_offset/scale_factor;
-        case actual_largest_object_SC:
-            return no_objects;
-        case static_memory_offset_SC:
-            return static_memory_offset;
-        case array_names_offset_SC:
-            return array_names_offset;
-        case readable_memory_offset_SC:
-            return Write_Code_At;
-        case cpv__start_SC:
-            return prop_values_offset;
-        case cpv__end_SC:
-            return class_numbers_offset;
-        case ipv__start_SC:
-            return individuals_offset;
-        case ipv__end_SC:
-            return variables_offset;
-        case array__start_SC:
-            return arrays_offset;
-        case array__end_SC:
-            return static_memory_offset;
-        case dictionary_table_SC:
-            return dictionary_offset;
-        case grammar_table_SC:
-            return static_memory_offset;
-
-        case highest_attribute_number_SC:
-            return no_attributes-1;
-        case attribute_names_array_SC:
-            return attribute_names_offset;
-
-        case highest_property_number_SC:
-            return no_individual_properties-1;
-        case property_names_array_SC:
-            return identifier_names_offset + 2;
-
-        case highest_action_number_SC:
-            return no_actions-1;
-        case action_names_array_SC:
-            return action_names_offset;
-
-        case highest_fake_action_number_SC:
-            return lowest_fake_action() + no_fake_actions-1;
-        case fake_action_names_array_SC:
-            return fake_action_names_offset;
-
-        case highest_routine_number_SC:
-            return no_named_routines-1;
-        case routine_names_array_SC:
-            return routine_names_offset;
-        case routines_array_SC:
-            return routines_array_offset;
-        case routine_flags_array_SC:
-            return routine_flags_array_offset;
-        case highest_global_number_SC:
-            return 16 + no_globals-1;
-        case global_names_array_SC:
-            return global_names_offset;
-        case globals_array_SC:
-            return variables_offset;
-        case global_flags_array_SC:
-            return global_flags_array_offset;
-        case highest_array_number_SC:
-            return no_arrays-1;
-        case array_names_array_SC:
-            return array_names_offset;
-        case array_flags_array_SC:
-            return array_flags_array_offset;
-        case highest_constant_number_SC:
-            return no_named_constants-1;
-        case constant_names_array_SC:
-            return constant_names_offset;
-        case highest_class_number_SC:
-            return no_classes-1;
-        case class_objects_array_SC:
-            return class_numbers_offset;
-        case highest_object_number_SC:
-            return no_objects-1;
-        case highest_meta_action_number_SC:
-            if (!GRAMMAR_META_FLAG)
-                error_named("Must set $GRAMMAR_META_FLAG to use option:", system_constants.keywords[t]);
-            return (no_meta_actions-1) & 0xFFFF;
-    }
-
-    error_named("System constant not implemented in Z-code",
-        system_constants.keywords[t]);
-
-    return(0);
-}
-
 /* List used to generate gameinfo.dbg.
    Must match the switch statement below. */
 int glulx_system_constant_list[] =
@@ -787,7 +590,7 @@ int glulx_system_constant_list[] =
       highest_object_number_SC,
       -1 };
 
-static int32 value_of_system_constant_g(int t)
+extern int32 value_of_system_constant(int t)
 { 
     switch (t) {
     case classes_table_SC:
@@ -837,13 +640,6 @@ static int32 value_of_system_constant_g(int t)
     return 0;
 }
 
-extern int32 value_of_system_constant(int t)
-{
-    if (!glulx_mode)
-        return value_of_system_constant_z(t);
-    else
-        return value_of_system_constant_g(t);    
-}
 
 extern char *name_of_system_constant(int t)
 {
@@ -868,69 +664,38 @@ static int evaluate_term(const token_data *t, assembly_operand *o)
     switch(t->type)
     {   case LARGE_NUMBER_TT:
              v = t->value;
-             if (!glulx_mode) {
-                 if (v < 0) v = v + 0x10000;
-                 o->type = LONG_CONSTANT_OT;
-                 o->value = v;
-             }
-             else {
-                 o->value = v;
-                 o->type = CONSTANT_OT;
-             }
+             o->value = v;
+             o->type = CONSTANT_OT;
              return(TRUE);
         case SMALL_NUMBER_TT:
              v = t->value;
-             if (!glulx_mode) {
-                 if (v < 0) v = v + 0x10000;
-                 o->type = SHORT_CONSTANT_OT;
-                 o->value = v;
-             }
-             else {
-                 o->value = v;
-                 set_constant_ot(o);
-             }
+             o->value = v;
+             set_constant_ot(o);
              return(TRUE);
         case DICTWORD_TT:
              /*  Find the dictionary address, adding to dictionary if absent */
-             if (!glulx_mode) 
-                 o->type = LONG_CONSTANT_OT;
-             else
-                 o->type = CONSTANT_OT;
+             o->type = CONSTANT_OT;
              o->value = dictionary_add(t->text, NOUN_DFLAG, 0, 0);
              return(TRUE);
         case DQ_TT:
              /*  Create as a static string  */
-             if (!glulx_mode) 
-                 o->type = LONG_CONSTANT_OT;
-             else
-                 o->type = CONSTANT_OT;
+             o->type = CONSTANT_OT;
              o->value = compile_string(t->text, STRCTX_GAME);
              return(TRUE);
         case VARIABLE_TT:
-             if (!glulx_mode) {
-                 o->type = VARIABLE_OT;
+             if (t->value >= MAX_LOCAL_VARIABLES) {
+                 o->type = GLOBALVAR_OT;
              }
              else {
-                 if (t->value >= MAX_LOCAL_VARIABLES) {
-                     o->type = GLOBALVAR_OT;
-                 }
-                 else {
-                     /* This includes "local variable zero", which is really
-                        the stack-pointer magic variable. */
-                     o->type = LOCALVAR_OT;
-                 }
+                 /* This includes "local variable zero", which is really
+                    the stack-pointer magic variable. */
+                 o->type = LOCALVAR_OT;
              }
              o->value = t->value;
              return(TRUE);
         case SYSFUN_TT:
-             if (!glulx_mode) {
-                 o->type = VARIABLE_OT;
-                 o->value = t->value + 256;
-             }
-             else {
-                 o->type = SYSFUN_OT;
-                 o->value = t->value;
-             }
+             o->type = SYSFUN_OT;
+             o->value = t->value;
              system_function_usage[t->value] = 1;
              return(TRUE);
         case ACTION_TT:
@@ -941,101 +706,52 @@ static int evaluate_term(const token_data *t, assembly_operand *o)
                  version number and need no backpatching, as they
                  are known in advance.  We can therefore evaluate
                  them immediately.  */
-             if (!glulx_mode) {
-                 o->type = LONG_CONSTANT_OT;
-                 switch(t->value)
-                 {   
-                 case version_number_SC:
-                     o->type = SHORT_CONSTANT_OT;
-                     o->marker = 0;
-                     v = version_number; break;
-                 case dict_par1_SC:
-                     o->type = SHORT_CONSTANT_OT;
-                     o->marker = 0;
-                     v = (version_number==3)?4:6; break;
-                 case dict_par2_SC:
-                     o->type = SHORT_CONSTANT_OT;
-                     o->marker = 0;
-                     v = (version_number==3)?5:7; break;
-                 case dict_par3_SC:
-                     o->type = SHORT_CONSTANT_OT;
-                     o->marker = 0;
-                     if (ZCODE_LESS_DICT_DATA)
-                         error("#dict_par3 is unavailable when ZCODE_LESS_DICT_DATA is set");
-                     v = (version_number==3)?6:8; break;
-                 case lowest_attribute_number_SC:
-                 case lowest_action_number_SC:
-                 case lowest_routine_number_SC:
-                 case lowest_array_number_SC:
-                 case lowest_constant_number_SC:
-                 case lowest_class_number_SC:
-                     o->type = SHORT_CONSTANT_OT; o->marker = 0; v = 0; break;
-                 case lowest_object_number_SC:
-                 case lowest_property_number_SC:
-                     o->type = SHORT_CONSTANT_OT; o->marker = 0; v = 1; break;
-                 case lowest_global_number_SC:
-                     o->type = SHORT_CONSTANT_OT; o->marker = 0; v = 16; break;
-                 case lowest_fake_action_number_SC:
-                     o->type = LONG_CONSTANT_OT; o->marker = 0;
-                     v = lowest_fake_action(); break;
-                 case oddeven_packing_SC:
-                     o->type = SHORT_CONSTANT_OT; o->marker = 0;
-                     v = oddeven_packing_switch; break;
-                 default:
-                     v = t->value;
-                     o->marker = INCON_MV;
-                     break;
-                 }
-                 o->value = v;
-             }
-             else {
-                 o->type = CONSTANT_OT;
-                 switch(t->value)
-                 {
-                 /* The three dict_par flags point at the lower byte
-                    of the flag field, because the library is written
-                    to expect one-byte fields, even though the compiler
-                    generates a dictionary with room for two. */
-                 case dict_par1_SC:
-                     o->marker = 0;
-                     o->value = DICT_ENTRY_FLAG_POS+1;
-                     set_constant_ot(o);
-                     return TRUE;
-                 case dict_par2_SC:
-                     o->marker = 0;
-                     o->value = DICT_ENTRY_FLAG_POS+3;
-                     set_constant_ot(o);
-                     return TRUE;
-                 case dict_par3_SC:
-                     o->marker = 0;
-                     o->value = DICT_ENTRY_FLAG_POS+5;
-                     set_constant_ot(o);
-                     return TRUE;
+             o->type = CONSTANT_OT;
+             switch(t->value)
+             {
+             /* The three dict_par flags point at the lower byte
+                of the flag field, because the library is written
+                to expect one-byte fields, even though the compiler
+                generates a dictionary with room for two. */
+             case dict_par1_SC:
+                 o->marker = 0;
+                 o->value = DICT_ENTRY_FLAG_POS+1;
+                 set_constant_ot(o);
+                 return TRUE;
+             case dict_par2_SC:
+                 o->marker = 0;
+                 o->value = DICT_ENTRY_FLAG_POS+3;
+                 set_constant_ot(o);
+                 return TRUE;
+             case dict_par3_SC:
+                 o->marker = 0;
+                 o->value = DICT_ENTRY_FLAG_POS+5;
+                 set_constant_ot(o);
+                 return TRUE;
 
-                 case lowest_attribute_number_SC:
-                 case lowest_action_number_SC:
-                 case lowest_routine_number_SC:
-                 case lowest_array_number_SC:
-                 case lowest_constant_number_SC:
-                 case lowest_class_number_SC:
-                     o->type = BYTECONSTANT_OT;
-                     o->marker = 0;
-                     v = 0;
-                     break;
-                 case lowest_object_number_SC:
-                 case lowest_property_number_SC:
-                     o->type = BYTECONSTANT_OT;
-                     o->marker = 0;
-                     v = 1;
-                     break;
- 
-                 default:
-                     v = t->value;
-                     o->marker = INCON_MV;
-                     break;
-                 }
-                 o->value = v;
+             case lowest_attribute_number_SC:
+             case lowest_action_number_SC:
+             case lowest_routine_number_SC:
+             case lowest_array_number_SC:
+             case lowest_constant_number_SC:
+             case lowest_class_number_SC:
+                 o->type = BYTECONSTANT_OT;
+                 o->marker = 0;
+                 v = 0;
+                 break;
+             case lowest_object_number_SC:
+             case lowest_property_number_SC:
+                 o->type = BYTECONSTANT_OT;
+                 o->marker = 0;
+                 v = 1;
+                 break;
+
+             default:
+                 v = t->value;
+                 o->marker = INCON_MV;
+                 break;
              }
+             o->value = v;
              return(TRUE);
         default:
              return(FALSE);
@@ -1215,15 +931,8 @@ static void emit_token(const token_data *t)
             warning("Ignoring spurious trailing comma");
         while (emitter_stack[emitter_sp-arity].marker != FUNCTION_VALUE_MARKER)
         {
-            if ((glulx_mode &&
-                 emitter_stack[emitter_sp-arity].op.type == SYSFUN_OT) ||
-                (!glulx_mode &&
-                 emitter_stack[emitter_sp-arity].op.type == VARIABLE_OT &&
-                 emitter_stack[emitter_sp-arity].op.value >= 256 &&
-                 emitter_stack[emitter_sp-arity].op.value < 288))
+            if (emitter_stack[emitter_sp-arity].op.type == SYSFUN_OT)
             {   int index = emitter_stack[emitter_sp-arity].op.value;
-                if(!glulx_mode)
-                    index -= 256;
                 if(index >= 0 && index < NUMBER_SYSTEM_FUNCTIONS)
                     error_named("System function name used as a value:", system_functions.keywords[index]);
                 else
@@ -1306,10 +1015,7 @@ static void emit_token(const token_data *t)
                           x = -o1.value;
                         goto FoldConstant;
                     case ARTNOT_OP: 
-                         if (!glulx_mode)
-                             x = (~o1.value) & 0xffff;
-                         else
-                             x = (~o1.value) & 0xffffffff;
+                         x = (~o1.value) & 0xffffffff;
                          goto FoldConstant;
                     case LOGNOT_OP:
                         if (o1.value != 0) x=0; else x=1;
@@ -1326,14 +1032,8 @@ static void emit_token(const token_data *t)
                 && is_constant_ot(o1.type) && is_constant_ot(o2.type))
             {
                 int32 ov1, ov2;
-                if (glulx_mode)
-                { ov1 = o1.value;
-                  ov2 = o2.value;
-                }
-                else
-                { ov1 = (o1.value >= 0x8000) ? (o1.value - 0x10000) : o1.value;
-                  ov2 = (o2.value >= 0x8000) ? (o2.value - 0x10000) : o2.value;
-                }
+                ov1 = o1.value;
+                ov2 = o2.value;
 
                 switch(t->value)
                 {
@@ -1470,54 +1170,21 @@ static void emit_token(const token_data *t)
     /* In Glulx, skip this test; we can't check out-of-range errors 
        for 32-bit arithmetic. */
 
-    if (!glulx_mode && ((x<-32768) || (x > 32767)))
-    {
-        int32 ov1 = (o1.value >= 0x8000) ? (o1.value - 0x10000) : o1.value;
-        int32 ov2 = (o2.value >= 0x8000) ? (o2.value - 0x10000) : o2.value;
-        char op = '?';
-        switch(t->value)
-        {
-            case PLUS_OP:
-                op = '+';
-                break;
-            case MINUS_OP:
-                op = '-';
-                break;
-            case TIMES_OP:
-                op = '*';
-                break;
-        }
-        error_fmt("Signed arithmetic on compile-time constants overflowed \
-the range -32768 to +32767 (%d %c %d = %d)", ov1, op, ov2, x);
-    }
 
     FoldConstant:
 
-    if (!glulx_mode) {
-        while (x < 0) x = x + 0x10000;
-        x = x & 0xffff;
-    }
-    else {
-        x = x & 0xffffffff;
-    }
+    x = x & 0xffffffff;
 
     emitter_sp = emitter_sp - arity + 1;
 
-    if (!glulx_mode) {
-        if (x<256)
-            emitter_stack[emitter_sp - 1].op.type = SHORT_CONSTANT_OT;
-        else emitter_stack[emitter_sp - 1].op.type = LONG_CONSTANT_OT;
-    }
-    else {
-        if (x == 0)
-            emitter_stack[emitter_sp - 1].op.type = ZEROCONSTANT_OT;
-        else if (x >= -128 && x <= 127) 
-            emitter_stack[emitter_sp - 1].op.type = BYTECONSTANT_OT;
-        else if (x >= -32768 && x <= 32767) 
-            emitter_stack[emitter_sp - 1].op.type = HALFCONSTANT_OT;
-        else
-            emitter_stack[emitter_sp - 1].op.type = CONSTANT_OT;
-    }
+    if (x == 0)
+        emitter_stack[emitter_sp - 1].op.type = ZEROCONSTANT_OT;
+    else if (x >= -128 && x <= 127) 
+        emitter_stack[emitter_sp - 1].op.type = BYTECONSTANT_OT;
+    else if (x >= -32768 && x <= 32767) 
+        emitter_stack[emitter_sp - 1].op.type = HALFCONSTANT_OT;
+    else
+        emitter_stack[emitter_sp - 1].op.type = CONSTANT_OT;
 
     emitter_stack[emitter_sp - 1].op.value = x;
     emitter_stack[emitter_sp - 1].op.marker = 0;
@@ -1570,46 +1237,6 @@ extern void show_tree(const assembly_operand *AO, int annotate)
 }
 
 /* --- Lvalue transformations ---------------------------------------------- */
-
-/* This only gets called in Z-code, since Glulx doesn't distinguish
-   individual property operators from general ones. */
-static void check_property_operator(int from_node)
-{   int below = ET[from_node].down;
-    int opnum = ET[from_node].operator_number;
-
-    ASSERT_ZCODE();
-
-    if (veneer_mode) return;
-
-    if ((below != -1) && (ET[below].right != -1))
-    {   int n = ET[below].right, flag = FALSE;
-
-        /* Can we handle this dot operator as a native @get_prop (etc)
-           opcode? Only if we recognize the property value as a declared
-           common property constant. */
-        if ((ET[n].down == -1)
-                && ((ET[n].value.type == LONG_CONSTANT_OT)
-                    || (ET[n].value.type == SHORT_CONSTANT_OT))
-                && ((ET[n].value.value > 0) && (ET[n].value.value < 64))
-                && (ET[n].value.marker == 0))
-            flag = TRUE;
-
-        if (!flag)
-        {   switch(opnum)
-            {   case PROPERTY_OP: opnum = MESSAGE_OP; break;
-                case PROP_ADD_OP: opnum = MPROP_ADD_OP; break;
-                case PROP_NUM_OP: opnum = MPROP_NUM_OP; break;
-            }
-        }
-
-        ET[from_node].operator_number = opnum;
-    }
-
-    if (below != -1)
-        check_property_operator(below);
-    if (ET[from_node].right != -1)
-        check_property_operator(ET[from_node].right);
-}
 
 static void check_lvalues(int from_node)
 {   int below = ET[from_node].down;
@@ -1849,7 +1476,6 @@ static void func_args_on_stack(int n, int context)
 
     int new, pn, fnaddr, opnum;
 
-    ASSERT_GLULX();
 
     if (ET[n].right != -1) 
         func_args_on_stack(ET[n].right, context);
@@ -1904,8 +1530,7 @@ static assembly_operand check_conditions(assembly_operand AO, int context)
     insert_exp_to_cond(AO.value, context);
     delete_negations(AO.value, context);
 
-    if (glulx_mode)
-        func_args_on_stack(AO.value, context);
+    func_args_on_stack(AO.value, context);
 
     return AO;
 }
@@ -2051,8 +1676,6 @@ extern assembly_operand parse_expression(int context)
                 {   printf("Tree before lvalue checking:\n");
                     show_tree(&AO, FALSE);
                 }
-                if (!glulx_mode)
-                    check_property_operator(AO.value);
                 check_lvalues(AO.value);
                 ET[AO.value].up = -1;
             }

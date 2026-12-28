@@ -1,14 +1,14 @@
 # inform6-llvm
 
-An Inform 6 compiler with an LLVM-based code generator for the Glulx target.
-The Glulx backend builds LLVM IR while parsing routines, runs LLVM's
+An Inform 6 compiler for Glulx with an LLVM-based code generator. It builds LLVM IR while parsing routines, runs LLVM's
 optimization passes, and lowers the result to Glulx bytecode. LLVM is used as
 a mid-level optimizer only; the output remains a normal Glulx story file
 interpreted by existing VMs.
 
 A fork of the upstream
 [Inform 6 compiler](https://github.com/DavidKinder/Inform6), with the
-sources moved under `./src/` and the LLVM modules added alongside them.
+sources moved under `./src/` and the LLVM modules added alongside them. It
+compiles only to Glulx: for Z-machine story files, use upstream.
 
 Forward work — the roadmap, open findings, and everything still to be
 measured — lives in [PLAN.md](PLAN.md).
@@ -40,12 +40,14 @@ uses the stub.
 
 ## Usage
 
-Same as upstream Inform 6. The LLVM pipeline is controlled by the `$LLVM`
-option (Glulx only) and is **on by default**:
+Same as upstream Inform 6, except that Glulx is the only target. `-G` is
+accepted but not needed. Z-machine versions (`-v3` to `-v8`) are errors, while
+settings and switches that only affect the Z-machine are ignored. The LLVM pipeline is controlled by the `$LLVM`
+option and is **on by default**:
 
 ```
-./inform6-llvm -G game.inf game.ulx              # direct-IR pipeline (default)
-./inform6-llvm -G '$LLVM=0' game.inf game.ulx    # classic upstream codegen
+./inform6-llvm game.inf game.ulx              # direct-IR pipeline (default)
+./inform6-llvm '$LLVM=0' game.inf game.ulx    # classic upstream codegen
 ```
 
 `$LLVM=1` builds LLVM IR directly from expression and statement parsing,
@@ -60,12 +62,11 @@ a compile error naming the routine. The known unsupported construct is a custom
 `@"..."` opcode with two store operands.
 
 Debug-file (`-k`) builds compile classically: sequence points do not survive
-instruction reordering. The Z-machine target always
-uses the classic path.
+instruction reordering.
 
 ## Architecture
 
-In Glulx mode the default path builds LLVM IR directly while expressions and
+The default path builds LLVM IR directly while expressions and
 statements are parsed, before Glulx instructions are selected. At routine end:
 
 1. `src/llvm_codegen.c` finalizes the directly built LLVM `i32` function.
@@ -119,7 +120,8 @@ The tests:
   they do upstream, and `@jumpabs` gets its warning.
 - `tests/complianceTest.nix` — mapped classic and direct stories run under
   `glulxe`, requiring identical behavior.
-- `tests/zMachineTest.nix` — the Z-machine target is untouched by any of this.
+- `tests/commandLineTest.nix` — debug files match upstream's, and target
+  switches behave as described above.
 - `tests/directIrTest.nix` — direct-IR backend coverage, rejects, and limits.
 - `tests/corpusTest.nix` — whole programs compile entirely through LLVM,
   and debug-file builds bypass it.

@@ -8,9 +8,6 @@
 
 #include "header.h"
 
-uchar *low_strings;                    /* Allocated to low_strings_top       */
-int32 low_strings_top;
-static memory_list low_strings_memlist;
 
 int32 static_strings_extent;           /* Number of bytes of static strings
                                           made so far */
@@ -47,8 +44,6 @@ int no_dynamic_strings;                /* No. of @.. string escapes used
                                           plus one)                          */
 int no_unicode_chars;                  /* Number of distinct Unicode chars
                                           used. (Beyond 0xFF.)               */
-int no_user_strings;                   /* Number of strings defined in user
-                                          code (not the veneer).             */
 huffentity_t *huff_entities;           /* The list of entities (characters,
                                           abbreviations, @.. escapes, and 
                                           the terminator)                    */
@@ -107,17 +102,12 @@ static memory_list abbreviations_optimal_parse_scores_memlist;
 /* ------------------------------------------------------------------------- */
 
 int32 total_chars_trans,               /* Number of ASCII chars of text in   */
-      total_bytes_trans,               /* Number of bytes of Z-code text out */
+      total_bytes_trans,               /* Number of bytes of text out        */
       zchars_trans_in_last_string;     /* Number of Z-chars in last string:
                                           needed only for abbrev efficiency
                                           calculation in "directs.c"         */
 static int32 total_zchars_trans;       /* Number of Z-chars of text out
                                           (only used to calculate the above) */
-
-static int zchars_out_buffer[3],       /* During text translation, a buffer of
-                                          3 Z-chars at a time: when it's full
-                                          these are written as a 2-byte word */
-           zob_index;                  /* Index (0 to 2) into it             */
 
 uchar *translated_text;                /* Area holding translated strings
                                           until they are moved into the
@@ -207,9 +197,6 @@ static int try_abbreviations_from(uchar *text, int i, int from)
         if (text[i+1]==p[1])
         {   for (k=2; p[k]!=0; k++)
                 if (text[i+k]!=p[k]) goto NotMatched;
-            if (!glulx_mode) {
-                for (k=0; p[k]!=0; k++) text[i+k]=1;
-            }
             abbreviations[j].freq++;
             return(j);
             NotMatched: ;
@@ -287,9 +274,8 @@ extern char *abbreviation_text(int num)
    bit icky. */   
    
 extern int32 compile_string(char *b, int strctx)
-{   int32 i, j, k;
+{   int32 i;
     uchar *c;
-    int in_low_memory;
 
     if (execution_never_reaches_here) {
         /* No need to put strings into gametext.txt or the static/low
@@ -301,26 +287,8 @@ extern int32 compile_string(char *b, int strctx)
         }
     }
     
-    /* In Z-code, abbreviations go in the low memory pool (0x100). So
-       do strings explicitly defined with the Lowstring directive.
-       (In Glulx, the in_low_memory flag is ignored.) */
-    in_low_memory = (strctx == STRCTX_ABBREV || strctx == STRCTX_LOWSTRING);
 
-    if (!glulx_mode && in_low_memory)
-    {
-        k = translate_text(-1, b, strctx);
-        if (k<0) {
-            error("text translation failed");
-            k = 0;
-        }
-        ensure_memory_list_available(&low_strings_memlist, low_strings_top+k);
-        memcpy(low_strings+low_strings_top, translated_text, k);
-        j = low_strings_top;
-        low_strings_top += k;
-        return(0x21+(j/2));
-    }
-
-    if (glulx_mode && done_compression)
+    if (done_compression)
         compiler_error("Tried to add a string after compression was done.");
 
     i = translate_text(-1, b, strctx);
@@ -329,115 +297,28 @@ extern int32 compile_string(char *b, int strctx)
         i = 0;
     }
 
-    /* Insert null bytes as needed to ensure that the next static string */
-    /* also occurs at an address expressible as a packed address         */
-
-    if (!glulx_mode) {
-        int textalign;
-        if (oddeven_packing_switch) 
-            textalign = scale_factor*2;
-        else
-            textalign = scale_factor;
-        while ((i%textalign)!=0)
-        {
-            ensure_memory_list_available(&translated_text_memlist, i+2);
-            translated_text[i++] = 0;
-            translated_text[i++] = 0;
-        }
-    }
-
-    j = static_strings_extent;
-
     ensure_memory_list_available(&static_strings_area_memlist, static_strings_extent+i);
     for (c=translated_text; c<translated_text+i;
          c++, static_strings_extent++)
         static_strings_area[static_strings_extent] = *c;
 
-    if (!glulx_mode) {
-        return(j/scale_factor);
-    }
-    else {
-        /* The marker value is a one-based string number. (We reserve zero
-           to mean "not a string at all". */
-        return (++no_strings);
-    }
+    /* The marker value is a one-based string number. (We reserve zero
+       to mean "not a string at all". */
+    return (++no_strings);
 }
 
 /* ------------------------------------------------------------------------- */
 /*   Output a single Z-character into the buffer, and flush it if full       */
 /* ------------------------------------------------------------------------- */
 
-static void write_z_char_z(int i)
-{   uint32 j;
-    ASSERT_ZCODE();
-    total_zchars_trans++;
-    zchars_out_buffer[zob_index++]=(i%32);
-    if (zob_index!=3) return;
-    zob_index=0;
-    j= zchars_out_buffer[0]*0x0400 + zchars_out_buffer[1]*0x0020
-       + zchars_out_buffer[2];
-    
-    if (text_out_limit >= 0) {
-        if (text_out_pos+2 > text_out_limit) {
-            text_out_overflow = TRUE;
-            return;
-        }
-    }
-    else {
-        ensure_memory_list_available(&translated_text_memlist, text_out_pos+2);
-    }
-    
-    translated_text[text_out_pos++] = j/256; translated_text[text_out_pos++] = j%256;
-    total_bytes_trans+=2;
-}
-
-static void write_zscii(int zsc)
-{
-    int lookup_value, in_alphabet;
-
-    if (zsc==' ')
-    {   write_z_char_z(0);
-        return;
-    }
-
-    if (zsc < 0x100) lookup_value = zscii_to_alphabet_grid[zsc];
-
-    else lookup_value = -1;
-
-    if (lookup_value >= 0)
-    {   alphabet_used[lookup_value] = TRUE;
-        in_alphabet = lookup_value/26;
-        if (in_alphabet==1) write_z_char_z(4);  /* SHIFT to A1 */
-        if (in_alphabet==2) write_z_char_z(5);  /* SHIFT to A2 */
-        write_z_char_z(lookup_value%26 + 6);
-    }
-    else
-    {   write_z_char_z(5); write_z_char_z(6);
-        write_z_char_z(zsc/32); write_z_char_z(zsc%32);
-    }
-}
-
 /* ------------------------------------------------------------------------- */
 /*   Finish a Z-coded string, padding out with Z-char 5s if necessary and    */
 /*   setting the "end" bit on the final 2-byte word                          */
 /* ------------------------------------------------------------------------- */
 
-static void end_z_chars(void)
-{
-    zchars_trans_in_last_string=total_zchars_trans-zchars_trans_in_last_string;
-    while (zob_index!=0) write_z_char_z(5);
-    if (text_out_pos < 2) {
-        /* Something went wrong. */
-        text_out_overflow = TRUE;
-        return;
-    }
-    translated_text[text_out_pos-2] += 128;
-}
-
 /* Glulx handles this much more simply -- compression is done elsewhere. */
-static void write_z_char_g(int i)
+static void write_z_char(int i)
 {
-    ASSERT_GLULX();
     if (text_out_limit >= 0) {
         if (text_out_pos+1 > text_out_limit) {
             text_out_overflow = TRUE;
@@ -480,8 +361,8 @@ static int zchar_weight(int c)
 /* ------------------------------------------------------------------------- */
 
 extern int32 translate_text(int32 p_limit, char *s_text, int strctx)
-{   int i, j, k, in_alphabet, lookup_value, is_abbreviation;
-    int32 unicode; int zscii;
+{   int i, j, k, is_abbreviation;
+    int32 unicode;
     uchar *text_in;
 
     if (p_limit >= 0) {
@@ -510,14 +391,6 @@ extern int32 translate_text(int32 p_limit, char *s_text, int strctx)
 
     zchars_trans_in_last_string = total_zchars_trans;
 
-    /*  Start with the Z-characters output buffer empty                      */
-
-    zob_index=0;
-
-    if (!veneer_mode) {
-        no_user_strings++;
-    }
-    
     /*  If this is the first text translated since the abbreviations were
         declared, and if some were declared, then it's time to make the
         lookup table for abbreviations
@@ -604,454 +477,219 @@ extern int32 translate_text(int32 p_limit, char *s_text, int strctx)
     }
 
 
-    
-    if (!glulx_mode) {
+    /* The text storage here is, of course, temporary. Compression
+       will occur when we're finished compiling, so that all the
+       clever Huffman stuff will work.
+       In the stored text, we use "@@" to indicate @,
+       "@0" to indicate a zero byte,
+       "@ANNNN" to indicate an abbreviation,
+       "@DNNNN" to indicate a dynamic string thing.
+       "@UNNNN" to indicate a four-byte Unicode value (0x100 or higher).
+       (NNNN is a four-digit hex number using the letters A-P... an
+       ugly representation but a convenient one.) 
+    */
 
-        /*  The empty string of Z-text is illegal, since it can't carry an end
-            bit: so we translate an empty string of ASCII text to just the
-            pad character 5.  Printing this causes nothing to appear on screen. */
-    
-        if (text_in[0]==0) write_z_char_z(5);
-    
-        /*  Loop through the characters of the null-terminated input text: note
-            that if 1 is written over a character in the input text, it is
-            afterwards ignored  */
-    
-        for (i=0; text_in[i]!=0; i++)
-        {   total_chars_trans++;
-    
-            /*  Contract ".  " into ". " if double-space-removing switch set:
-                likewise "?  " and "!  " if the setting is high enough */
-    
-            if ((double_space_setting >= 1)
-                && (text_in[i+1]==' ') && (text_in[i+2]==' '))
-            {   if (text_in[i]=='.') text_in[i+2]=1;
-                if (double_space_setting >= 2)
-                {   if (text_in[i]=='?') text_in[i+2]=1;
-                    if (text_in[i]=='!') text_in[i+2]=1;
-                }
-            }
-    
-            /*  Try abbreviations if the economy switch set. */
-            /*  Look at the abbreviation schedule to see if we should abbreviate here. */
-            /*  Note: Just because the schedule has something doesn't mean we should abbreviate there; */
-            /*  sometimes you abbreviate before because it's better. If we have already replaced the */
-            /*  char by a '1', it means we're in the middle of an abbreviation; don't try to abbreviate then. */
-            if ((economy_switch) && (!is_abbreviation) && text_in[i] != 1 &&
-                ((j = abbreviations_optimal_parse_schedule[i]) != -1))
-            {
-                /* Fill with 1s, which will get ignored by everyone else. */
-                uchar *p = (uchar *)abbreviation_text(j);
-                for (k=0; p[k]!=0; k++) text_in[i+k]=1;
-                /* Actually write the abbreviation in the story file. */
-                abbreviations[j].freq++;
-                /* Abbreviations run from MAX_DYNAMIC_STRINGS to 96. */
-                j += MAX_DYNAMIC_STRINGS;
-                write_z_char_z(j/32+1); write_z_char_z(j%32);
-            }
-            
-    
-            /* If Unicode switch set, use text_to_unicode to perform UTF-8
-               decoding */
-            if (character_set_unicode && (text_in[i] & 0x80))
-            {   unicode = text_to_unicode((char *) (text_in+i));
-                zscii = unicode_to_zscii(unicode);
-                if (zscii != 5) write_zscii(zscii);
-                else
-                {   unicode_char_error(
-                        "Character can only be used if declared in \
-advance as part of 'Zcharacter table':", unicode);
-                }
-                i += textual_form_length - 1;
-                continue;
-            }
-    
-            /*  '@' is the escape character in Inform string notation: the various
-                possibilities are:
-    
-                    @@decimalnumber  :  write this ZSCII char (0 to 1023)
-                    @twodigits or    :  write the abbreviation string with this
-                    @(digits)               decimal number
-                    @(symbol)        :  write the abbreviation string with this
-                                            (constant) value
-                    @accentcode      :  this accented character: e.g.,
-                                            for @'e write an E-acute
-                    @{...}           :  this Unicode char (in hex)          */
-    
-            if (text_in[i]=='@')
-            {   if (text_in[i+1]=='(')
-                {
-                    /*   @(...) (dynamic string)   */
-                    int len = 0, digits = 0;
-                    i += 2;
-                    /* This accepts "12xyz" as a symbol, which it really isn't,
-                       but that just means it won't be found. */
-                    while ((text_in[i] == '_' || isalnum(text_in[i]))) {
-                        char ch = text_in[i++];
-                        if (isdigit(ch)) digits++;
-                        ensure_memory_list_available(&temp_symbol_memlist, len+1);
-                        temp_symbol[len++] = ch;
-                    }
-                    ensure_memory_list_available(&temp_symbol_memlist, len+1);
-                    temp_symbol[len] = '\0';
-                    j = -1;
-                    /* We would like to parse temp_symbol as *either* a decimal
-                       number or a constant symbol. */
-                    if (text_in[i] != ')' || len == 0) {
-                        error("'@(...)' abbreviation must contain a symbol");
-                    }
-                    else if (digits == len) {
-                        /* all digits; parse as decimal */
-                        j = atoi(temp_symbol);
-                    }
-                    else {
-                        int sym = get_symbol_index(temp_symbol);
-                        if (sym < 0 || (symbols[sym].flags & UNKNOWN_SFLAG) || symbols[sym].type != CONSTANT_T || symbols[sym].marker) {
-                            error_named("'@(...)' abbreviation expected a known constant value, but contained", temp_symbol);
-                        }
-                        else {
-                            symbols[sym].flags |= USED_SFLAG;
-                            j = symbols[sym].value;
-                        }
-                    }
-                    if (!glulx_mode && j >= 96) {
-                        error_max_dynamic_strings(j);
-                        j = -1;
-                    }
-                    if (j >= MAX_DYNAMIC_STRINGS) {
-                        error_max_dynamic_strings(j);
-                        j = -1;
-                    }
-                    if (j >= 0) {
-                        write_z_char_z(j/32+1); write_z_char_z(j%32);
-                    }
-                    else {
-                        write_z_char_z(' '); /* error fallback */
-                    }
-                }
-                else if (isdigit(text_in[i+1])!=0)
-                {   int d1, d2;
-    
-                    /*   @.. (dynamic string)   */
-    
-                    d1 = character_digit_value[text_in[i+1]];
-                    d2 = character_digit_value[text_in[i+2]];
-                    if ((d1 == 127) || (d1 >= 10) || (d2 == 127) || (d2 >= 10))
-                        error("'@..' must have two decimal digits");
-                    else
-                    {
-                        if (strctx == STRCTX_ABBREV || strctx == STRCTX_LOWSTRING)
-                            warning("The Z-machine standard does not allow dynamic strings inside an abbreviation or dynamic string.");
-                        j = d1*10 + d2;
-                        if (!glulx_mode && j >= 96) {
-                            error_max_dynamic_strings(j);
-                            j = -1;
-                        }
-                        if (j >= MAX_DYNAMIC_STRINGS) {
-                            /* Shouldn't get here with two digits */
-                            error_max_dynamic_strings(j);
-                            j = -1;
-                        }
-                        i+=2;
-                        if (j >= 0) {
-                            write_z_char_z(j/32+1); write_z_char_z(j%32);
-                        }
-                        else {
-                            write_z_char_z(' '); /* error fallback */
-                        }
-                    }
-                }
-                else
-                {
-                    /*   A string escape specifying an unusual character   */
-                    /*   Handles @@decimalnumber, @accentcode, @{...}  */
-    
-                    unicode = text_to_unicode((char *) (text_in+i));
-                    zscii = unicode_to_zscii(unicode);
-                    /* Prevent ~ and ^ from being translated to double-quote
-                       and new-line, as they ordinarily would be */
-                    if (zscii == 94) {
-                        write_z_char_z(5); write_z_char_z(6);
-                        write_z_char_z(94/32); write_z_char_z(94%32);
-                    }
-                    else if (zscii == 126) {
-                        write_z_char_z(5); write_z_char_z(6);
-                        write_z_char_z(126/32); write_z_char_z(126%32);
-                    }
-                    else if (zscii != 5) {
-                        write_zscii(zscii);
-                    }
-                    else {
-                        unicode_char_error(
-                            "Character can only be used if declared in \
-advance as part of 'Zcharacter table':", unicode);
-                    }
-                    i += textual_form_length - 1;
-                }
-            }
-            else
-            {   /*  Skip a character which has been over-written with the null
-                    value 1 earlier on  */
-    
-                if (text_in[i]!=1)
-                {   if (text_in[i]==' ') write_z_char_z(0);
-                    else
-                    {   j = (int) text_in[i];
-                        lookup_value = iso_to_alphabet_grid[j];
-                        if (lookup_value < 0)
-                        {   /*  The character isn't in the standard alphabets,
-                                so we have to use the ZSCII 4-char sequence */
-    
-                            if (lookup_value == -5)
-                            {   /*  Character isn't in the ZSCII set at all */
-    
-                                unicode = iso_to_unicode(j);
-                                unicode_char_error(
-                                    "Character can only be used if declared in \
-advance as part of 'Zcharacter table':", unicode);
-                                write_zscii(0x200 + unicode/0x100);
-                                write_zscii(0x300 + unicode%0x100);
-                            }
-                            else write_zscii(-lookup_value);
-                        }
-                        else
-                        {   /*  The character is in one of the standard
-                                alphabets: write a SHIFT to temporarily change
-                                alphabet if it isn't in alphabet 0, then write
-                                the Z-char */
-    
-                            alphabet_used[lookup_value] = TRUE;
-                            in_alphabet = lookup_value/26;
-                            if (in_alphabet==1) write_z_char_z(4);  /* SHIFT to A1 */
-                            if (in_alphabet==2) write_z_char_z(5);  /* SHIFT to A2 */
-                            write_z_char_z(lookup_value%26 + 6);
-                        }
-                    }
-                }
+    for (i=0; text_in[i]!=0; i++) {
+
+        /*  Contract ".  " into ". " if double-space-removing switch set:
+            likewise "?  " and "!  " if the setting is high enough. */
+        if ((double_space_setting >= 1)
+            && (text_in[i+1]==' ') && (text_in[i+2]==' ')) {
+            if (text_in[i]=='.'
+                || (double_space_setting >= 2 
+                    && (text_in[i]=='?' || text_in[i]=='!'))) {
+                text_in[i+1] = text_in[i];
+                i++;
             }
         }
-    
-        /*  Flush the Z-characters output buffer and set the "end" bit  */
-    
-        end_z_chars();
-    }
-    else {
 
-        /* The text storage here is, of course, temporary. Compression
-           will occur when we're finished compiling, so that all the
-           clever Huffman stuff will work.
-           In the stored text, we use "@@" to indicate @,
-           "@0" to indicate a zero byte,
-           "@ANNNN" to indicate an abbreviation,
-           "@DNNNN" to indicate a dynamic string thing.
-           "@UNNNN" to indicate a four-byte Unicode value (0x100 or higher).
-           (NNNN is a four-digit hex number using the letters A-P... an
-           ugly representation but a convenient one.) 
-        */
+        total_chars_trans++;
 
-        for (i=0; text_in[i]!=0; i++) {
-
-            /*  Contract ".  " into ". " if double-space-removing switch set:
-                likewise "?  " and "!  " if the setting is high enough. */
-            if ((double_space_setting >= 1)
-                && (text_in[i+1]==' ') && (text_in[i+2]==' ')) {
-                if (text_in[i]=='.'
-                    || (double_space_setting >= 2 
-                        && (text_in[i]=='?' || text_in[i]=='!'))) {
-                    text_in[i+1] = text_in[i];
-                    i++;
-                }
-            }
-
-            total_chars_trans++;
-
-            /*  Try abbreviations if the economy switch set. We have to be in
-                compression mode too, since the abbreviation mechanism is part
-                of string decompression. */
-      
-            if ((economy_switch) && (compression_switch) && (!is_abbreviation)
-                && ((k=abbrevs_lookup[text_in[i]])!=-1)
-                && ((j=try_abbreviations_from(text_in, i, k)) != -1)) {
-                char *cx = abbreviation_text(j);
-                i += (strlen(cx)-1);
-                write_z_char_g('@');
-                write_z_char_g('A');
-                write_z_char_g('A' + ((j >>12) & 0x0F));
-                write_z_char_g('A' + ((j >> 8) & 0x0F));
-                write_z_char_g('A' + ((j >> 4) & 0x0F));
-                write_z_char_g('A' + ((j     ) & 0x0F));
-            }
-            else if (text_in[i] == '@') {
-                if (text_in[i+1]=='(') {
-                    int len = 0, digits = 0;
-                    i += 2;
-                    /* This accepts "12xyz" as a symbol, which it really isn't,
-                       but that just means it won't be found. */
-                    while ((text_in[i] == '_' || isalnum(text_in[i]))) {
-                        char ch = text_in[i++];
-                        if (isdigit(ch)) digits++;
-                        ensure_memory_list_available(&temp_symbol_memlist, len+1);
-                        temp_symbol[len++] = ch;
-                    }
+        /*  Try abbreviations if the economy switch set. We have to be in
+            compression mode too, since the abbreviation mechanism is part
+            of string decompression. */
+  
+        if ((economy_switch) && (compression_switch) && (!is_abbreviation)
+            && ((k=abbrevs_lookup[text_in[i]])!=-1)
+            && ((j=try_abbreviations_from(text_in, i, k)) != -1)) {
+            char *cx = abbreviation_text(j);
+            i += (strlen(cx)-1);
+            write_z_char('@');
+            write_z_char('A');
+            write_z_char('A' + ((j >>12) & 0x0F));
+            write_z_char('A' + ((j >> 8) & 0x0F));
+            write_z_char('A' + ((j >> 4) & 0x0F));
+            write_z_char('A' + ((j     ) & 0x0F));
+        }
+        else if (text_in[i] == '@') {
+            if (text_in[i+1]=='(') {
+                int len = 0, digits = 0;
+                i += 2;
+                /* This accepts "12xyz" as a symbol, which it really isn't,
+                   but that just means it won't be found. */
+                while ((text_in[i] == '_' || isalnum(text_in[i]))) {
+                    char ch = text_in[i++];
+                    if (isdigit(ch)) digits++;
                     ensure_memory_list_available(&temp_symbol_memlist, len+1);
-                    temp_symbol[len] = '\0';
-                    j = -1;
-                    /* We would like to parse temp_symbol as *either* a decimal
-                       number or a constant symbol. */
-                    if (text_in[i] != ')' || len == 0) {
-                        error("'@(...)' abbreviation must contain a symbol");
-                    }
-                    else if (digits == len) {
-                        /* all digits; parse as decimal */
-                        j = atoi(temp_symbol);
+                    temp_symbol[len++] = ch;
+                }
+                ensure_memory_list_available(&temp_symbol_memlist, len+1);
+                temp_symbol[len] = '\0';
+                j = -1;
+                /* We would like to parse temp_symbol as *either* a decimal
+                   number or a constant symbol. */
+                if (text_in[i] != ')' || len == 0) {
+                    error("'@(...)' abbreviation must contain a symbol");
+                }
+                else if (digits == len) {
+                    /* all digits; parse as decimal */
+                    j = atoi(temp_symbol);
+                }
+                else {
+                    int sym = get_symbol_index(temp_symbol);
+                    if (sym < 0 || (symbols[sym].flags & UNKNOWN_SFLAG) || symbols[sym].type != CONSTANT_T || symbols[sym].marker) {
+                        error_named("'@(...)' abbreviation expected a known constant value, but contained", temp_symbol);
                     }
                     else {
-                        int sym = get_symbol_index(temp_symbol);
-                        if (sym < 0 || (symbols[sym].flags & UNKNOWN_SFLAG) || symbols[sym].type != CONSTANT_T || symbols[sym].marker) {
-                            error_named("'@(...)' abbreviation expected a known constant value, but contained", temp_symbol);
-                        }
-                        else {
-                            symbols[sym].flags |= USED_SFLAG;
-                            j = symbols[sym].value;
-                        }
+                        symbols[sym].flags |= USED_SFLAG;
+                        j = symbols[sym].value;
                     }
+                }
+                if (j >= MAX_DYNAMIC_STRINGS) {
+                    error_max_dynamic_strings();
+                    j = -1;
+                }
+                if (j+1 >= no_dynamic_strings)
+                    no_dynamic_strings = j+1;
+                if (j >= 0) {
+                    write_z_char('@');
+                    write_z_char('D');
+                    write_z_char('A' + ((j >>12) & 0x0F));
+                    write_z_char('A' + ((j >> 8) & 0x0F));
+                    write_z_char('A' + ((j >> 4) & 0x0F));
+                    write_z_char('A' + ((j     ) & 0x0F));
+                }
+                else {
+                    write_z_char(' '); /* error fallback */
+                }
+            }
+            else if (isdigit(text_in[i+1])) {
+                int d1, d2;
+                d1 = character_digit_value[text_in[i+1]];
+                d2 = character_digit_value[text_in[i+2]];
+                if ((d1 == 127) || (d1 >= 10) || (d2 == 127) || (d2 >= 10)) {
+                    error("'@..' must have two decimal digits");
+                }
+                else {
+                    if (!compression_switch)
+                        warning("'@..' print variable will not work in non-compressed \
+string; substituting '   '.");
+                    i += 2;
+                    j = d1*10 + d2;
                     if (j >= MAX_DYNAMIC_STRINGS) {
-                        error_max_dynamic_strings(j);
+                        error_max_dynamic_strings();
                         j = -1;
                     }
                     if (j+1 >= no_dynamic_strings)
                         no_dynamic_strings = j+1;
                     if (j >= 0) {
-                        write_z_char_g('@');
-                        write_z_char_g('D');
-                        write_z_char_g('A' + ((j >>12) & 0x0F));
-                        write_z_char_g('A' + ((j >> 8) & 0x0F));
-                        write_z_char_g('A' + ((j >> 4) & 0x0F));
-                        write_z_char_g('A' + ((j     ) & 0x0F));
+                        write_z_char('@');
+                        write_z_char('D');
+                        write_z_char('A' + ((j >>12) & 0x0F));
+                        write_z_char('A' + ((j >> 8) & 0x0F));
+                        write_z_char('A' + ((j >> 4) & 0x0F));
+                        write_z_char('A' + ((j     ) & 0x0F));
                     }
                     else {
-                        write_z_char_g(' '); /* error fallback */
+                        write_z_char(' '); /* error fallback */
                     }
-                }
-                else if (isdigit(text_in[i+1])) {
-                    int d1, d2;
-                    d1 = character_digit_value[text_in[i+1]];
-                    d2 = character_digit_value[text_in[i+2]];
-                    if ((d1 == 127) || (d1 >= 10) || (d2 == 127) || (d2 >= 10)) {
-                        error("'@..' must have two decimal digits");
-                    }
-                    else {
-                        if (!compression_switch)
-                            warning("'@..' print variable will not work in non-compressed \
-string; substituting '   '.");
-                        i += 2;
-                        j = d1*10 + d2;
-                        if (j >= MAX_DYNAMIC_STRINGS) {
-                            error_max_dynamic_strings(j);
-                            j = -1;
-                        }
-                        if (j+1 >= no_dynamic_strings)
-                            no_dynamic_strings = j+1;
-                        if (j >= 0) {
-                            write_z_char_g('@');
-                            write_z_char_g('D');
-                            write_z_char_g('A' + ((j >>12) & 0x0F));
-                            write_z_char_g('A' + ((j >> 8) & 0x0F));
-                            write_z_char_g('A' + ((j >> 4) & 0x0F));
-                            write_z_char_g('A' + ((j     ) & 0x0F));
-                        }
-                        else {
-                            write_z_char_g(' '); /* error fallback */
-                        }
-                    }
-                }
-                else {
-                    unicode = text_to_unicode((char *) (text_in+i));
-                    i += textual_form_length - 1;
-                    if (unicode == '@' || unicode == '\0') {
-                        write_z_char_g('@');
-                        write_z_char_g(unicode ? '@' : '0');
-                    }
-                    else if (unicode >= 0 && unicode < 256) {
-                        write_z_char_g(unicode);
-                    }
-                    else {
-                        if (!compression_switch) {
-                            warning("Unicode characters will not work in non-compressed \
-string; substituting '?'.");
-                            write_z_char_g('?');
-                        }
-                        else {
-                            j = unicode_entity_index(unicode);
-                            write_z_char_g('@');
-                            write_z_char_g('U');
-                            write_z_char_g('A' + ((j >>12) & 0x0F));
-                            write_z_char_g('A' + ((j >> 8) & 0x0F));
-                            write_z_char_g('A' + ((j >> 4) & 0x0F));
-                            write_z_char_g('A' + ((j     ) & 0x0F));
-                        }
-                    }
-                }
-            }
-            else if (text_in[i] == '^')
-                write_z_char_g(0x0A);
-            else if (text_in[i] == '~')
-                write_z_char_g('"');
-            else if (character_set_unicode) {
-                if (text_in[i] & 0x80) {
-                    unicode = text_to_unicode((char *) (text_in+i));
-                    i += textual_form_length - 1;
-                    if (unicode >= 0 && unicode < 256) {
-                        write_z_char_g(unicode);
-                    }
-                    else {
-                        if (!compression_switch) {
-                            warning("Unicode characters will not work in non-compressed \
-string; substituting '?'.");
-                            write_z_char_g('?');
-                        }
-                        else {
-                            j = unicode_entity_index(unicode);
-                            write_z_char_g('@');
-                            write_z_char_g('U');
-                            write_z_char_g('A' + ((j >>12) & 0x0F));
-                            write_z_char_g('A' + ((j >> 8) & 0x0F));
-                            write_z_char_g('A' + ((j >> 4) & 0x0F));
-                            write_z_char_g('A' + ((j     ) & 0x0F));
-                        }
-                    }
-                }
-                else {
-                    write_z_char_g(text_in[i]);
                 }
             }
             else {
-                unicode = iso_to_unicode_grid[text_in[i]];
-                if (unicode >= 0 && unicode < 256) {
-                    write_z_char_g(unicode);
+                unicode = text_to_unicode((char *) (text_in+i));
+                i += textual_form_length - 1;
+                if (unicode == '@' || unicode == '\0') {
+                    write_z_char('@');
+                    write_z_char(unicode ? '@' : '0');
+                }
+                else if (unicode >= 0 && unicode < 256) {
+                    write_z_char(unicode);
                 }
                 else {
                     if (!compression_switch) {
                         warning("Unicode characters will not work in non-compressed \
 string; substituting '?'.");
-                        write_z_char_g('?');
+                        write_z_char('?');
                     }
                     else {
                         j = unicode_entity_index(unicode);
-                        write_z_char_g('@');
-                        write_z_char_g('U');
-                        write_z_char_g('A' + ((j >>12) & 0x0F));
-                        write_z_char_g('A' + ((j >> 8) & 0x0F));
-                        write_z_char_g('A' + ((j >> 4) & 0x0F));
-                        write_z_char_g('A' + ((j     ) & 0x0F));
+                        write_z_char('@');
+                        write_z_char('U');
+                        write_z_char('A' + ((j >>12) & 0x0F));
+                        write_z_char('A' + ((j >> 8) & 0x0F));
+                        write_z_char('A' + ((j >> 4) & 0x0F));
+                        write_z_char('A' + ((j     ) & 0x0F));
                     }
                 }
             }
         }
-        write_z_char_g(0);
-        zchars_trans_in_last_string=total_zchars_trans-zchars_trans_in_last_string;
-
+        else if (text_in[i] == '^')
+            write_z_char(0x0A);
+        else if (text_in[i] == '~')
+            write_z_char('"');
+        else if (character_set_unicode) {
+            if (text_in[i] & 0x80) {
+                unicode = text_to_unicode((char *) (text_in+i));
+                i += textual_form_length - 1;
+                if (unicode >= 0 && unicode < 256) {
+                    write_z_char(unicode);
+                }
+                else {
+                    if (!compression_switch) {
+                        warning("Unicode characters will not work in non-compressed \
+string; substituting '?'.");
+                        write_z_char('?');
+                    }
+                    else {
+                        j = unicode_entity_index(unicode);
+                        write_z_char('@');
+                        write_z_char('U');
+                        write_z_char('A' + ((j >>12) & 0x0F));
+                        write_z_char('A' + ((j >> 8) & 0x0F));
+                        write_z_char('A' + ((j >> 4) & 0x0F));
+                        write_z_char('A' + ((j     ) & 0x0F));
+                    }
+                }
+            }
+            else {
+                write_z_char(text_in[i]);
+            }
+        }
+        else {
+            unicode = iso_to_unicode_grid[text_in[i]];
+            if (unicode >= 0 && unicode < 256) {
+                write_z_char(unicode);
+            }
+            else {
+                if (!compression_switch) {
+                    warning("Unicode characters will not work in non-compressed \
+string; substituting '?'.");
+                    write_z_char('?');
+                }
+                else {
+                    j = unicode_entity_index(unicode);
+                    write_z_char('@');
+                    write_z_char('U');
+                    write_z_char('A' + ((j >>12) & 0x0F));
+                    write_z_char('A' + ((j >> 8) & 0x0F));
+                    write_z_char('A' + ((j >> 4) & 0x0F));
+                    write_z_char('A' + ((j     ) & 0x0F));
+                }
+            }
+        }
     }
+    write_z_char(0);
+    zchars_trans_in_last_string=total_zchars_trans-zchars_trans_in_last_string;
 
     if (text_out_overflow)
         return -1;
@@ -1823,16 +1461,10 @@ extern void optimise_abbreviations(void)
 /*   Instead, the dictionary is stored as a binary tree, which is kept       */
 /*   balanced with the red-black algorithm.                                  */
 /* ------------------------------------------------------------------------- */
-/*   A dictionary table similar to the Z-machine format is kept: there is a  */
-/*   7-byte header (left blank here to be filled in at the                   */
-/*   construct_storyfile() stage in "tables.c") and then a sequence of       */
-/*   records, one per word, in the form                                      */
-/*                                                                           */
-/*        <Z-coded text>    <flags>   <verbnumber>     <adjectivenumber>     */
-/*        4 or 6 bytes       byte        byte             byte               */
-/*                                                                           */
-/*   For Glulx, the form is instead: (See below about Unicode-valued         */
-/*   dictionaries and DICT_WORD_BYTES.)                                      */
+/*   A dictionary table is kept: a header (left blank here to be filled in   */
+/*   at the construct_storyfile() stage in "tables.c") and then a sequence   */
+/*   of records, one per word, in the form (see below about Unicode-valued   */
+/*   dictionaries and DICT_WORD_BYTES)                                       */
 /*                                                                           */
 /*        <tag>  <plain text>    <flags>  <verbnumber>   <adjectivenumber>   */
 /*         $60    DICT_WORD_BYTES short    short          short              */
@@ -1848,11 +1480,10 @@ extern void optimise_abbreviations(void)
 /*   (*_DFLAG values).                                                       */
 /*                                                                           */
 /*   In grammar version 2, the third field (adjectivenumber) is unused (and  */
-/*   zero). It may be omitted entirely with the ZCODE_LESS_DICT_DATA option. */
+/*   zero).                                                                  */
 /*                                                                           */
 /*   The compiler generates special constants #dict_par1, #dict_par2,        */
-/*   #dict_par3 to refer to the byte offsets of the three fields. In         */
-/*   Z-code v3, these are 4/5/6; in v4+, they are 6/7/8. In Glulx, they      */
+/*   #dict_par3 to refer to the byte offsets of the three fields. These      */
 /*   are $DICT_WORD_SIZE+2/4/6, referring to the *low* bytes of the three    */
 /*   fields. (The high bytes are $DICT_WORD_SIZE+1/3/5.)                     */
 /* ------------------------------------------------------------------------- */
@@ -1876,8 +1507,6 @@ int dict_entries;                     /* Total number of records entered     */
 /*                                                                           */
 /*   In modifying the compiler for Glulx, I found it easier to discard the   */
 /*   typedef, and operate directly on uchar arrays of length DICT_WORD_SIZE. */
-/*   In Z-code, DICT_WORD_SIZE will be 6, so the Z-code compiler will work   */
-/*   as before. In Glulx, it can be any value.                               */
 /*                                                                           */
 /*   In further modifying the compiler to generate a Unicode dictionary,     */
 /*   I have to store four-byte values in the uchar array. We make the array  */
@@ -1908,166 +1537,7 @@ static int prepared_dictflags_pos;  /* Dict flags set by the current word */
 static int prepared_dictflags_neg;  /* Dict flags *not* set by the word */
 
 /* Also used by verbs.c */
-static void dictionary_prepare_z(char *dword, uchar *optresult)
-{   int i, j, k, k2, wd[13];
-    int32 tot;
-    int negflag;
-
-    /* A rapid text translation algorithm using only the simplified rules
-       applying to the text of dictionary entries: first produce a sequence
-       of 6 (v3) or 9 (v4+) Z-characters                                     */
-
-    int dictsize = (version_number==3) ? 6 : 9;
-
-    /* Flag to set if a dict word is truncated. We only do this if
-       DICT_TRUNCATE_FLAG, however. */
-    int truncflag = (DICT_TRUNCATE_FLAG ? TRUNC_DFLAG : NONE_DFLAG);
-
-    /* Will be set to suppress dict flags if we're past the size limit.
-       But only if LONG_DICT_FLAG_BUG. */
-    int truncbug = FALSE;
-
-    prepared_dictflags_pos = 0;
-    prepared_dictflags_neg = 0;
-
-    for (i=0, j=0; dword[j]!=0; j++)
-    {
-        if ((dword[j] == '/') && (dword[j+1] == '/'))
-        {
-            /* The rest of the word is dict flags. Run through them. */
-            negflag = FALSE;
-            for (j+=2; dword[j] != 0; j++)
-            {
-                if (truncbug) continue; /* do not set flags */
-                switch(dword[j])
-                {
-                    case '~':
-                        if (!dword[j+1])
-                            error_named("'//~' with no flag character (psn) in dict word", dword);
-                        negflag = !negflag;
-                        break;
-                    case 'p':
-                        if (!negflag)
-                            prepared_dictflags_pos |= PLURAL_DFLAG;
-                        else
-                            prepared_dictflags_neg |= PLURAL_DFLAG;
-                        negflag = FALSE;
-                        break;
-                    case 's':
-                        if (!negflag)
-                            prepared_dictflags_pos |= SING_DFLAG;
-                        else
-                            prepared_dictflags_neg |= SING_DFLAG;
-                        negflag = FALSE;
-                        break;
-                    case 'n':
-                        if (!negflag)
-                            prepared_dictflags_pos |= NOUN_DFLAG;
-                        else
-                            prepared_dictflags_neg |= NOUN_DFLAG;
-                        negflag = FALSE;
-                        break;
-                    default:
-                        error_named("Expected flag character (psn~) after '//' in dict word", dword);
-                        break;
-                }
-            }
-            break;
-        }
-
-        /* LONG_DICT_FLAG_BUG emulates the old behavior where we stop looping
-           at dictsize. */
-        if (LONG_DICT_FLAG_BUG && i>=dictsize)
-            truncbug = TRUE;
-
-        k=(int) dword[j];
-        if (k==(int) '\'')
-            warning_named("Obsolete usage: use the ^ character for the \
-apostrophe in", dword);
-        if (k==(int) '^') k=(int) '\'';
-        if (k=='\"') k='~';
-
-        if (k==(int) '@' || (character_set_unicode && (k & 0x80)))
-        {   int unicode = text_to_unicode(dword+j);
-            if ((unicode < 128) && isupper(unicode)) unicode = tolower(unicode);
-            k = unicode_to_zscii(unicode);
-            j += textual_form_length - 1;
-            if ((k == 5) || (k >= 0x100))
-            {   unicode_char_error(
-                   "Character can be printed but not input:", unicode);
-                k = '?';
-            }
-            k2 = zscii_to_alphabet_grid[(uchar) k];
-        }
-        else
-        {   if (isupper(k)) k = tolower(k);
-            k2 = iso_to_alphabet_grid[(uchar) k];
-        }
-
-        if (k2 < 0)
-        {   if ((k2 == -5) || (k2 <= -0x100))
-                char_error("Character can be printed but not input:", k);
-            else
-            {   /* Use 4 more Z-chars to encode a ZSCII escape sequence.
-                   If the last character can't be written, set TRUNC flag. */
-                if (i<dictsize)
-                    wd[i++] = 5;
-                if (i<dictsize)
-                    wd[i++] = 6;
-                k2 = -k2;
-                if (i<dictsize)
-                    wd[i++] = k2/32;
-                if (i<dictsize)
-                    wd[i++] = k2%32;
-                else
-                    prepared_dictflags_pos |= truncflag;
-            }
-        }
-        else
-        {   alphabet_used[k2] = TRUE;
-            if ((k2/26)!=0 && i<dictsize)
-                wd[i++]=3+(k2/26);            /* Change alphabet for symbols */
-            if (i<dictsize)
-                wd[i++]=6+(k2%26);            /* Write the Z character       */
-            else
-                prepared_dictflags_pos |= truncflag;
-        }
-    }
-
-    if (i > dictsize)
-        compiler_error("dict word buffer overflow");
-
-    /* Fill up to the end of the dictionary block with PAD characters
-       (for safety, we right-pad to 9 chars even in V3)                      */
-
-    for (; i<9; i++) wd[i]=5;
-
-    /* The array of Z-chars is converted to two or three 2-byte blocks       */
-    ensure_memory_list_available(&prepared_sort_memlist, DICT_WORD_BYTES);
-    
-    tot = wd[2] + wd[1]*(1<<5) + wd[0]*(1<<10);
-    prepared_sort[1]=tot%0x100;
-    prepared_sort[0]=(tot/0x100)%0x100;
-    tot = wd[5] + wd[4]*(1<<5) + wd[3]*(1<<10);
-    prepared_sort[3]=tot%0x100;
-    prepared_sort[2]=(tot/0x100)%0x100;
-    if (version_number==3)
-        tot = 0;
-    else
-        tot = wd[8] + wd[7]*(1<<5) + wd[6]*(1<<10);
-    prepared_sort[5]=tot%0x100;
-    prepared_sort[4]=(tot/0x100)%0x100;
-
-    /* Set the "end bit" on the 2nd (in v3) or the 3rd (v4+) 2-byte block    */
-
-    if (version_number==3) prepared_sort[2]+=0x80;
-                      else prepared_sort[4]+=0x80;
-
-    if (optresult) copy_sorts(optresult, prepared_sort);
-}
-
-/* Also used by verbs.c */
-static void dictionary_prepare_g(char *dword, uchar *optresult)
+extern void dictionary_prepare(char *dword, uchar *optresult)
 { 
     int i, j, k;
     int32 unicode;
@@ -2201,14 +1671,6 @@ Define DICT_CHAR_SIZE=4 for a Unicode-compatible dictionary.");
     if (optresult) copy_sorts(optresult, prepared_sort);
 }
 
-extern void dictionary_prepare(char *dword, uchar *optresult)
-{
-    if (!glulx_mode)
-        dictionary_prepare_z(dword, optresult);
-    else
-        dictionary_prepare_g(dword, optresult);
-}
-
 /* ------------------------------------------------------------------------- */
 /*   The arrays below are all concerned with the problem of alphabetically   */
 /*   sorting the dictionary during the compilation pass.                     */
@@ -2255,10 +1717,7 @@ static void dictionary_begin_pass(void)
     /*  Leave room for the 7-byte header (added in "tables.c" much later)    */
     /*  Glulx has a 4-byte header instead. */
 
-    if (!glulx_mode)
-        dictionary_top = 7;
-    else
-        dictionary_top = 4;
+    dictionary_top = 4;
 
     ensure_memory_list_available(&dictionary_memlist, dictionary_top);
     
@@ -2307,7 +1766,7 @@ extern int dictionary_find(char *dword)
 /*  fields; unless it already exists, in which case OR the data fields with  */
 /*  those flags.                                                             */
 /*                                                                           */
-/*  These fields are one byte each in Z-code, two bytes each in Glulx.       */
+/*  These fields are two bytes each.                                         */
 /*                                                                           */
 /*  Returns: the accession number.                                           */
 /* ------------------------------------------------------------------------- */
@@ -2317,7 +1776,6 @@ extern int dictionary_add(char *dword, int flag1, int flag2, int flag3)
     int ggfr = 0, gfr = 0, fr = 0, r = 0;
     int ggf = VACANT, gf = VACANT, f = VACANT, at = root;
     int a, b;
-    int res=((version_number==3)?4:6);
 
     /* Fill in prepared_sort and prepared_dictflags. */
     dictionary_prepare(dword, NULL);
@@ -2342,18 +1800,10 @@ extern int dictionary_add(char *dword, int flag1, int flag2, int flag3)
         n = compare_sorts(prepared_sort, dict_sort_codes+at*DICT_WORD_BYTES);
         if (n==0)
         {
-            if (!glulx_mode) {
-                p = dictionary+7 + at*DICT_ENTRY_BYTE_LENGTH + res;
-                p[0] |= flag1; p[1] |= flag2;
-                if (!ZCODE_LESS_DICT_DATA)
-                    p[2] |= flag3;
-            }
-            else {
-                p = dictionary+4 + at*DICT_ENTRY_BYTE_LENGTH + DICT_ENTRY_FLAG_POS;
-                p[0] |= (flag1/256); p[1] |= (flag1%256); 
-                p[2] |= (flag2/256); p[3] |= (flag2%256); 
-                p[4] |= (flag3/256); p[5] |= (flag3%256);
-            }
+            p = dictionary+4 + at*DICT_ENTRY_BYTE_LENGTH + DICT_ENTRY_FLAG_POS;
+            p[0] |= (flag1/256); p[1] |= (flag1%256); 
+            p[2] |= (flag2/256); p[3] |= (flag2%256); 
+            p[4] |= (flag3/256); p[5] |= (flag3%256);
             return at;
         }
         if (n>0) r=1; else r=0;
@@ -2448,25 +1898,7 @@ extern int dictionary_add(char *dword, int flag1, int flag2, int flag3)
 
     /*  Address in Inform's own dictionary table to write the record to      */
 
-    if (!glulx_mode) {
-
-        ensure_memory_list_available(&dictionary_memlist, dictionary_top + DICT_ENTRY_BYTE_LENGTH);
-        p = dictionary + DICT_ENTRY_BYTE_LENGTH*dict_entries + 7;
-
-        /*  So copy in the 4 (or 6) bytes of Z-coded text and the 3 data 
-            bytes */
-
-        p[0]=prepared_sort[0]; p[1]=prepared_sort[1];
-        p[2]=prepared_sort[2]; p[3]=prepared_sort[3];
-        if (version_number > 3)
-        {   p[4]=prepared_sort[4]; p[5]=prepared_sort[5]; }
-        p[res]=flag1; p[res+1]=flag2;
-        if (!ZCODE_LESS_DICT_DATA) p[res+2]=flag3;
-
-        dictionary_top += DICT_ENTRY_BYTE_LENGTH;
-
-    }
-    else {
+    {
         int i;
         ensure_memory_list_available(&dictionary_memlist, dictionary_top + DICT_ENTRY_BYTE_LENGTH);
         p = dictionary + 4 + DICT_ENTRY_BYTE_LENGTH*dict_entries;
@@ -2499,19 +1931,12 @@ extern int dictionary_add(char *dword, int flag1, int flag2, int flag3)
 
 extern void dictionary_set_verb_number(int dictword, int infverb)
 {
-    int flag2 = ((glulx_mode)?(0xffff-infverb):(0xff-infverb));
+    int flag2 = (0xffff-infverb);
     if (dictword >= 0 && dictword < dict_entries)
     {
         uchar *p;
-        if (!glulx_mode) {
-            int res = ((version_number==3)?4:6);
-            p=dictionary+7+dictword*DICT_ENTRY_BYTE_LENGTH+res; 
-            p[1]=flag2;
-        }
-        else {
-            p=dictionary+4 + dictword*DICT_ENTRY_BYTE_LENGTH + DICT_ENTRY_FLAG_POS; 
-            p[2]=flag2/256; p[3]=flag2%256;
-        }
+        p=dictionary+4 + dictword*DICT_ENTRY_BYTE_LENGTH + DICT_ENTRY_FLAG_POS; 
+        p[2]=flag2/256; p[3]=flag2%256;
     }
 }
 
@@ -2618,58 +2043,6 @@ static int show_uchar(uint32 c)
     return FALSE;
 }
 
-/* Decode a compressed dict word (from within the dictionary table)
-   into ASCII or the source-code charset.
-   
-   The results argument must have room for at least 9*7 characters,
-   plus a terminator. (See zscii_to_text().)
- */
-static void dictword_to_text(uchar *p, char *results)
-{   int i, shift, cc, zchar; uchar encoded_word[9];
-    encoded_word[0] = (((int) p[0])&0x7c)/4;
-    encoded_word[1] = 8*(((int) p[0])&0x3) + (((int) p[1])&0xe0)/32;
-    encoded_word[2] = ((int) p[1])&0x1f;
-    encoded_word[3] = (((int) p[2])&0x7c)/4;
-    encoded_word[4] = 8*(((int) p[2])&0x3) + (((int) p[3])&0xe0)/32;
-    encoded_word[5] = ((int) p[3])&0x1f;
-    if (version_number > 3)
-    {   encoded_word[6] = (((int) p[4])&0x7c)/4;
-        encoded_word[7] = 8*(((int) p[4])&0x3) + (((int) p[5])&0xe0)/32;
-        encoded_word[8] = ((int) p[5])&0x1f;
-    }
-    else
-    {
-        encoded_word[6] = encoded_word[7] = encoded_word[8] = 0;
-    }
-
-    shift = 0; cc = 0;
-    for (i=0; i< ((version_number==3)?6:9); i++)
-    {   zchar = encoded_word[i];
-
-        if (zchar == 4) shift = 1;
-        else
-        if (zchar == 5) shift = 2;
-        else
-        {   if ((shift == 2) && (zchar == 6))
-            {   zchar = 32*encoded_word[i+1] + encoded_word[i+2];
-                i += 2;
-                if ((zchar>=32) && (zchar<=126))
-                    results[cc++] = zchar;
-                else
-                {   int len = zscii_to_text(results+cc, zchar);
-                    cc += len;
-                }
-            }
-            else
-            {   int len = zscii_to_text(results+cc, (alphabet[shift])[zchar-6]);
-                cc += len;
-            }
-            shift = 0;
-        }
-    }
-    results[cc] = 0;
-}
-
 /* Print a dictionary word to stdout. (Mostly used by the "--trace verbs"
    option.)
  */
@@ -2680,29 +2053,18 @@ void print_dict_word(int node)
 
     buf_clear();
     
-    if (!glulx_mode) {
-        char textual_form[64];
-        p = (uchar *)dictionary + 7 + DICT_ENTRY_BYTE_LENGTH*node;
-        
-        dictword_to_text(p, textual_form);
-        
-        for (cprinted = 0; textual_form[cprinted]!=0; cprinted++)
-            show_uchar((uchar)textual_form[cprinted]);
-    }
-    else {
-        p = (uchar *)dictionary + 4 + DICT_ENTRY_BYTE_LENGTH*node;
-        
-        for (cprinted = 0; cprinted<DICT_WORD_SIZE; cprinted++)
-        {
-            uint32 ch;
-            if (DICT_CHAR_SIZE == 1)
-                ch = p[1+cprinted];
-            else
-                ch = (p[4*cprinted+4] << 24) + (p[4*cprinted+5] << 16) + (p[4*cprinted+6] << 8) + (p[4*cprinted+7]);
-            if (!ch)
-                break;
-            show_uchar(ch);
-        }
+    p = (uchar *)dictionary + 4 + DICT_ENTRY_BYTE_LENGTH*node;
+    
+    for (cprinted = 0; cprinted<DICT_WORD_SIZE; cprinted++)
+    {
+        uint32 ch;
+        if (DICT_CHAR_SIZE == 1)
+            ch = p[1+cprinted];
+        else
+            ch = (p[4*cprinted+4] << 24) + (p[4*cprinted+5] << 16) + (p[4*cprinted+6] << 8) + (p[4*cprinted+7]);
+        if (!ch)
+            break;
+        show_uchar(ch);
     }
 
     buf_term();
@@ -2715,100 +2077,13 @@ void print_dict_word(int node)
    Called from *both* show_dictionary() (to print to stdout) and
    write_dictionary_to_transcript() (to write to the transcript stream).
 */
-static void recursively_show_z(int node, int level)
-{   int i, cprinted, flags; uchar *p;
-    char buf[64];
-    int res = (version_number == 3)?4:6; /* byte length of encoded text */
-
-    if (dtree[node].branch[0] != VACANT)
-        recursively_show_z(dtree[node].branch[0], level);
-
-    p = (uchar *)dictionary + 7 + DICT_ENTRY_BYTE_LENGTH*node;
-
-    dictword_to_text(p, buf);
-
-    for (cprinted = 0; buf[cprinted]!=0; cprinted++)
-        show_uchar((uchar)buf[cprinted]);
-    for (; cprinted < 4 + ((version_number==3)?6:9); cprinted++)
-        buf_put_byte(' ');
-    dict_show_linelen += cprinted;
-    
-    /* Level 1+ is used when printing to stdout, not when writing to the
-       transcript file. */
-    if (level >= 1)
-    {
-        if (level >= 2) {
-            for (i=0; i<DICT_ENTRY_BYTE_LENGTH; i++) {
-                sprintf(buf, "%02x ",p[i]);
-                buf_put_bytes(buf);
-            }
-        }
-
-        flags = (int) p[res];
-        if (flags & NOUN_DFLAG)
-            buf_put_bytes("noun ");
-        else
-            buf_put_bytes("     ");
-        if (flags & PLURAL_DFLAG)
-            buf_put_bytes("p ");
-        else
-            buf_put_bytes("  ");
-        if (flags & SING_DFLAG)
-            buf_put_bytes("s ");
-        else
-            buf_put_bytes("  ");
-        if (DICT_TRUNCATE_FLAG) {
-            if (flags & TRUNC_DFLAG)
-                buf_put_bytes("tr ");
-            else
-                buf_put_bytes("   ");
-        }
-        if (flags & PREP_DFLAG)
-        {   if (grammar_version_number == 1) {
-                sprintf(buf, "preposition:%d  ", (int) p[res+2]);
-                buf_put_bytes(buf);
-            }
-            else {
-                buf_put_bytes("preposition    ");
-            }
-        }
-        if (flags & META_DFLAG) {
-            buf_put_bytes("meta");
-        }
-        if (flags & VERB_DFLAG) {
-            sprintf(buf, "verb:%d  ", (int) p[res+1]);
-            buf_put_bytes(buf);
-        }
-        
-        buf_put_byte('\n');
-        dict_show_linelen = 0;
-    }
-
-    /* Show five words per line in classic TRANSCRIPT_FORMAT=0; one per line
-       in the new TRANSCRIPT_FORMAT=1. (But we don't linebreak after an
-       empty line.) */
-    if (dict_show_linelen >= 64 || (dict_show_linelen > 0 && TRANSCRIPT_FORMAT == 1))
-    {
-        buf_put_byte('\n');
-        dict_show_linelen = 0;
-    }
-
-    if (dtree[node].branch[1] != VACANT)
-        recursively_show_z(dtree[node].branch[1], level);
-}
-
-/* Display one node of the dictionary tree. This writes output to the
-   dict_show_buf array; the caller must print or store that. 
-   Called from *both* show_dictionary() (to print to stdout) and
-   write_dictionary_to_transcript() (to write to the transcript stream).
-*/
-static void recursively_show_g(int node, int level)
+static void recursively_show(int node, int level)
 {   int i, cprinted;
     uchar *p;
     char buf[64];
 
     if (dtree[node].branch[0] != VACANT)
-        recursively_show_g(dtree[node].branch[0], level);
+        recursively_show(dtree[node].branch[0], level);
 
     p = (uchar *)dictionary + 4 + DICT_ENTRY_BYTE_LENGTH*node;
 
@@ -2880,29 +2155,7 @@ static void recursively_show_g(int node, int level)
     }
 
     if (dtree[node].branch[1] != VACANT)
-        recursively_show_g(dtree[node].branch[1], level);
-}
-
-static void show_alphabet(int i)
-{   int j, c; char chartext[8];
-
-    for (j=0; j<26; j++)
-    {
-        if (i==2 && j==0) {
-            printf("esc"); /* escape for a ten-bit ZSCII code */
-            continue;
-        }
-        
-        c = alphabet[i][j];
-
-        if (!alphabet_used[26*i+j]) printf("("); else printf(" ");
-
-        zscii_to_text(chartext, c);
-        printf("%s", chartext);
-
-        if (!alphabet_used[26*i+j]) printf(")"); else printf(" ");
-    }
-    printf("\n");
+        recursively_show(dtree[node].branch[1], level);
 }
 
 extern void show_dictionary(int level)
@@ -2914,25 +2167,11 @@ extern void show_dictionary(int level)
     if (dict_entries != 0)
     {
         buf_clear();
-        if (!glulx_mode)    
-            recursively_show_z(root, level);
-        else
-            recursively_show_g(root, level);
+        recursively_show(root, level);
         buf_term();
         printf("%s", dict_show_buf);
     }
     
-    if (!glulx_mode)
-    {
-        /* Also print the Z-machine alphabet. This is entries 6-31
-           of each alphabet row. (Entries 0-5 are reserved for special
-           stuff.)
-        */
-        printf("\nZ-machine alphabet entries:\n");
-        show_alphabet(0);
-        show_alphabet(1);
-        show_alphabet(2);
-    }
 }
 
 extern void write_dictionary_to_transcript(void)
@@ -2949,10 +2188,7 @@ extern void write_dictionary_to_transcript(void)
 
     if (dict_entries != 0)
     {
-        if (!glulx_mode)    
-            recursively_show_z(root, 0);
-        else
-            recursively_show_g(root, 0);
+        recursively_show(root, 0);
     }
 
     buf_term();
@@ -2976,44 +2212,6 @@ extern void write_dictionary_to_transcript(void)
 
         last = pos;
     }
-}
-
-extern void show_unicode_translation_table(void)
-{
-    int i, j;
-    char buf[64];
-    
-    if (glulx_mode) {
-        printf("Glulx does not have a Unicode translation table.\n");
-        return;
-    }
-    
-    if (!zscii_defn_modified) {
-        printf("The Unicode translation table is not used.\n");
-        return;
-    }
-
-    printf("Z-machine Unicode translation table:\n");
-
-    buf_clear();
-    
-    for (i=0; i<zscii_high_water_mark; i++) {
-        j = zscii_to_unicode(155 + i);
-        sprintf(buf, "  $%02x: ", 155+i);
-        buf_put_bytes(buf);
-        
-        /* show_uchar() may show an escape code or the literal character.
-           If it showed the literal character, we'll add the escape code
-           for good luck. */
-        if (show_uchar(j)) {
-            sprintf(buf, " @{%x}", j);
-            buf_put_bytes(buf);
-        }
-        buf_put_byte('\n');
-    }
-
-    buf_term();
-    printf("%s", dict_show_buf);
 }
 
 /* ========================================================================= */
@@ -3049,7 +2247,6 @@ extern void init_text_vars(void)
     prepared_sort = NULL;
     dict_entries=0;
 
-    no_user_strings = 0;
     
     static_strings_area = NULL;
     abbreviations_optimal_parse_schedule = NULL;
@@ -3068,13 +2265,11 @@ extern void text_begin_pass(void)
     total_chars_trans=0; total_bytes_trans=0;
     all_text_top=0;
     dictionary_begin_pass();
-    low_strings_top = 0;
 
     static_strings_extent = 0;
     no_strings = 0;
     no_dynamic_strings = 0;
     no_unicode_chars = 0;
-    no_user_strings = 0;
 }
 
 /*  Note: for allocation and deallocation of all_the_text, see inform.c      */
@@ -3133,9 +2328,6 @@ extern void text_allocate_arrays(void)
         sizeof(uchar), 1000*DICT_ENTRY_BYTE_LENGTH, (void**)&dictionary,
         "dictionary");
 
-    initialise_memory_list(&low_strings_memlist,
-        sizeof(uchar), 1024, (void**)&low_strings,
-        "low (abbreviation) strings");
 
     initialise_memory_list(&dict_show_buf_memlist,
         sizeof(char), 16, (void**)&dict_show_buf,
@@ -3185,7 +2377,6 @@ extern void text_free_arrays(void)
     
     deallocate_memory_list(&all_text_memlist);
     
-    deallocate_memory_list(&low_strings_memlist);
     deallocate_memory_list(&dict_show_buf_memlist);
     deallocate_memory_list(&abbreviations_text_memlist);
     deallocate_memory_list(&abbreviations_memlist);

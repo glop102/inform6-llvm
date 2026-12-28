@@ -279,26 +279,7 @@ static assembly_operand spec_stack[MAX_SPEC_STACK];
 static int spec_type[MAX_SPEC_STACK];
 static int direct_switch_spec_reversed;
 
-static void compile_alternatives_z(assembly_operand switch_value, int n,
-    int stack_level, int label, int flag)
-{   switch(n)
-    {   case 1:
-            assemblez_2_branch(je_zc, switch_value,
-                spec_stack[stack_level],
-                label, flag); return;
-        case 2:
-            assemblez_3_branch(je_zc, switch_value,
-                spec_stack[stack_level], spec_stack[stack_level+1],
-                label, flag); return;
-        case 3:
-            assemblez_4_branch(je_zc, switch_value,
-                spec_stack[stack_level], spec_stack[stack_level+1],
-                spec_stack[stack_level+2],
-                label, flag); return;
-    }
-}
-
-static void compile_alternatives_g(assembly_operand switch_value, int n,
+static void compile_alternatives(assembly_operand switch_value, int n,
     int stack_level, int label, int flag)
 {   
     int the_zc = (flag) ? jeq_gc : jne_gc;
@@ -311,15 +292,6 @@ static void compile_alternatives_g(assembly_operand switch_value, int n,
     else {
         error("*** Cannot generate multi-equality tests in Glulx ***");
     }
-}
-
-static void compile_alternatives(assembly_operand switch_value, int n,
-    int stack_level, int label, int flag)
-{
-    if (!glulx_mode)
-        compile_alternatives_z(switch_value, n, stack_level, label, flag);
-    else
-        compile_alternatives_g(switch_value, n, stack_level, label, flag);
 }
 
 static void generate_switch_spec(assembly_operand switch_value, int label, int label_after, int speccount);
@@ -385,23 +357,21 @@ static void parse_switch_spec(assembly_operand switch_value, int label,
 static void generate_switch_spec(assembly_operand switch_value, int label, int label_after, int speccount)
 {
     int i, j;
-    int max_equality_args = ((!glulx_mode) ? 3 : 1);
+    int max_equality_args = 1;
 
     sequence_point_follows = FALSE;
 
-    if (glulx_mode) {
-        if (direct_switch_spec_reversed) {
-            assembly_operand values[MAX_SPEC_STACK];
-            int types[MAX_SPEC_STACK], ix;
-            for (ix = 0; ix < speccount; ix++) {
-                values[ix] = spec_stack[speccount - ix - 1];
-                types[ix] = spec_type[speccount - ix - 1];
-            }
-            llvm_direct_switch_case(label, values, types, speccount);
+    if (direct_switch_spec_reversed) {
+        assembly_operand values[MAX_SPEC_STACK];
+        int types[MAX_SPEC_STACK], ix;
+        for (ix = 0; ix < speccount; ix++) {
+            values[ix] = spec_stack[speccount - ix - 1];
+            types[ix] = spec_type[speccount - ix - 1];
         }
-        else
-            llvm_direct_switch_case(label, spec_stack, spec_type, speccount);
+        llvm_direct_switch_case(label, values, types, speccount);
     }
+    else
+        llvm_direct_switch_case(label, spec_stack, spec_type, speccount);
 
     if ((speccount > max_equality_args) && (label_after == -1))
         label_after = alloc_label();
@@ -426,37 +396,19 @@ static void generate_switch_spec(assembly_operand switch_value, int label, int l
         }
         else
         {   
-            if (!glulx_mode) {
-                if (i == speccount - 2)
-                {   assemblez_2_branch(jl_zc, switch_value, spec_stack[i],
-                        label, TRUE);
-                    assemblez_2_branch(jg_zc, switch_value, spec_stack[i+1],
-                        label, TRUE);
-                }
-                else
-                {   int label = alloc_label();
-                    assemblez_2_branch(jl_zc, switch_value, spec_stack[i],
-                        label, TRUE);
-                    assemblez_2_branch(jg_zc, switch_value, spec_stack[i+1],
-                        label_after, FALSE);
-                    assemble_label_no(label);
-                }
+            if (i == speccount - 2)
+            {   assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
+                    label);
+                assembleg_2_branch(jgt_gc, switch_value, spec_stack[i+1],
+                    label);
             }
-            else {
-                if (i == speccount - 2)
-                {   assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
-                        label);
-                    assembleg_2_branch(jgt_gc, switch_value, spec_stack[i+1],
-                        label);
-                }
-                else
-                {   int label = alloc_label();
-                    assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
-                        label);
-                    assembleg_2_branch(jle_gc, switch_value, spec_stack[i+1],
-                        label_after);
-                    assemble_label_no(label);
-                }
+            else
+            {   int label = alloc_label();
+                assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
+                    label);
+                assembleg_2_branch(jle_gc, switch_value, spec_stack[i+1],
+                    label_after);
+                assemble_label_no(label);
             }
             i = i+2;
         }
@@ -569,13 +521,9 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
             if (switch_clause_made)
             {   if (!execution_never_reaches_here)
                 {   sequence_point_follows = FALSE;
-                    if (!glulx_mode)
-                        assemblez_0((embedded_flag)?rfalse_zc:rtrue_zc);
-                    else {
-                        llvm_direct_return_constant(embedded_flag ? 0 : 1);
-                        assembleg_1(return_gc,
-                            ((embedded_flag)?zero_operand:one_operand));
-                    }
+                    llvm_direct_return_constant(embedded_flag ? 0 : 1);
+                    assembleg_1(return_gc,
+                        ((embedded_flag)?zero_operand:one_operand));
                 }
                 llvm_direct_bind_label(switch_label);
                 assemble_label_no(switch_label);
@@ -608,13 +556,9 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
                 if (switch_clause_made)
                 {   if (!execution_never_reaches_here)
                     {   sequence_point_follows = FALSE;
-                        if (!glulx_mode)
-                            assemblez_0((embedded_flag)?rfalse_zc:rtrue_zc);
-                        else {
-                            llvm_direct_return_constant(embedded_flag ? 0 : 1);
-                            assembleg_1(return_gc,
-                                ((embedded_flag)?zero_operand:one_operand));
-                        }
+                        llvm_direct_return_constant(embedded_flag ? 0 : 1);
+                        assembleg_1(return_gc,
+                            ((embedded_flag)?zero_operand:one_operand));
                     }
                     llvm_direct_bind_label(switch_label);
                     assemble_label_no(switch_label);
@@ -624,14 +568,9 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
                 switch_clause_made = TRUE;
                 put_token_back(); put_token_back();
 
-                if (!glulx_mode) {
-                    INITAOTV(&AO, VARIABLE_OT, globalv_z_sw__var);
-                }
-                else {
-                    INITAOTV(&AO, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+6); /* sw__var */
-                    if (first_switch_clause)
-                        llvm_direct_switch_begin(AO);
-                }
+                INITAOTV(&AO, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+6); /* sw__var */
+                if (first_switch_clause)
+                    llvm_direct_switch_begin(AO);
                 parse_switch_spec(AO, switch_label, TRUE);
 
                 continue;

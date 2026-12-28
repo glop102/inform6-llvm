@@ -475,7 +475,7 @@ Remaining, in order. None of it is a performance item.
    decision about sequence points and local-variable locations, and routines
    parsed after a source error, which use it to maintain parser-visible state.
 
-The Z-machine generator stays, and so does replay through the encoder.
+Replay through the encoder stays.
 
 ---
 
