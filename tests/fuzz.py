@@ -109,8 +109,10 @@ class Generator:
             return (f"{self.expression(max(depth, 0))} {comparison} "
                     f"{self.expression(max(depth - 1, 0))}")
         if x < .72:
-            return (f"{self.expression(depth - 1)} == "
-                    f"{self.leaf()} or {self.leaf()} or {self.leaf()}")
+            count = rng.choice([2, 2, 3, 3, 4, 6])
+            leaf = rng.choice([self.leaf, lambda: str(rng.randrange(8))])
+            return (f"{self.expression(depth - 1)} {rng.choice(['==', '==', '~='])} "
+                    + " or ".join(leaf() for _ in range(count)))
         if x < .80:
             return f"~~({self.condition(depth - 1)})"
         return (f"({self.condition(depth - 1)}) {rng.choice(['&&', '||'])} "

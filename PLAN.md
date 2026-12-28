@@ -21,8 +21,7 @@ Applies to every item below.
   instruction pays fetch/decode/dispatch. `if6-bench` counts it, and
   breaks it down by routine for any benchmark named on its command line.
 - **Rank optimization work by measured dynamic attribution, never by static
-  emitted counts.** Static counts have led this project down a dead end
-  before; treat a static improvement as a hypothesis, not a result.
+  emitted counts.** Treat a static improvement as a hypothesis, not a result.
 - **Fixture transcripts must never print raw object, routine, or dictionary
   addresses.** RAM layout shifts with code size.
 - **Baselines only from a clean build.**
@@ -64,7 +63,7 @@ Applies to every item below.
     unreachable-code warnings through `asm_parser_warn_unreachable`
     (`src/asm.c`). Verify changes by diffing compiler messages against upstream.
 
-## The three performance limits
+## The two performance limits
 
 1. **The optimization horizon is one routine.** Every source-level call
    lowers to an opaque `i6.callf*` with unknown effects — a full barrier for
@@ -75,9 +74,6 @@ Applies to every item below.
    covers `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers
    RNG; *everything else* is a full barrier — all calls, all stream/glk
    output, `astore*`, stack ops, verbatims.
-3. **Some shapes still have no direct translation.** Comparisons combined by
-   `or` are computed as 0/1 values instead of branching, and basic blocks are
-   laid out in whatever order LLVM leaves them, which costs jumps.
 
 Correctness hardening and a real target cost model come before interprocedural
 work, which is neither safe nor measurable until they exist.
@@ -140,15 +136,15 @@ Direction:
 - This subsumes the duplicated opcode semantics problem: opcode arity and
   flags come from assembler tables while memory effects and native IR
   translations live in separate lists and switches, so adding an opcode can
-  succeed classically while being misgraded for LLVM, rejected by the lowerer,
+  assemble correctly while being misgraded for LLVM, rejected by the lowerer,
   or reconstructed with the wrong protocol.
 
 ## 3. A definedness policy for poison and undef
 
 The builder correctly avoids native LLVM operations where Glulx-defined
 behavior would be LLVM UB (division, oversized shifts). That policy is sound
-but incomplete as a contract: the lowerer accepts `undef` and `poison` as zero,
-legalization drops `freeze`, and picks a fixed edge for poison conditions. That
+but incomplete as a contract: the lowerer accepts `undef` and `poison` as zero and
+picks a fixed edge for poison conditions, and legalization drops `freeze`. That
 is safe only if no optimized poison can represent behavior Glulx defines.
 Module passes and inlining make the assumption much harder to audit, so settle
 it before either.
@@ -192,8 +188,8 @@ counts.
 That separates where a change helped or hurt: normalized IR to optimized IR is
 LLVM's contribution; optimized IR to lowerer events is target selection and
 SSA-destruction expansion; lowerer events to encoded output is branch
-deletion, branch width, local width, and addressing-mode effects; classic
-versus optimized encoded output is the remaining end-to-end gap.
+deletion, branch width, local width, and addressing-mode effects; upstream's
+encoded output against ours is the end-to-end difference.
 
 Both snapshots must use the same target assumptions and commit nothing to
 story or compiler state — no perturbing routine addresses, symbols, labels,
@@ -230,16 +226,8 @@ first-class benchmark outputs — all IR lives to end of pass.
 
 ## 5. Better target shapes
 
-What is left of limit 3. Rank by measuring executed instructions of each kind,
-not by reading listings.
+Rank by measuring executed instructions of each kind, not by reading listings.
 
-- **Block layout.** LLVM's basic-block list order is the physical layout. Give
-  it a plan, so that more edges fall through.
-- **Branch on `or`, `and` and `select` of comparisons.** Glulx has no setcc, so
-  a condition used as a value becomes a copy, a branch and another copy. When a
-  tree of single-use comparisons feeds a conditional branch, emit a chain of
-  branches instead. The builder makes such trees itself for `x == a or b or c`.
-- **Loop rotation**, to save the jump back to a test at the top.
 - **Unsigned division.** InstCombine turns `sdiv` into `udiv` for provably
   nonnegative dividends. Glulx has no unsigned divide, so the expansion costs
   several instructions per site. Legalization would have to recognize and
@@ -249,8 +237,8 @@ not by reading listings.
 
 Policy: generic algebraic and CFG optimization belongs in LLVM or in
 legalization. Where values live, copies, and block layout depend on the target
-and belong in the lowerer. While branch frequency is unknown, transformations
-must not make any path worse, or else use the cost model from item 4.
+and belong in the lowerer. Branch frequency is unknown, so weigh
+paths by nothing but loop nesting, or use the cost model from item 4.
 
 ## 6. Effect-ladder refinement
 
@@ -321,9 +309,7 @@ the actual global accesses instead of assuming a full clobber — so limits 1 an
 - Rank candidates by measured dynamic attribution — calls times per-call
   overhead — starting with the small hot veneer helpers the benchmarks already
   attribute.
-- The mistake not to repeat, from the removed clone-and-link prototype
-  (preserved in git at `30f6990..a34522b`): hand-rolled profitability with no
-  measured cost model.
+- Do not hand-roll profitability rules without a measured cost model.
 
 ## 10. A frontend semantic boundary
 
@@ -353,8 +339,7 @@ whole-routine AST:
 
 ## 11. Corpus and benchmark expansion
 
-The current benchmarks are in the `if6-bench` repository, and new ones belong
-there. Everything below is new.
+New benchmarks belong in the `if6-bench` repository.
 
 **Sourcing policy.** Third-party games come in as pinned flake inputs
 (`flake = false` fetches of upstream archives), never vendored into
@@ -421,8 +406,8 @@ shows the additional optimization scope is worthwhile.
   and attribute-kind lookup is unchecked. A pass-name or optimized-shape change
   causes a compile failure. Retain exact LLVM
   error messages instead of consuming them as generic failures.
-- **Measure global-pointer legalization independently.** `unmerge_pointer_
-  selects` is a large, optimizer-shape-sensitive surface: its store rewrite
+- **Measure global-pointer legalization independently.** `unmerge_pointer_selects`
+  is a large, optimizer-shape-sensitive surface: its store rewrite
   reads every candidate and writes every candidate with either the new or old
   value, relying on extra reads and same-value writes of Inform globals being
   unobservable. Give it adversarial phi/select tests, measure its cost as a
@@ -447,8 +432,7 @@ shows the additional optimization scope is worthwhile.
 | Inline-assembly translation | `src/llvm_codegen.c` |
 | Pass pipeline, retain/defer | `src/llvm_codegen.c` |
 | Lowerer classify/validate (the shape contract) | `src/llvm_lower.c` |
-| Value placement and emission | `src/llvm_lower.c` |
-| Statement allowlist | `src/llvm_codegen.c` |
+| Value placement, conditions, block layout, emission | `src/llvm_lower.c` |
 | Expression-tree rejects and expression diagnostics | `src/expressc.c` |
 
 Line numbers are deliberately omitted; they go stale faster than they help.

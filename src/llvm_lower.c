@@ -44,7 +44,7 @@
 typedef enum valkind_e {
     VK_SLOT,        /* value lives in a Glulx local slot                    */
     VK_GLOBAL,      /* value is read from an i6 variable at each use        */
-    VK_FUSED,       /* icmp folded into its single branch/select user       */
+    VK_FUSED,       /* part of the condition its only user tests            */
     VK_ALIAS,       /* same runtime representation as another value         */
     VK_SKIP         /* no runtime representation (i6.sym calls, void        */
                     /*   calls, stores, narrow truncs, terminators...)      */
@@ -270,12 +270,9 @@ static int has_place(const valinfo *vi)
 {   return vi->kind == VK_SLOT || vi->kind == VK_GLOBAL;
 }
 
-/* The fused comparison represented by v, or NULL. */
-static LLVMValueRef fused_icmp_for(LLVMValueRef v)
-{
-    valinfo *vi = LLVMIsAInstruction(v) ? underlying(v) : NULL;
-    return vi && vi->kind == VK_FUSED && LLVMIsAICmpInst(vi->v)
-        ? vi->v : NULL;
+/* Is v part of the condition its user tests, instead of a value? */
+static int is_fused(LLVMValueRef v)
+{   return LLVMIsAInstruction(v) && lookup(v)->kind == VK_FUSED;
 }
 
 static int param_index(LLVMValueRef v)
@@ -300,31 +297,109 @@ static LLVMValueRef incoming_for(LLVMValueRef phi, LLVMBasicBlockRef pred)
     return NULL;
 }
 
-/* An icmp fuses into its user (becoming a Glulx conditional branch, or
-   guarding a select) when it has exactly one use, in its own block, and
-   that use is the user's condition. */
-static int icmp_fusable(LLVMValueRef inst)
+static int32 const_int_value(LLVMValueRef v)
+{   return (int32)(uint32_t)LLVMConstIntGetZExtValue(v);
+}
+
+/* ---- conditions --------------------------------------------------------- */
+
+/* Glulx has no instruction which compares two values and gives a 0 or 1, only
+   branches. So a comparison is best done by whatever tests it. The same goes
+   for any tree of "and", "or", "not" and "select" over comparisons, however
+   large: it becomes a series of branches, which stops as soon as the answer
+   is known. An instruction in such a tree is VK_FUSED if it has only that one
+   use, in the same block. The root is a conditional branch, a select, or an
+   i1 instruction whose value is needed as a 0 or 1. */
+
+typedef enum condop_e { COND_LEAF, COND_NOT, COND_AND, COND_OR, COND_SELECT }
+    condop;
+
+static int is_bool_const(LLVMValueRef v, int value)
+{   return LLVMIsAConstantInt(v) && (const_int_value(v) & 1) == value;
+}
+
+/* Take apart an i1 instruction: x is its first operand, or the opposite of
+   that if not_x is set, and y (and z) the others. */
+static condop condition_parts(LLVMValueRef v, LLVMValueRef *x, int *not_x,
+    LLVMValueRef *y, LLVMValueRef *z)
 {
-    LLVMUseRef use = LLVMGetFirstUse(inst);
-    LLVMValueRef user;
-    if (!use || LLVMGetNextUse(use)) return FALSE;
-    user = LLVMGetUser(use);
-    if (!LLVMIsAInstruction(user)) return FALSE;
-    if (LLVMGetInstructionParent(user) != LLVMGetInstructionParent(inst))
-        return FALSE;
-    switch (LLVMGetInstructionOpcode(user)) {
-    case LLVMBr:
-        return LLVMIsConditional(user)
-            && LLVMGetCondition(user) == inst;
+    *not_x = FALSE;
+    if (!LLVMIsAInstruction(v) || int_width(v) != 1) return COND_LEAF;
+    switch (LLVMGetInstructionOpcode(v)) {
+    case LLVMAnd:
+    case LLVMOr:
+        *x = LLVMGetOperand(v, 0);
+        *y = LLVMGetOperand(v, 1);
+        return LLVMGetInstructionOpcode(v) == LLVMAnd ? COND_AND : COND_OR;
+    case LLVMXor:
+        *x = LLVMGetOperand(v, 0);
+        return is_bool_const(LLVMGetOperand(v, 1), 1) ? COND_NOT : COND_LEAF;
     case LLVMSelect:
-        return LLVMGetOperand(user, 0) == inst;
+        *x = LLVMGetOperand(v, 0);
+        *y = LLVMGetOperand(v, 1);
+        *z = LLVMGetOperand(v, 2);
+        if (is_bool_const(*z, 0)) return COND_AND;
+        if (is_bool_const(*y, 1)) { *y = *z; return COND_OR; }
+        *not_x = TRUE;
+        if (is_bool_const(*z, 1)) return COND_OR;
+        if (is_bool_const(*y, 0)) { *y = *z; return COND_AND; }
+        *not_x = FALSE;
+        return COND_SELECT;
     default:
-        return FALSE;
+        return COND_LEAF;
     }
 }
 
-static int32 const_int_value(LLVMValueRef v)
-{   return (int32)(uint32_t)LLVMConstIntGetZExtValue(v);
+/* The only user of an instruction, if in the same block, or NULL. */
+static LLVMValueRef only_user(LLVMValueRef v)
+{
+    LLVMUseRef use = LLVMGetFirstUse(v);
+    LLVMValueRef user;
+    if (!use || LLVMGetNextUse(use)) return NULL;
+    user = LLVMGetUser(use);
+    return LLVMIsAInstruction(user)
+        && LLVMGetInstructionParent(user) == LLVMGetInstructionParent(v)
+        ? user : NULL;
+}
+
+static int has_comparison(LLVMValueRef v);
+
+/* If the value of an i1 instruction is needed, is it best found by testing it
+   as a condition? With no comparisons in it, the logical instructions are. */
+static int value_by_testing(LLVMValueRef v)
+{
+    LLVMValueRef x, y, z;
+    int not_x;
+    if (LLVMIsAICmpInst(v)) return TRUE;
+    if (condition_parts(v, &x, &not_x, &y, &z) == COND_LEAF) return FALSE;
+    if (LLVMIsASelectInst(v))   /* which always tests its own condition */
+        return has_comparison(LLVMGetOperand(v, 1))
+            || has_comparison(LLVMGetOperand(v, 2));
+    return has_comparison(LLVMGetOperand(v, 0))
+        || has_comparison(LLVMGetOperand(v, 1));
+}
+
+/* Is there a comparison in v which would fuse if v does? */
+static int has_comparison(LLVMValueRef v)
+{
+    return LLVMIsAInstruction(v) && only_user(v)
+        && (value_by_testing(v)
+            || (LLVMIsASelectInst(v) && has_comparison(LLVMGetOperand(v, 0))));
+}
+
+/* Does an i1 instruction fuse into its user? */
+static int fuses(LLVMValueRef v)
+{
+    LLVMValueRef x, y, z, user = only_user(v);
+    int not_x;
+    if (!user) return FALSE;
+    if (!LLVMIsAICmpInst(v)
+        && condition_parts(v, &x, &not_x, &y, &z) == COND_LEAF)
+        return FALSE;
+    if (LLVMIsABranchInst(user)) return TRUE;
+    if (LLVMIsASelectInst(user) && LLVMGetOperand(user, 0) == v) return TRUE;
+    return condition_parts(user, &x, &not_x, &y, &z) != COND_LEAF
+        && (value_by_testing(user) || fuses(user));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -438,7 +513,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
            (add = xor etc.) would not, but instcombine canonicalizes it
            away and the case above rejects it. */
         if (w != 32 && w != 1) { lfail("narrow logic op"); return; }
-        vi->kind = VK_SLOT;
+        vi->kind = w == 1 && fuses(in) ? VK_FUSED : VK_SLOT;
         return;
 
     case LLVMUDiv: case LLVMURem:
@@ -472,13 +547,13 @@ static void classify(LLVMValueRef in, valinfo *vi)
                     return;
                 }
             }
-            vi->kind = icmp_fusable(in) ? VK_FUSED : VK_SLOT;
+            vi->kind = fuses(in) ? VK_FUSED : VK_SLOT;
         }
         return;
 
     case LLVMSelect:
         if (w != 32 && w != 1) { lfail("narrow select"); return; }
-        vi->kind = VK_SLOT;
+        vi->kind = w == 1 && fuses(in) ? VK_FUSED : VK_SLOT;
         return;
 
     case LLVMPHI:
@@ -764,7 +839,7 @@ static int operand_ok(LLVMValueRef v)
     if (LLVMIsAArgument(v)) return param_index(v) >= 0;
     if (!LLVMIsAInstruction(v)) return FALSE;
     vi = underlying(v);
-    return vi && vi->kind == VK_SLOT;
+    return vi && (vi->kind == VK_SLOT || vi->kind == VK_FUSED);
 }
 
 static void check_operand(LLVMValueRef v, const char *what)
@@ -800,8 +875,7 @@ static void validate(LLVMValueRef in)
 
     case LLVMSelect:
         {   LLVMValueRef cond = LLVMGetOperand(in, 0);
-            if (!fused_icmp_for(cond)
-                && !LLVMIsAConstantInt(cond)
+            if (!LLVMIsAConstantInt(cond)
                 && !LLVMIsUndef(cond) && !LLVMIsPoison(cond))
                 check_operand(cond, "unlowerable select condition");
             check_operand(LLVMGetOperand(in, 1), "unlowerable operand");
@@ -882,8 +956,7 @@ static void validate(LLVMValueRef in)
     case LLVMBr:
         if (LLVMIsConditional(in)) {
             LLVMValueRef cond = LLVMGetCondition(in);
-            if (!fused_icmp_for(cond)
-                && !LLVMIsAConstantInt(cond)
+            if (!LLVMIsAConstantInt(cond)
                 && !LLVMIsUndef(cond) && !LLVMIsPoison(cond))
                 check_operand(cond, "unlowerable branch condition");
         }
@@ -933,8 +1006,9 @@ static void note_read(LLVMValueRef v, int at, int on_edge)
     }
     else if (LLVMIsAInstruction(v)) {
         if (vi->kind == VK_FUSED) {
-            note_read(LLVMGetOperand(v, 0), at, on_edge);
-            note_read(LLVMGetOperand(v, 1), at, on_edge);
+            int i, n = LLVMGetNumOperands(v);
+            for (i = 0; i < n; i++)
+                note_read(LLVMGetOperand(v, (unsigned)i), at, on_edge);
             return;
         }
         if (vi->kind == VK_SKIP) {
@@ -1633,23 +1707,57 @@ static LLVMIntPredicate inverse_predicate(LLVMIntPredicate p)
     }
 }
 
-/* Emit "branch to <label> if <cond> is true" (or false, when inverted).
-   cond is an i1 value: a fused icmp becomes a native compare-branch,
-   anything else is a 0/1 value tested with jnz/jz. Constants are the
-   caller's business. */
-static void gen_cond_branch(LLVMValueRef cond, int label, int invert)
+/* Emit "branch to <label> if <cond> is true", or false if inverted. Otherwise
+   control goes on after it, or to <other> if that is not 0: the caller is
+   about to emit a jump there, which can be skipped if the answer is known
+   early. cond is an i1 value. */
+static void gen_cond_branch(LLVMValueRef cond, int label, int invert,
+    int other)
 {
-    LLVMValueRef cmp = fused_icmp_for(cond);
-    if (cmp) {
-        LLVMIntPredicate p = LLVMGetICmpPredicate(cmp);
+    LLVMValueRef x, y, z;
+    int not_x, skip, end;
+    condop op;
+
+    if (LLVMIsAConstantInt(cond)) {
+        if (is_bool_const(cond, invert ? 0 : 1)) gen_jump(label);
+        return;
+    }
+    if (!is_fused(cond)) {
+        gen_branch1(invert ? jz_gc : jnz_gc, resolve(cond), label);
+        return;
+    }
+    if (LLVMIsAICmpInst(cond)) {
+        LLVMIntPredicate p = LLVMGetICmpPredicate(cond);
         if (invert) p = inverse_predicate(p);
         gen_branch2(pred_branch_opcode(p),
-            resolve(LLVMGetOperand(cmp, 0)),
-            resolve(LLVMGetOperand(cmp, 1)),
+            resolve(LLVMGetOperand(cond, 0)),
+            resolve(LLVMGetOperand(cond, 1)),
             label);
+        return;
     }
-    else
-        gen_branch1(invert ? jz_gc : jnz_gc, resolve(cond), label);
+    op = condition_parts(cond, &x, &not_x, &y, &z);
+    if (op == COND_NOT) {
+        gen_cond_branch(x, label, !invert, other);
+        return;
+    }
+    skip = other ? other : lower_alloc_label();
+    if (op == COND_SELECT) {
+        end = lower_alloc_label();
+        gen_cond_branch(x, end, TRUE, 0);
+        gen_cond_branch(y, label, invert, skip);
+        gen_jump(skip);
+        gen_label(end);
+        gen_cond_branch(z, label, invert, other);
+    }
+    else {
+        /* Either part can settle it: if x does, y need not be tested. */
+        int to_label = (op == COND_OR) ? !invert : invert;
+        int if_false = (op == COND_AND);
+        if (not_x) if_false = !if_false;
+        gen_cond_branch(x, to_label ? label : skip, if_false, 0);
+        gen_cond_branch(y, label, invert, other);
+    }
+    if (!other) gen_label(skip);
 }
 
 /* What a block which only returns does so with, coming from pred. */
@@ -1726,24 +1834,28 @@ static void emit_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
 /* Does testing this i1 value read the given place? */
 static int condition_reads(LLVMValueRef cond, assembly_operand place)
 {
-    LLVMValueRef cmp = fused_icmp_for(cond);
-    if (cmp)
-        return same_place(resolve(LLVMGetOperand(cmp, 0)), place)
-            || same_place(resolve(LLVMGetOperand(cmp, 1)), place);
-    return same_place(resolve(cond), place);
+    int i, n;
+    if (!is_fused(cond))
+        return !LLVMIsConstant(cond) && same_place(resolve(cond), place);
+    n = LLVMGetNumOperands(cond);
+    for (i = 0; i < n; i++)
+        if (condition_reads(LLVMGetOperand(cond, (unsigned)i), place))
+            return TRUE;
+    return FALSE;
 }
 
-static void emit_icmp(LLVMValueRef in, valinfo *vi)
+/* Turn a condition into a 0 or 1. The instruction is not fused itself, but its
+   operands may be. */
+static void emit_condition_value(LLVMValueRef in, valinfo *vi)
 {
-    int op = pred_branch_opcode(LLVMGetICmpPredicate(in));
-    assembly_operand a = resolve(LLVMGetOperand(in, 0));
-    assembly_operand b = resolve(LLVMGetOperand(in, 1));
     assembly_operand dst = place_op(vi);
     int done = lower_alloc_label();
+    valkind kind = vi->kind;
 
-    if (same_place(a, dst) || same_place(b, dst)) {
+    vi->kind = VK_FUSED;
+    if (condition_reads(in, dst)) {
         int holds = lower_alloc_label();
-        gen_branch2(op, a, b, holds);
+        gen_cond_branch(in, holds, FALSE, 0);
         gen_copy(const_op(0), dst);
         gen_jump(done);
         gen_label(holds);
@@ -1751,10 +1863,11 @@ static void emit_icmp(LLVMValueRef in, valinfo *vi)
     }
     else {
         gen_copy(const_op(1), dst);
-        gen_branch2(op, a, b, done);
+        gen_cond_branch(in, done, FALSE, 0);
         gen_copy(const_op(0), dst);
     }
     gen_label(done);
+    vi->kind = kind;
 }
 
 static void emit_select(LLVMValueRef in, valinfo *vi)
@@ -1775,17 +1888,17 @@ static void emit_select(LLVMValueRef in, valinfo *vi)
     }
     done = lower_alloc_label();
     if (same_place(y, dst)) {
-        gen_cond_branch(cond, done, TRUE);
+        gen_cond_branch(cond, done, TRUE, 0);
         gen_copy(x, dst);
     }
     else if (same_place(x, dst) || !condition_reads(cond, dst)) {
         gen_copy(x, dst);
-        gen_cond_branch(cond, done, FALSE);
+        gen_cond_branch(cond, done, FALSE, 0);
         gen_copy(y, dst);
     }
     else {
         int holds = lower_alloc_label();
-        gen_cond_branch(cond, holds, FALSE);
+        gen_cond_branch(cond, holds, FALSE, 0);
         gen_copy(y, dst);
         gen_jump(done);
         gen_label(holds);
@@ -2006,6 +2119,12 @@ static void emit_instruction(LLVMValueRef in)
     LLVMOpcode opc = LLVMGetInstructionOpcode(in);
     int op;
 
+    if (vi->kind == VK_FUSED) return;       /* its user does it */
+    if (has_place(vi) && int_width(in) == 1 && value_by_testing(in)) {
+        emit_condition_value(in, vi);
+        return;
+    }
+
     switch (opc) {
     case LLVMAdd:  op = add_gc;     break;
     case LLVMSub:  op = sub_gc;     break;
@@ -2022,11 +2141,6 @@ static void emit_instruction(LLVMValueRef in)
     case LLVMUDiv: case LLVMURem:
         emit_udiv_urem(in, vi);
         return;
-
-    case LLVMICmp:
-        if (has_place(vi))
-            emit_icmp(in, vi);
-        return;  /* VK_FUSED: emitted by the user */
 
     case LLVMSelect:
         emit_select(in, vi);
@@ -2271,31 +2385,69 @@ static int edge_branch_target(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ,
 
 /* A two-way branch. One edge has to be taken by the branch instruction, going
    through a stub if it has work to do. The other follows in line. */
+typedef struct twoway_s {
+    int take_then;                  /* the branch takes the "then" edge     */
+    int then_ok, else_ok;           /* a branch can take it by itself       */
+    int then_target, else_target;
+} twoway;
+
+static twoway plan_two_way(LLVMBasicBlockRef bb, LLVMBasicBlockRef then_bb,
+    LLVMBasicBlockRef else_bb, LLVMBasicBlockRef next_bb)
+{
+    twoway t;
+    t.then_ok = edge_branch_target(bb, then_bb, &t.then_target);
+    t.else_ok = edge_branch_target(bb, else_bb, &t.else_target);
+
+    if (t.then_ok != t.else_ok)
+        t.take_then = t.then_ok;
+    else if (then_bb == next_bb || else_bb == next_bb)
+        t.take_then = else_bb == next_bb;
+    else
+        /* Neither falls through, so whichever follows in line needs a jump,
+           unless it returns. */
+        t.take_then = !block_info(then_bb)->ret_only;
+    return t;
+}
+
 static void emit_two_way(LLVMValueRef cond, LLVMBasicBlockRef bb,
     LLVMBasicBlockRef then_bb, LLVMBasicBlockRef else_bb,
     LLVMBasicBlockRef next_bb)
 {
-    int then_target, else_target, take_then;
-    int then_ok = edge_branch_target(bb, then_bb, &then_target);
-    int else_ok = edge_branch_target(bb, else_bb, &else_target);
+    twoway t = plan_two_way(bb, then_bb, else_bb, next_bb);
+    int then_other = t.then_ok && then_bb != next_bb ? t.then_target : 0;
+    int else_other = t.else_ok && else_bb != next_bb ? t.else_target : 0;
 
-    if (then_ok != else_ok)
-        take_then = then_ok;
-    else if (then_bb == next_bb || else_bb == next_bb)
-        take_then = else_bb == next_bb;
+    if (t.take_then)
+        gen_cond_branch(cond, t.then_ok ? t.then_target
+            : stub_label(bb, then_bb), FALSE, else_other);
     else
-        /* Neither falls through, so one needs a jump after the branch.
-           Returning does not. */
-        take_then = then_ok ? then_target < 0 || else_target >= 0
-            : !block_info(else_bb)->ret_only;
+        gen_cond_branch(cond, t.else_ok ? t.else_target
+            : stub_label(bb, else_bb), TRUE, then_other);
+    emit_goto_edge(bb, t.take_then ? else_bb : then_bb, next_bb);
+}
 
-    if (take_then)
-        gen_cond_branch(cond, then_ok ? then_target : stub_label(bb, then_bb),
-            FALSE);
-    else
-        gen_cond_branch(cond, else_ok ? else_target : stub_label(bb, else_bb),
-            TRUE);
-    emit_goto_edge(bb, take_then ? else_bb : then_bb, next_bb);
+/* The successors of a conditional branch which is not already decided. */
+static int is_two_way(LLVMValueRef term, LLVMBasicBlockRef *then_bb,
+    LLVMBasicBlockRef *else_bb)
+{
+    LLVMValueRef cond;
+    if (!LLVMIsABranchInst(term) || !LLVMIsConditional(term)) return FALSE;
+    cond = LLVMGetCondition(term);
+    *then_bb = LLVMGetSuccessor(term, 0);
+    *else_bb = LLVMGetSuccessor(term, 1);
+    return *then_bb != *else_bb && !LLVMIsAConstantInt(cond)
+        && !LLVMIsUndef(cond) && !LLVMIsPoison(cond);
+}
+
+/* Where any other terminator goes in the end: the default, for a switch.
+   NULL if it leaves the routine. */
+static LLVMBasicBlockRef last_successor(LLVMValueRef term)
+{
+    if (LLVMGetNumSuccessors(term) == 0) return NULL;
+    if (LLVMIsABranchInst(term) && LLVMIsConditional(term)
+        && !is_bool_const(LLVMGetCondition(term), 1))
+        return LLVMGetSuccessor(term, 1);
+    return LLVMGetSuccessor(term, 0);
 }
 
 static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
@@ -2316,28 +2468,12 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
         return;
 
     case LLVMBr:
-        if (!LLVMIsConditional(term)) {
-            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb);
-            return;
-        }
-        {   LLVMValueRef cond = LLVMGetCondition(term);
-            LLVMBasicBlockRef then_bb = LLVMGetSuccessor(term, 0);
-            LLVMBasicBlockRef else_bb = LLVMGetSuccessor(term, 1);
-
-            if (then_bb == else_bb || LLVMIsAConstantInt(cond)
-                || LLVMIsUndef(cond) || LLVMIsPoison(cond)) {
-                LLVMBasicBlockRef chosen = then_bb;
-                if (then_bb != else_bb
-                    && LLVMIsAConstantInt(cond)
-                    && !(const_int_value(cond) & 1))
-                    chosen = else_bb;
-                if (then_bb != else_bb
-                    && (LLVMIsUndef(cond) || LLVMIsPoison(cond)))
-                    chosen = else_bb;
-                emit_goto_edge(bb, chosen, next_bb);
-                return;
-            }
-            emit_two_way(cond, bb, then_bb, else_bb, next_bb);
+        {   LLVMBasicBlockRef then_bb, else_bb;
+            if (is_two_way(term, &then_bb, &else_bb))
+                emit_two_way(LLVMGetCondition(term), bb, then_bb, else_bb,
+                    next_bb);
+            else
+                emit_goto_edge(bb, last_successor(term), next_bb);
         }
         return;
 
@@ -2354,7 +2490,7 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
                 gen_branch2(jeq_gc, cond,
                     resolve(LLVMGetOperand(term, 2 + 2 * c)), target);
             }
-            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb);
+            emit_goto_edge(bb, last_successor(term), next_bb);
         }
         return;
 
@@ -2362,6 +2498,178 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
         lfail("unhandled terminator");
         return;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/*   Block layout                                                            */
+/*                                                                           */
+/*   A block costs a jump if control has to go on to one which does not      */
+/*   follow it. LLVM's order means nothing, so choose one with few jumps:    */
+/*   start with each block on its own, and join the end of one row of blocks */
+/*   to the start of another, taking the most valuable joins first.          */
+/*                                                                           */
+/*   What a join is worth depends on how often control passes there. That is */
+/*   not known, so go by the shape of the routine only: both ways of a       */
+/*   branch are equally likely, and loops go round a few times.              */
+/* ------------------------------------------------------------------------- */
+
+#define LOOP_WEIGHT 8
+
+typedef struct join_s { int from, to; double saves; } join;
+
+static int block_index(LLVMBasicBlockRef bb)
+{   return (int)(block_info(bb) - blkinfo);
+}
+
+/* Find how often each block runs, for each time the routine does. */
+static void estimate_frequency(double *freq)
+{
+    int *rpo = my_calloc(sizeof(int), n_blocks, "llvm lower block order");
+    int *rank = my_calloc(sizeof(int), n_blocks, "llvm lower block rank");
+    int *at = my_calloc(sizeof(int), n_blocks, "llvm lower block successor");
+    int b, k, i, n, count = n_blocks, depth = 0;
+
+    /* Depth-first search, listing the blocks in reverse postorder. */
+    for (b = 0; b < n_blocks; b++) { rank[b] = -1; freq[b] = 0; }
+    worklist[depth++] = 0;
+    rank[0] = 0;
+    while (depth > 0) {
+        LLVMValueRef term;
+        b = worklist[depth - 1];
+        term = vals[blkinfo[b].last].v;
+        if (at[b] < (int)LLVMGetNumSuccessors(term)) {
+            int succ = block_index(LLVMGetSuccessor(term, (unsigned)at[b]++));
+            if (rank[succ] < 0) {
+                rank[succ] = 0;
+                worklist[depth++] = succ;
+            }
+        }
+        else {
+            rpo[--count] = b;
+            depth--;
+        }
+    }
+    for (i = count; i < n_blocks; i++) rank[rpo[i]] = i;
+
+    freq[0] = 1;
+    for (i = count; i < n_blocks; i++) {
+        LLVMValueRef term;
+        b = rpo[i];
+        term = vals[blkinfo[b].last].v;
+        n = (int)LLVMGetNumSuccessors(term);
+        for (k = 0; k < n; k++) {
+            int succ = block_index(LLVMGetSuccessor(term, (unsigned)k));
+            if (rank[succ] > i) freq[succ] += freq[b] / n;
+        }
+    }
+
+    /* An edge going back makes a loop of all which can reach it without
+       passing the block it goes to. */
+    for (i = count; i < n_blocks; i++) {
+        int head = rpo[i];
+        n = 0;
+        visit++;
+        visited[head] = visit;
+        for (k = blkinfo[head].first_pred; k >= 0; k = preds[k].next)
+            if (rank[preds[k].blk] >= i && visited[preds[k].blk] != visit) {
+                visited[preds[k].blk] = visit;
+                worklist[n++] = preds[k].blk;
+            }
+            else if (preds[k].blk == head) freq[head] *= LOOP_WEIGHT;
+        if (n == 0) continue;
+        freq[head] *= LOOP_WEIGHT;
+        while (n > 0) {
+            b = worklist[--n];
+            freq[b] *= LOOP_WEIGHT;
+            for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next)
+                if (visited[preds[k].blk] != visit
+                    && rank[preds[k].blk] > i) {
+                    visited[preds[k].blk] = visit;
+                    worklist[n++] = preds[k].blk;
+                }
+        }
+    }
+    my_free(&rpo, "llvm lower block order");
+    my_free(&rank, "llvm lower block rank");
+    my_free(&at, "llvm lower block successor");
+}
+
+/* How many jumps a block costs each time it runs, if next_bb follows it. */
+static double jump_cost(int b, LLVMBasicBlockRef next_bb)
+{
+    LLVMBasicBlockRef bb = blkinfo[b].bb, then_bb, else_bb, last;
+    LLVMValueRef term = vals[blkinfo[b].last].v;
+    double cost = 0;
+
+    if (is_two_way(term, &then_bb, &else_bb)) {
+        twoway t = plan_two_way(bb, then_bb, else_bb, next_bb);
+        LLVMBasicBlockRef taken = t.take_then ? then_bb : else_bb;
+        last = t.take_then ? else_bb : then_bb;
+        if (!(t.take_then ? t.then_ok : t.else_ok)
+            && !block_info(taken)->ret_only)
+            cost = 0.5;                                 /* from the stub */
+        if (last != next_bb && !block_info(last)->ret_only)
+            cost += 0.5;
+        return cost;
+    }
+    last = last_successor(term);
+    if (last && last != next_bb && !block_info(last)->ret_only)
+        cost = LLVMIsASwitchInst(term) ? 1.0 / LLVMGetNumSuccessors(term) : 1;
+    return cost;
+}
+
+static int compare_joins(const void *a, const void *b)
+{
+    const join *x = a, *y = b;
+    if (x->saves != y->saves) return x->saves < y->saves ? 1 : -1;
+    /* Keep what was in order already. */
+    if ((x->to == x->from + 1) != (y->to == y->from + 1))
+        return x->to == x->from + 1 ? -1 : 1;
+    if (x->from != y->from) return x->from - y->from;
+    return x->to - y->to;
+}
+
+/* Put the blocks to be emitted in order[], and return how many there are. */
+static int layout_blocks(int *order)
+{
+    double *freq = my_calloc(sizeof(double), n_blocks, "llvm lower frequency");
+    int *follower = my_calloc(sizeof(int), n_blocks, "llvm lower followers");
+    int *head = my_calloc(sizeof(int), n_blocks, "llvm lower row heads");
+    join *joins = my_calloc(sizeof(join), n_preds + 1, "llvm lower joins");
+    int b, k, n = 0, n_joins = 0;
+
+    estimate_frequency(freq);
+    for (b = 0; b < n_blocks; b++) {
+        follower[b] = -1;
+        head[b] = b;
+        if (b == 0 || blkinfo[b].ret_only) continue;
+        for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next) {
+            int from = preds[k].blk;
+            double saves = (jump_cost(from, NULL)
+                - jump_cost(from, blkinfo[b].bb)) * freq[from];
+            if (from == b || saves <= 0) continue;
+            joins[n_joins].from = from;
+            joins[n_joins].to = b;
+            joins[n_joins++].saves = saves;
+        }
+    }
+    qsort(joins, (size_t)n_joins, sizeof(join), compare_joins);
+    for (k = 0; k < n_joins; k++) {
+        int from = joins[k].from, to = joins[k].to;
+        if (follower[from] >= 0 || head[to] != to || head[from] == to)
+            continue;
+        follower[from] = to;
+        for (b = to; b >= 0; b = follower[b]) head[b] = head[from];
+    }
+    for (b = 0; b < n_blocks; b++)
+        if (head[b] == b && !blkinfo[b].ret_only)
+            for (k = b; k >= 0; k = follower[k]) order[n++] = k;
+
+    my_free(&freq, "llvm lower frequency");
+    my_free(&follower, "llvm lower followers");
+    my_free(&head, "llvm lower row heads");
+    my_free(&joins, "llvm lower joins");
+    return n;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2411,15 +2719,16 @@ static void plan_routine(void)
 /* Phase B: build a self-contained product, changing no assembler state. */
 static void emit_routine(void)
 {
-    int b, next, p, i;
+    int b, p, i, n;
+    int *order = my_calloc(sizeof(int), n_blocks, "llvm lower layout");
 
     lowered_reset(next_slot - 1);
     for (b = 1; b < n_blocks; b++)
         blkinfo[b].label = lower_alloc_label();
 
-    for (b = 0; b < n_blocks; b++) {
-        if (blkinfo[b].ret_only) continue;
-        for (next = b + 1; next < n_blocks && blkinfo[next].ret_only; next++) ;
+    n = layout_blocks(order);
+    for (i = 0; i < n; i++) {
+        b = order[i];
         if (b > 0)
             gen_label(blkinfo[b].label);
         for (p = blkinfo[b].first; p <= blkinfo[b].last && !lower_failed; p++) {
@@ -2427,7 +2736,7 @@ static void emit_routine(void)
                 ? (int)LLVMGetDebugLocLine(vals[p].v) : 0;
             if (p == blkinfo[b].last)
                 emit_terminator(vals[p].v, blkinfo[b].bb,
-                    next < n_blocks ? blkinfo[next].bb : NULL);
+                    i + 1 < n ? blkinfo[order[i + 1]].bb : NULL);
             else
                 emit_instruction(vals[p].v);
         }
@@ -2437,6 +2746,7 @@ static void emit_routine(void)
         cur_source_point = stubs[i].source_point;
         emit_goto_edge(stubs[i].pred, stubs[i].succ, NULL);
     }
+    my_free(&order, "llvm lower layout");
 }
 
 extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,

@@ -51,9 +51,8 @@ static int llvm_diagnostics_enabled(void)
 }
 
 /* The optimization pipeline (new pass manager syntax), run per routine
-   function. All IR-level optimization belongs here (or in the
-   legalization step below) — the lowerer only decides
-   what depends on the target.
+   function. All IR-level optimization belongs here, or in the legalization
+   after it; the lowerer only decides what depends on the target.
 
    By default instcombine aborts the process if one iteration does not reach
    a fixpoint, a self-check meant for LLVM's own tests.
@@ -66,7 +65,7 @@ static int llvm_diagnostics_enabled(void)
     "simplifycfg<no-speculate-blocks;no-simplify-cond-branch>"
 #define LLVM_PASS_PIPELINE \
     "mem2reg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG "," \
-    "loop-mssa(licm),gvn,jump-threading,dce," SIMPLIFYCFG
+    "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,dce," SIMPLIFYCFG
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
 static LLVMTypeRef    i32t;
@@ -739,6 +738,70 @@ static void expand_intrinsics(LLVMValueRef f)
             if (w < 32) r = LLVMBuildTrunc(b, r, t, "");
             LLVMReplaceAllUsesWith(in, r);
             LLVMInstructionEraseFromParent(in);
+        }
+    }
+    LLVMDisposeBuilder(b);
+}
+
+/* InstCombine turns "x is one of two constants" into arithmetic and a single
+   comparison when it can: (x & ~4) == 1, or (x - 3) <u 2. Two comparisons are
+   never slower in Glulx, and faster if the first one settles it. */
+static void split_pair_tests(LLVMValueRef f)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in, next;
+
+    for (bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (in = LLVMGetFirstInstruction(bb); in; in = next) {
+            LLVMValueRef math, x, m, k, r;
+            LLVMIntPredicate p;
+            uint32_t c, n, first, second;
+            int either;
+
+            next = LLVMGetNextInstruction(in);
+            if (!LLVMIsAICmpInst(in)) continue;
+            math = LLVMGetOperand(in, 0);
+            k = LLVMGetOperand(in, 1);
+            if (LLVMTypeOf(k) != i32t || !LLVMIsAConstantInt(k)
+                || !LLVMIsABinaryOperator(math)
+                || LLVMGetNextUse(LLVMGetFirstUse(math)))
+                continue;
+            x = LLVMGetOperand(math, 0);
+            m = LLVMGetOperand(math, 1);
+            if (!LLVMIsAConstantInt(m)) continue;
+            p = LLVMGetICmpPredicate(in);
+            c = (uint32_t)LLVMConstIntGetZExtValue(m);
+            n = (uint32_t)LLVMConstIntGetZExtValue(k);
+
+            if (LLVMGetInstructionOpcode(math) == LLVMAnd
+                && (p == LLVMIntEQ || p == LLVMIntNE)) {
+                uint32_t bit = ~c;
+                if (bit == 0 || (bit & (bit - 1)) || (n & bit)) continue;
+                first = n;
+                second = n | bit;
+                either = p == LLVMIntEQ;
+            }
+            else if (LLVMGetInstructionOpcode(math) == LLVMAdd
+                && (p == LLVMIntULT || p == LLVMIntUGT)) {
+                /* The sum is below n, or not. */
+                if (p == LLVMIntUGT) n++;
+                if (n == 2) first = 0 - c;                  /* 0 or 1 */
+                else if (n == 0xFFFFFFFEu) first = n - c;   /* the last two */
+                else continue;
+                second = first + 1;
+                either = (p == LLVMIntULT) == (n == 2);
+            }
+            else continue;
+
+            LLVMPositionBuilderBefore(b, in);
+            p = either ? LLVMIntEQ : LLVMIntNE;
+            r = LLVMBuildICmp(b, p, x, LLVMConstInt(i32t, first, FALSE), "");
+            m = LLVMBuildICmp(b, p, x, LLVMConstInt(i32t, second, FALSE), "");
+            r = either ? LLVMBuildOr(b, r, m, "") : LLVMBuildAnd(b, r, m, "");
+            LLVMReplaceAllUsesWith(in, r);
+            LLVMInstructionEraseFromParent(in);
+            LLVMInstructionEraseFromParent(math);
         }
     }
     LLVMDisposeBuilder(b);
@@ -2596,6 +2659,7 @@ static int process_direct_routine(void)
     if (ok) {
         unmerge_pointer_selects(direct_ru.fn);
         expand_intrinsics(direct_ru.fn);
+        split_pair_tests(direct_ru.fn);
         if (!widen_narrow_integers(direct_ru.fn)) {
             stage = "direct-legalize";
             why = "unsupported integer width";

@@ -59,7 +59,7 @@ Glulx instructions are selected. At routine end:
 
 1. `src/llvm_codegen.c` finalizes the directly built LLVM `i32` function.
 2. LLVM runs a fixed per-function pass pipeline (`mem2reg`, `instcombine`,
-   `simplifycfg`, LICM, GVN, jump threading, DCE, a final CFG
+   `simplifycfg`, loop rotation, LICM, GVN, jump threading, DCE, a final CFG
    simplification). `simplifycfg` is restricted so that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
    Legalization in the same file then removes what Glulx has no form for:
@@ -68,7 +68,10 @@ Glulx instructions are selected. At routine end:
    lives, and builds a complete lowered routine product. Values never needed at
    the same time share a frame slot, above all a phi and its incoming values,
    which saves the copies between them. An Inform global is used directly as an
-   operand or destination while it holds the right value.
+   operand or destination while it holds the right value. Glulx can only
+   compare by branching, so a condition of any size becomes a chain of branches
+   which stops once the answer is known. Blocks are ordered to need few jumps,
+   judging by the shape of the control flow alone.
 4. `src/asm.c` validates that product and feeds its instructions through the
    encoder inherited from upstream, which handles branch shortening,
    labels, and backpatching.
