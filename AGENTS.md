@@ -1,5 +1,13 @@
 # Repository Guidance
 
+## Project Stance
+
+This is an academic fork: its generated code is still generally worse than
+upstream's. Do not preserve mergeability with upstream Inform 6, in either
+direction. Judge a change only by whether it makes this repository better, and
+freely delete or restructure inherited code that no longer earns its place.
+Upstream remains the behavioral reference that tests compare against.
+
 ## Documentation
 
 There are exactly two documentation files. Do not add a third.
