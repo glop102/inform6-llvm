@@ -6,7 +6,7 @@ There are exactly two documentation files. Do not add a third.
 
 - `README.md` — durable information that stays true across optimization
   changes: project scope, build and usage instructions, architecture, how to
-  run the tests and benchmarks, and stable limitations.
+  run the tests, and stable limitations.
 - `PLAN.md` — forward work only: the roadmap, open findings, invariants that
   constrain future changes, and measurement doctrine.
 
@@ -15,7 +15,7 @@ Rules:
 - **Never put measured results in either file.** No benchmark counts, timings,
   percentages, opcode deltas, dispatch totals, or fallback tallies. They go
   stale immediately and are then worse than nothing. Measurements belong in
-  the test scripts (as pinned assertions) or in the run output.
+  the output of a benchmark run.
 - **Delete finished work; do not archive it.** When an item in `PLAN.md` is
   done, invalidated, or verified, remove it outright. Git is the record. The
   same goes for stale comments in source.
@@ -33,3 +33,11 @@ Rules:
   unknown. Do not treat operand shape as evidence of runtime likelihood.
 - Rank optimization work by measured dynamic attribution, never by static
   emitted instruction counts.
+
+## Tests and Benchmarks
+
+- Tests here check correctness only. Do not add instruction-count limits,
+  timing limits, or other performance bounds that can fail a test or build.
+- Measure performance with `make bench`, which runs the separate `if6-bench`
+  repository against this working tree. Add new benchmarks there. Compare the
+  results and reason about them; do not pin them.

@@ -19,13 +19,6 @@
       url = "gitlab:DavidGriffith/inform6lib";
       flake = false;
     };
-    # Andrew Plotkin's Inform 6 compiler regression corpus. We pull the
-    # Colossal Cave (Advent) benchmark and its bundled 6/11 library from here
-    # rather than vendoring them; see tests/adventBenchmark.nix.
-    inform6-testing = {
-      url = "github:erkyrath/Inform6-Testing";
-      flake = false;
-    };
     # Classic Glulx oracle, pinned to the source revision this fork started from.
     inform6-upstream = {
       url = "github:DavidKinder/Inform6/d1066bc214a45ee0f600d2ae7f94ad0210606317";
@@ -37,13 +30,12 @@
     flake-utils.lib.eachDefaultSystem (system:
       (pkgs: {
         packages = {
-          inherit (pkgs) cheapglk glulxe;
-          inherit (pkgs) glulxe-counted glulxe-profiled inform6-llvm inform6-upstream;
+          inherit (pkgs) cheapglk glulxe inform6-llvm inform6-upstream;
           default = pkgs.inform6-llvm;
         };
 
         legacyPackages = {
-          inherit (pkgs) compiledStories testApps benchmarkApps;
+          inherit (pkgs) compiledStories testApps;
         };
 
         apps = {
@@ -52,23 +44,12 @@
             program = pkgs.lib.getExe (pkgs.writeShellApplication {
               name = "inform6-llvm-tests";
               text = ''
-                ${pkgs.lib.getExe pkgs.testApps.optimization}
-                ${pkgs.lib.getExe pkgs.testApps.compliance}
-                ${pkgs.lib.getExe pkgs.testApps.zMachine}
-                ${pkgs.lib.getExe pkgs.testApps.directIr}
-                ${pkgs.lib.getExe pkgs.testApps.corpus}
-              '';
-            });
-          };
-
-          benchmarks = {
-            type = "app";
-            program = pkgs.lib.getExe (pkgs.writeShellApplication {
-              name = "inform6-llvm-benchmarks";
-              text = ''
-                ${pkgs.lib.getExe pkgs.benchmarkApps.life}
-                ${pkgs.lib.getExe pkgs.benchmarkApps.cloak}
-                ${pkgs.lib.getExe pkgs.benchmarkApps.advent}
+                fail=0
+                for test in ${pkgs.lib.escapeShellArgs
+                  (map pkgs.lib.getExe (builtins.attrValues pkgs.testApps))}; do
+                    "$test" || fail=1
+                done
+                exit "$fail"
               '';
             });
           };
@@ -93,7 +74,6 @@
 
             # Glulx interpreter for running compiled story files in tests
             pkgs.glulxe
-            pkgs.glulxe-counted
           ];
 
           shellHook = ''

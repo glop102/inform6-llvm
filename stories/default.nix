@@ -6,34 +6,19 @@ let
     "computation-roundtrip"
     "faulting-read"
     "glulxercise"
-    "life"
     "metaclass-region-regression"
     "optimization-regressions"
     "veneer-compliance"
   ];
-  modes = {
-    classic = {
-      compiler = inform6-upstream;
-      llvmMode = null;
-    };
-    forkClassic = {
-      compiler = inform6-llvm;
-      llvmMode = 0;
-    };
-    direct = {
-      compiler = inform6-llvm;
-      llvmMode = 1;
-    };
+  compilers = {
+    classic = inform6-upstream;
+    direct = inform6-llvm;
   };
-  mkStory = mode: name:
-    let config = modes.${mode};
-    in runCommand "${name}-${mode}.ulx" { } ''
-      ${lib.getExe config.compiler} -G \
+  mkStory = mode: compiler: name:
+    runCommand "${name}-${mode}.ulx" { } ''
+      ${lib.getExe compiler} -G \
         ${lib.optionalString (name == "cloak") "+include_path=${inform6lib} +language_name=english"} \
-        ${lib.optionalString (config.llvmMode != null) "'$LLVM=${toString config.llvmMode}'"} \
         ${./.}/${name}.inf "$out"
     '';
 in
-lib.mapAttrs
-  (mode: _: lib.genAttrs storyNames (mkStory mode))
-  modes
+lib.mapAttrs (mode: compiler: lib.genAttrs storyNames (mkStory mode compiler)) compilers

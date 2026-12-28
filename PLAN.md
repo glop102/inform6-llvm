@@ -8,8 +8,8 @@ sections, no history. Git is the record.
 per-routine ceilings, fallback tallies, or profile shares. That is deliberate
 and permanent: a number written here is a number nobody re-checks. Every item
 below that talks about cost, ranking, or profitability means *measure it now*,
-against the current build. Numbers live in pinned test assertions and in
-benchmark run output, and nowhere else.
+against the current build. Numbers live in the output of a benchmark run
+(`make bench`), and nowhere else.
 
 ---
 
@@ -18,14 +18,11 @@ benchmark run output, and nowhere else.
 Applies to every item below.
 
 - **Dynamic dispatch count is the primary runtime metric.** Every VM
-  instruction pays fetch/decode/dispatch. `glulxe-counted` counts;
-  `--opcode-histogram` breaks it down; `tests/attrib.py` joins a profiled run
-  against a `$!asm` trace for per-routine attribution.
+  instruction pays fetch/decode/dispatch. `make bench` counts it, and
+  `make bench BENCH="<name>"` breaks it down by routine and opcode.
 - **Rank optimization work by measured dynamic attribution, never by static
   emitted counts.** Static counts have led this project down a dead end
   before; treat a static improvement as a hypothesis, not a result.
-- **Count assertions must pair with backend-coverage assertions.** A new
-  reject silently removes its counts from an aggregate.
 - **Fixture transcripts must never print raw object, routine, or dictionary
   addresses.** RAM layout shifts with code size.
 - **Baselines only from a clean build.**
@@ -380,8 +377,8 @@ whole-routine AST:
 
 ## 11. Corpus and benchmark expansion
 
-Cloak, Advent, Life, glulxercise, and the local fixtures are the current
-points. Everything below is new.
+The current benchmarks are in the `if6-bench` repository, and new ones belong
+there. Everything below is new.
 
 **Sourcing policy.** Third-party games come in as pinned flake inputs
 (`flake = false` fetches of upstream archives), never vendored into
@@ -390,12 +387,12 @@ explicit lock-file events, and there is no "new story files must be `git
 add`ed before nix sees them" footgun.
 
 **Free first step.** Estimate the inlining ceiling from data already collected:
-per-routine `self_ops` and `call_count` are in every attribution run, and each
+per-routine instruction and call counts are in `make bench BENCH="<name>"`, and each
 call pair costs two dispatches (`call*` + `return`) that inlining deletes
 outright. Sum over the small hot leaves. Caveats when reading it: it counts only
 the call/return pair, so argument-setup savings and barrier-dissolution wins
 land on top, while interpreter frame teardown is not a counted dispatch at all
-(wall-clock gain may exceed the dispatch estimate); `self_ops / calls` is a
+(wall-clock gain may exceed the dispatch estimate); instructions per call is a
 proxy for "small helper" that conflates a small body with a loopy body
 averaging cheap, so real candidate selection needs emitted size per routine;
 and recursive and C0 routines are not candidates.
@@ -429,10 +426,6 @@ that dominate real play and is the most controllable proxy for a big game.
 **Validate the larger corpus both ways**, recording behavior, optimization
 coverage, story size, static instructions, and dynamic instructions.
 
-**Pin glulxercise's RNG.** Its `random` test is genuinely flaky on clock-seeded
-interpreters; glulxe's `--rngseed` (already used by the Advent benchmark) fixes
-it. Do the same for the compliance run rather than tolerating the flake.
-
 **Rework the test corpus around
 [erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing)** — the
 upstream compiler's regression suite. Compile its tests both ways and gate on
@@ -446,8 +439,7 @@ shows the additional optimization scope is worthwhile.
 
 ## 12. Infrastructure and smaller items
 
-- **Linux CI that requires the real LLVM pipeline**, `glulxe`, and
-  `glulxe-counted`, instead of permitting local dependency skips.
+- **Linux CI that requires the real LLVM pipeline** and `glulxe`, instead of permitting local dependency skips.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
   string, memory effects use private numeric masks with version conditionals,
   and attribute-kind lookup is unchecked. A pass-name or optimized-shape change

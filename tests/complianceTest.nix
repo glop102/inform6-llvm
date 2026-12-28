@@ -1,4 +1,4 @@
-{ lib, writeShellApplication, coreutils, diffutils, gnugrep, glulxe, compiledStories }:
+{ lib, writeShellApplication, coreutils, diffutils, gnugrep, libfaketime, glulxe, compiledStories }:
 
 let
   names = [
@@ -21,15 +21,17 @@ let
 in
 writeShellApplication {
   name = "inform6-llvm-test-compliance";
-  runtimeInputs = [ coreutils diffutils gnugrep glulxe ];
+  runtimeInputs = [ coreutils diffutils gnugrep libfaketime glulxe ];
   text = ''
     work=$(mktemp -d "''${TMPDIR:-/tmp}/inform6-compliance.XXXXXX")
     trap 'rm -rf "$work"' EXIT HUP INT TERM
     fail=0
 
+    # Glulxercise reseeds from the clock (@setrandom 0), and about one seed in
+    # sixty fails its random-number checks by chance, so run at a fixed time.
     run_story() {
         local seconds=$1 story=$2 input=$3 log=$4 status
-        if timeout "$seconds" glulxe "$story" < "$input" > "$log" 2>&1; then
+        if timeout "$seconds" faketime -f '2026-01-01 00:00:00' glulxe "$story" < "$input" > "$log" 2>&1; then
             return 0
         else
             status=$?

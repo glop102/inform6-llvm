@@ -1,4 +1,4 @@
-# Project packages, compiled stories, and their test and benchmark consumers.
+# Project packages, compiled stories, and their tests.
 flakeInputs: final: prev:
 let
   testApps = {
@@ -9,15 +9,6 @@ let
     directIr = final.callPackage ./tests/directIrTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
     zMachine = final.callPackage ./tests/zMachineTest.nix { };
-  };
-  benchmarkApps = {
-    life = final.callPackage ./tests/lifeBenchmark.nix { };
-    cloak = final.callPackage ./tests/cloakBenchmark.nix {
-      inform6lib = flakeInputs.inform6lib;
-    };
-    advent = final.callPackage ./tests/adventBenchmark.nix {
-      inform6-testing = flakeInputs.inform6-testing;
-    };
   };
 in {
   cheapglk = final.stdenv.mkDerivation {
@@ -55,27 +46,6 @@ in {
       runHook postInstall
     '';
   };
-
-  glulxe-counted = final.glulxe.overrideAttrs (old: {
-    pname = "glulxe-counted";
-    patches = (old.patches or [ ]) ++ [
-      ./patches/glulxe-instruction-count.patch
-    ];
-    postInstall = (old.postInstall or "") + ''
-      mv "$out/bin/glulxe" "$out/bin/glulxe-counted"
-    '';
-  });
-
-  # Upstream glulxe's own profiler: per-function call and self-op counts
-  # dumped as XML via "--profile <file>". Benchmarks join it against an
-  # inform6 "$!asm" trace for per-routine dynamic attribution.
-  glulxe-profiled = final.glulxe.overrideAttrs (old: {
-    pname = "glulxe-profiled";
-    env = (old.env or { }) // { NIX_CFLAGS_COMPILE = "-DVM_PROFILING=1"; };
-    postInstall = (old.postInstall or "") + ''
-      mv "$out/bin/glulxe" "$out/bin/glulxe-profiled"
-    '';
-  });
 
   inform6-upstream = final.stdenv.mkDerivation {
     pname = "inform6-upstream";
@@ -131,6 +101,5 @@ in {
     inform6lib = flakeInputs.inform6lib;
   };
 
-  inherit testApps benchmarkApps;
-
+  inherit testApps;
 }

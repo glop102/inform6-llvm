@@ -28,10 +28,7 @@ nix develop
 make
 ```
 
-The devshell also provides `glulxe` for behavioral tests and
-`glulxe-counted`, a separately patched reference interpreter which reports
-`GLULXE_INSTRUCTION_COUNT=<n>` on stderr. Pass `--opcode-histogram` to also
-emit `GLULXE_OPCODE_COUNT_0x<opcode>=<n>` records for every executed opcode.
+The devshell also provides `glulxe` for behavioral tests.
 
 LLVM is optional at build time: the Makefile detects it via `llvm-config`
 and, when it isn't found (or with `make WITH_LLVM=0`), builds
@@ -106,35 +103,34 @@ lowered or wholly classic. There are no mixed instruction islands inside a
 routine, and the optimization horizon is currently one routine — every call
 is a full optimization barrier for globals and RAM.
 
-## Tests and benchmarks
+## Tests
 
 ```
-nix run .#tests              # build the stories, then run all test gates
-nix run .#benchmarks         # run the Life, Cloak, and Advent benchmarks
-
-make test                    # alias for nix run .#tests
-make bench                   # alias for nix run .#benchmarks
+nix run .#tests              # build the stories, then run every test
+make test                    # the same
 ```
 
-The Nix apps are the reproducible path: each source under `stories/` is
+Each source under `stories/` is
 compiled in its own derivation, and the runners receive the resulting `.ulx`
 files together with the pinned interpreters. Those derivations are grouped by
-compiler mode under `compiledStories.classic`, `compiledStories.forkClassic`,
-and `compiledStories.direct` — for example,
+compiler under `compiledStories.classic` (upstream) and
+`compiledStories.direct` (this compiler) — for example,
 `nix build .#compiledStories.direct.glulxercise`, whose output is the `.ulx`
-file directly. Test and benchmark runners live in the flake apps rather than
-the story packages, and each test selects its own stories from
-`compiledStories` during evaluation.
+file directly.
 
-The gates run by `nix run .#tests`:
+The tests check correctness only. How many instructions the generated code
+executes is a benchmark result, not a test.
 
-- `tests/optimizationTest.nix` — direct lowering of a focused fixture, with
-  aggregate, per-routine static, and dynamic instruction ceilings.
+The tests:
+
+- `tests/optimizationTest.nix` — optimized routines and memory faults behave as
+  they do upstream, and `@jumpabs` gets its warning.
 - `tests/complianceTest.nix` — mapped classic and direct stories run under
   `glulxe`, requiring identical behavior.
 - `tests/zMachineTest.nix` — the Z-machine target is untouched by any of this.
 - `tests/directIrTest.nix` — direct-IR backend coverage, rejects, and limits.
-- `tests/corpusTest.nix` — the broader story corpus.
+- `tests/corpusTest.nix` — whole programs compile entirely through LLVM,
+  and debug-file builds bypass it.
 
 Exact expectations live in the test scripts, not here.
 
@@ -150,39 +146,24 @@ Two compliance stories exercise the API surface beyond ordinary game code:
   the classic build must pass every check and the direct build may fail only
   the layout-sensitive checks pinned in `tests/complianceTest.nix`.
 
-The benchmarks:
+`cloak.inf` needs the Inform 6 standard library, which comes from the
+`inform6lib` flake input. The devshell exports its path as `INFORM6_LIB`. When
+compiling by hand, pass `+language_name=english`: the compiler's default is
+"English", but the library ships `english.h`, which matters on a
+case-sensitive filesystem.
 
-- `life.inf` is a Game of Life benchmark: 500 generations on a 64x48 torus,
-  self-timed via `glk_current_time`. On an interpreter with Glk graphics
-  (Gargoyle, WinGlulxe, ...) it draws each cell as a filled square in a
-  graphics window; under the headless CheapGlk glulxe it falls back to text
-  rendering. `tests/lifeBenchmark.nix` requires identical simulation output,
-  alternates execution order, and reports timing median, minimum, maximum,
-  and dynamic instruction totals. Set `BENCH_RUNS` to change the default of
-  five runs per version.
-- `cloak.inf` is a full library game walked end to end.
-- `tests/adventBenchmark.nix` compiles Colossal Cave from the pinned
-  [erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing)
-  flake input (with its bundled 6/11 library) and plays a start-to-victory
-  walkthrough under `glulxe --rngseed 1` for a deterministic dynamic-
-  instruction comparison; nothing is vendored.
+## Benchmarks
 
-`make bench` reports deterministic classic-versus-LLVM dynamic instruction
-totals, per-routine attribution, and opcode-mix differences.
-`tests/attrib.py` joins a profiled run against a `$!asm` trace for the
-per-routine attribution.
-
-`cloak.inf` needs the Inform 6 standard library. Inside the devshell it is
-provided automatically (the `inform6lib` flake input, exported as
-`INFORM6_LIB`); outside, the scripts fall back to a clone at `tests/lib`:
+Benchmarks live in [if6-bench](https://github.com/glop102/if6-bench), which
+compares this compiler with upstream by the number of instructions the
+generated code executes. It only reports; it never fails a build.
 
 ```
-git clone --depth 1 https://gitlab.com/DavidGriffith/inform6lib.git tests/lib
+make bench                       # summary, using this working tree
+make bench BENCH="alu advent"    # also break these down by routine and opcode
 ```
 
-(The test scripts pass `+language_name=english` because the compiler's
-default language include is capitalized "English", while the library ships
-`english.h` — which matters on a case-sensitive filesystem.)
+Uncommitted changes are included, but new files must be `git add`ed first.
 
 ## Stable limitations
 
@@ -201,5 +182,4 @@ default language include is capitalized "English", while the library ships
 - **Dynamic dispatch count is the primary performance signal, but it is not
   a complete cost model.** Opcode handlers, operand modes, memory behavior,
   Glk work, host branch prediction, and accelerated routines all have
-  different costs. Deterministic dispatch totals are the main regression
-  signal and are reported alongside repeated wall-clock timings.
+  different costs.
