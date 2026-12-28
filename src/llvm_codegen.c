@@ -55,10 +55,17 @@ static int llvm_diagnostics_enabled(void)
    legalization step below) — the lowerer is a plain translator.
 
    By default instcombine aborts the process if one iteration does not reach
-   a fixpoint, a self-check meant for LLVM's own tests. */
+   a fixpoint, a self-check meant for LLVM's own tests.
+
+   simplifycfg must not turn control flow into arithmetic. Left to itself it
+   evaluates both sides of a condition and combines them, which is good for a
+   processor with a branch predictor. In Glulx every instruction costs about the
+   same and a comparison can only branch, so that is a loss. */
+#define SIMPLIFYCFG \
+    "simplifycfg<no-speculate-blocks;no-simplify-cond-branch>"
 #define LLVM_PASS_PIPELINE \
-    "mem2reg,instcombine<no-verify-fixpoint>,simplifycfg," \
-    "loop-mssa(licm),gvn,jump-threading,dce,simplifycfg"
+    "mem2reg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG "," \
+    "loop-mssa(licm),gvn,jump-threading,dce," SIMPLIFYCFG
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
 static LLVMTypeRef    i32t;
