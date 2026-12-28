@@ -1,0 +1,63 @@
+!% -~S
+! Each of these stops the interpreter with an error. All that happens before the
+! fault must happen, nothing after it may, and it may not be optimized away even
+! if its result is not used. The first character of the input says which to run.
+
+Global g1;
+Array event --> 4;
+
+[ Bad; return $80000000; ];
+[ ReadAt p; return p-->0; ];
+[ Fault p; return ReadAt(p) + 1; ];
+
+[ Unused p x; print "before^"; @aload p 0 x; print "after^"; ];
+[ KnownAddress x; print "before^"; @aload $80000000 0 x; print "after^"; ];
+[ Loop p i x;
+    for (i=0 : i<5 : i++) { print i, "^"; if (i == 2) { @aload p 0 x; } }
+    print x, "after^";
+];
+[ Branch p i x y;
+    if (i == 0) x = 1; else @aload p 0 x;
+    print "before^";
+    if (i == 0) @aload p 0 y;
+    print "after", x, y, "^";
+];
+[ Store p; g1 = 1; print g1, "before^"; @astore p 0 5; print "after^"; ];
+[ Divide p i x; print "before^"; x = 5 / i; print "after^"; ];
+[ Remainder p i x y;
+    for (y=3 : y>=0 : y--) { print y, "^"; @mod 7 y x; }
+    print "after^";
+];
+[ Search p x; print "before^"; @linearsearch 1 4 p 4 9 0 0 x; print "after^"; ];
+[ NotCode p; print "before^"; p = 8; p(1); print "after^"; ];
+[ InCallee p; print "before^"; Fault(p); print "after^"; ];
+[ StoreFirst p x;
+    ! The filter shows what memory holds when the fault happens.
+    g1 = 1; print g1; g1 = 2; print g1; @aload p 0 x; g1 = 3; print g1;
+];
+
+[ Main   win choice;
+    @setiosys 2 0;
+    @push 0; @push 3; @push 0; @push 0; @push 0;
+    @glk $23 5 win;
+    @push win;
+    @glk $2F 1 0;
+    @push win; @glk $D2 1 0;
+    do { @push event; @glk $C0 1 0; } until (event-->0 == 2);
+    choice = event-->2;
+    print "case ", (char) choice, "^";
+    switch (choice) {
+        'a': Unused(Bad());
+        'b': KnownAddress();
+        'c': Loop(Bad());
+        'd': Branch(Bad(), 0);
+        'e': Store(Bad());
+        'f': Divide(Bad(), 0);
+        'g': Remainder(Bad());
+        'h': Search(Bad());
+        'i': NotCode();
+        'j': InCallee(Bad());
+        'k': StoreFirst(Bad());
+        default: print "no such case^";
+    }
+];

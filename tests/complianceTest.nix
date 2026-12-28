@@ -2,6 +2,9 @@
 
 let
   names = [
+    "calls"
+    "memory-effects"
+    "vm-state"
     "computation-roundtrip"
     "idioms"
     "metaclass-region-regression"
@@ -63,6 +66,7 @@ writeShellApplication {
         if ! cmp -s <(grep -av '^Release .*Serial number' "$classic_log") \
                    <(grep -av '^Release .*Serial number' "$direct_log"); then
             echo "FAIL  $name (direct transcript differs)"
+            diff -a "$classic_log" "$direct_log" | head -n 12 || true
             fail=1
         else
             echo "ok    $name"
@@ -71,6 +75,17 @@ writeShellApplication {
 
     ${lib.concatMapStringsSep "\n" (story:
       "check ${story.name} ${story.classic} ${story.direct} ${story.input}") stories}
+
+    # Each fault ends the story, so there is one run for each.
+    for choice in ${lib.concatStringsSep " " (lib.stringToCharacters "abcdefghijk")}; do
+        echo "$choice" > "$work/choice"
+        check "fault-$choice" ${compiledStories.classic.faults} \
+            ${compiledStories.direct.faults} "$work/choice"
+        if ! grep -aq 'Glulxe fatal error' "$work/fault-$choice.classic.log"; then
+            echo "FAIL  fault-$choice (there was no fault)"
+            fail=1
+        fi
+    done
 
     # Glulxercise is self-checking. Its layout-dependent addresses legitimately
     # differ after optimization: computed code addresses are documented as

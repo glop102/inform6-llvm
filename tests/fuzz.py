@@ -17,6 +17,7 @@ LOCALS = list("abcdef")
 GLOBALS = ["g1", "g2", "g3", "g4"]
 CONSTANTS = ["0", "1", "2", "3", "5", "7", "-1", "-2", "31", "127", "128", "255",
              "256", "65535", "$7fffffff", "$80000000", "1000003"]
+ROUTINES = ["f0", "f1", "f2", "f3"]
 ARGUMENTS = ["1,2,3", "-7,100,$7fffffff", "$80000000,0,-1", "255,256,65536,9,-9,4"]
 
 # {0} to {3} are variables, {k} is a small constant and {n} a unique number.
@@ -38,6 +39,7 @@ ASSEMBLY = [
 ]
 
 PRELUDE = """\
+!% $MAX_STACK_SIZE=65536
 Global g1 = 3;
 Global g2;
 Global g3 = -5;
@@ -46,6 +48,25 @@ Array arr --> 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16;
 [ h0 x y; g1 = g1+x; return x-y; ];
 [ h1 x y; if (x>y) return g2; g2++; return y; ];
 [ h2 x y; arr-->(x&15) = y; return g3&x; ];
+Global fuel;            ! how many more calls to make, so that recursion ends
+Global token;           ! for @throw, or 0
+Attribute lit;
+Object o1 with p 5, q 1 2 3, m [ x y; self.p = self.p + x; return y - self.p; ];
+Object o2 with p -9, q 7 8 9, m [ x; g2 = g2 + o1.p; if (x > 0) give self lit; return x; ];
+Array objects --> o1 o2;
+Array routines --> f0 f1 f2 f3;
+[ sum _vararg_count x s;
+    while (_vararg_count-- > 0) { @copy sp x; s = s*3 + x; }
+    return s;
+];
+! Call f, and come back here at once if anything within throws.
+[ attempt f x   t outer;
+    outer = token;
+    @catch t ?caught;
+    token = outer; return t;
+    .caught;
+    token = t; t = f(x, g1); token = outer; return t + 1;
+];
 """
 
 OPEN_WINDOW = """\
@@ -99,7 +120,25 @@ class Generator:
         if x < .88 and self.calls < 6:
             self.calls += 1
             return f"h{rng.randrange(3)}({sub()},{sub()})"
+        if x < .95 and self.calls < 6:
+            self.calls += 1
+            arguments = ",".join(self.expression(1) for _ in range(
+                rng.choice([0, 1, 2, 3, 3, 4, 6, 8])))
+            routine = rng.choice(ROUTINES)
+            return rng.choice([
+                f"{routine}({arguments})", f"{routine}({arguments})",
+                f"(routines-->({self.leaf()} & 3))({arguments})",
+                f"sum({arguments})", f"attempt({routine}, {sub()})",
+                f"{self.object()}.m({arguments})"])
+        if x < .98:
+            return rng.choice([f"({self.object()}.p)",
+                               f"({self.object()}.&q-->({self.leaf()} & 1))",
+                               f"({self.object()} has lit)"])
         return self.leaf()
+
+    def object(self):
+        return self.rng.choice(
+            ["o1", "o2", f"(objects-->({self.leaf()} & 1))"])
 
     def condition(self, depth):
         rng = self.rng
@@ -129,7 +168,12 @@ class Generator:
         if x < .40:
             return f"{self.variable()}{rng.choice(['++', '--'])};\n"
         if x < .45:
-            return f"arr-->({self.expression(1)} & 15) = {self.expression(2)};\n"
+            return rng.choice([
+                f"arr-->({self.expression(1)} & 15) = {self.expression(2)};\n",
+                f"arr-->({self.expression(1)} & 15) = {self.expression(2)};\n",
+                f"{self.object()}.p = {self.expression(2)};\n",
+                f"{self.object()}.&q-->({self.leaf()} & 1) = {self.expression(2)};\n",
+                f"give {self.object()} {rng.choice(['', '~'])}lit;\n"])
         if x < .49:
             return f'print {self.expression(2)}, " ";\n'
         if x < .53:
@@ -160,6 +204,10 @@ class Generator:
             if rng.random() < .6:
                 text += f"default: {self.block(depth - 1)}"
             return text + "}\n"
+        if x < .92:
+            v = self.variable()
+            return (f"if (token && {self.condition(1)}) "
+                    f"{{ {v} = {self.expression(1)}; @throw {v} token; }}\n")
         if x < .95 and self.loops:
             return f"if ({self.condition(1)}) break;\n"
         return f"if ({self.condition(1)}) return {self.expression(2)};\n"
@@ -171,13 +219,15 @@ def program(seed):
     for k in range(4):
         g = Generator(rng)
         body = "".join(g.statement(3) for _ in range(rng.randrange(3, 9)))
-        text += (f"[ f{k} a b c d e f i1 i2; i1=0; i2=0;\n{body}"
+        text += (f"[ f{k} a b c d e f i1 i2; i1=0; i2=0;\n"
+                 f"if (fuel <= 0) return a; fuel--;\n{body}"
                  f"return {g.expression()}; ];\n")
     text += OPEN_WINDOW
     for k in range(4):
         for arguments in ARGUMENTS:
-            text += (f'print f{k}({arguments}), " ", g1, " ", g2, " ", g3, '
-                     f'" ", g4, " ", arr-->3, "^";\n')
+            text += (f'fuel = 30; print f{k}({arguments}), " ", g1, " ", g2, " ", g3, '
+                     f'" ", g4, " ", arr-->3, " ", '
+                     f'o1.p, " ", o2.p, "^";\n')
     return text + "];\n"
 
 

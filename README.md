@@ -115,11 +115,15 @@ executes is a benchmark result, not a test.
 
 The tests:
 
-- `tests/optimizationTest.nix` — optimized routines and memory faults behave as
-  they do upstream, and `@jumpabs` gets its warning.
+- `tests/optimizationTest.nix` — optimized routines behave as they do upstream,
+  and `@jumpabs` gets its warning.
 - `tests/complianceTest.nix` — mapped classic and direct stories run under
-  `glulxe`, requiring identical behavior.
-- `tests/fuzzTest.nix` — random programs behave as they do upstream. To try
+  `glulxe`, requiring identical behavior. `memory-effects.py` generates one which
+  crosses every way of reading memory with every way of changing it;
+  `vm-state.inf` covers the other state of the VM, `calls.inf` calls between
+  routines, and `faults.inf` what happens up to a fatal error.
+- `tests/fuzzTest.nix` — random programs, whose routines call each other and
+  share globals, arrays and properties, behave as they do upstream. To try
   others, give a first seed and a count: `nix run .#testApps.fuzz -- 5000 2000`.
 - `tests/commandLineTest.nix` — debugging files agree with upstream's as
   far as optimization allows, unused routines are stripped as in upstream, and

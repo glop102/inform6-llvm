@@ -1,0 +1,232 @@
+!% -~S
+! Calls between routines: arguments, recursion, replaced routines, arguments on
+! the stack, @catch and @throw, and callees which change what their caller has
+! already read. Must behave as when compiled by upstream.
+
+Replace Twice;
+Replace Greet OldGreet;
+
+Global g1;
+Global g2;
+Global marks;
+Array arr --> 8;
+
+! Leaves a mark, so that the order of calls shows.
+[ Mark x; marks = marks*10 + x; return x; ];
+
+[ Four a b c d; return a*1000 + b*100 + c*10 + d; ];
+[ Two a b   x y; x = x + a; y = y + b; return x*10 + y; ];
+[ None; return 9; ];
+[ Eight a b c d e f g h; return ((((((a*3+b)*3+c)*3+d)*3+e)*3+f)*3+g)*3+h; ];
+
+! Too few and too many arguments, after calls which leave junk on the stack.
+[ Arguments f;
+    print Eight(9,9,9,9,9,9,9,9), " ";
+    print Four(), " ", Four(1), " ", Four(1,2), " ", Four(1,2,3), " ",
+        Four(1,2,3,4), " ", Four(1,2,3,4,5), " ", Four(1,2,3,4,5,6,7), " ";
+    print Two(), " ", Two(1), " ", Two(1,2,3,4), " ", None(1,2,3), " ";
+    f = Four;
+    print f(), " ", f(1), " ", f(1,2,3,4,5,6), " ";
+    print Eight(1,2,3,4,5,6,7,8), " ", Eight(1,2,3,4,5,6,7,8,9), " ";
+    marks = 0;
+    print Four(Mark(1), Mark(2), Mark(3), Mark(4)), " ", marks, " ";
+    marks = 0;
+    print Two(Mark(1), Mark(2), Mark(3), Mark(4)), " ", marks, " ", None(Mark(5)), " ", marks;
+];
+
+! Recursion.
+[ Factorial n; if (n < 2) return 1; return n * Factorial(n-1); ];
+[ Fibonacci n; if (n < 2) return n; return Fibonacci(n-1) + Fibonacci(n-2); ];
+[ Ackermann m n;
+    if (m == 0) return n + 1;
+    if (n == 0) return Ackermann(m-1, 1);
+    return Ackermann(m-1, Ackermann(m, n-1));
+];
+[ IsEven n; if (n == 0) rtrue; return IsOdd(n-1); ];
+[ IsOdd n; if (n == 0) rfalse; return IsEven(n-1); ];
+[ Digits n   d; if (n >= 10) Digits(n / 10); d = n % 10; print d, "-"; ];
+[ Walk n f   i s;
+    s = n;
+    for (i=0 : i<n : i++) s = s*2 + f(i, f) + i;
+    return s;
+];
+[ CountDown n; g1 = g1 + n; if (n > 0) CountDown(n-1); g2 = g2*2 + g1; return n; ];
+[ Hanoi n from to by;
+    if (n == 0) return 0;
+    return Hanoi(n-1, from, by, to) + Mark(0) + 1 + Hanoi(n-1, by, to, from);
+];
+[ Recursion;
+    print Factorial(10), " ", Fibonacci(15), " ", Ackermann(2, 3), " ",
+        IsEven(10), IsEven(7), IsOdd(7), " ";
+    Digits(90210);
+    print " ", Walk(5, Walk), " ", Hanoi(6, 1, 2, 3), " ";
+    g1 = 0; g2 = 0;
+    print CountDown(6), " ", g1, " ", g2;
+];
+
+! Calling what is in a variable, an array or a property.
+[ Add a b; return a + b; ];
+[ Subtract a b; return a - b; ];
+[ Apply f a b; return f(a, b) * 2; ];
+[ Pick n; if (n) return Add; return Subtract; ];
+Array table --> Add Subtract Four;
+Class Shape
+  with area [; return 1; ], scale [ n; return n * self.size; ], size 1;
+Shape square
+  with size 4,
+       area [ x; x = self.Shape::area(); return x + self.size * self.size; ],
+       ask [ o; return o.answer(self.size); ];
+Object oracle
+  with answer [ n; if (sender == square && self == oracle) return n + 100; return n; ];
+[ Indirect i f;
+    print Apply(Add, 7, 2), " ", Apply(Subtract, 7, 2), " ";
+    for (i=0 : i<4 : i++) { f = Pick(i & 1); print f(i, 10), " "; }
+    for (i=0 : i<3 : i++) print (table-->i)(6, 4), " ";
+    print indirect(Add, 3, 4), " ", Add.call(5, 6), " ";
+    print square.area(), " ", square.scale(3), " ", square.ask(oracle), " ",
+        oracle.answer(1);
+];
+
+! The last definition of Twice counts, even for a routine before it.
+[ UseTwice x; return Twice(x) + 1; ];
+[ Twice x; return x * 200; ];
+[ Twice x; return x * 2; ];
+[ Greet x; print "old", x; return x; ];
+[ Greet x; print "new,"; return OldGreet(x + 1) * 10; ];
+[ Replaced f;
+    print UseTwice(4), " ", Twice(5), " ", Greet(6), " ";
+    f = Twice; print f(7), " ";
+    f = Greet; print f(8);
+];
+
+! Routines which take their arguments from the stack.
+[ Sum _vararg_count   x s; while (_vararg_count-- > 0) { @copy sp x; s = s*2 + x; } return s; ];
+[ Forward _vararg_count   x;
+    @copy sp x;
+    _vararg_count--;
+    if (x) { @call Sum _vararg_count x; return x; }
+    return -_vararg_count;
+];
+[ Count _vararg_count; return _vararg_count; ];
+[ StackArguments f x;
+    print Sum(), " ", Sum(5), " ", Sum(1,2,3), " ", Sum(1,2,3,4,5,6,7), " ";
+    f = Sum; print f(1,2,3), " ", f(), " ";
+    print Forward(1,2,3), " ", Forward(0,2,3), " ", Count(9,9,9,9), " ";
+    marks = 0;
+    print Sum(Mark(1), Mark(2), Mark(3)), " ", marks, " ";
+    ! What the caller has on the stack stays there.
+    @push 31; @push 32;
+    x = Sum(4, 5); Count(1, 2); Four(1);
+    @pull f; print x, " ", f, " "; @pull f; print f;
+];
+
+! Leaving several routines at once. @catch branches when it is first executed; a
+! throw comes back to just after it, with the thrown value in the token.
+[ Deep n token; g1 = g1 + 1; if (n == 0) @throw 7 token; Deep(n-1, token); g1 = 1000; return n; ];
+[ Attempt n   x y token;
+    x = 1; y = n; g1 = 0;
+    @catch token ?caught;
+    return token*10000 + g1*100 + x*10 + y;
+    .caught;
+    y = y + 2;
+    if (n < 0) return x + y;
+    x = 2;
+    Deep(n, token);
+    return 5555;
+];
+[ Nested n   x token;
+    x = 5;
+    @catch token ?caught;
+    return token*10 + x;
+    .caught;
+    x = Attempt(n);
+    print "(", x, ")";
+    x = 6;
+    @throw 3 token;
+    return 5555;
+];
+[ Again   i token s;
+    for (i=0 : i<4 : i++) {
+        @catch token ?caught;
+        jump thrown;
+        .caught;
+        Deep(i, token);
+        s = 5555;
+        .thrown;
+        s = s*10 + token + i;
+    }
+    return s*100 + g1;
+];
+[ Throwing;
+    print Attempt(0), " ", Attempt(4), " ", Attempt(-3), " ", Nested(2), " ", Again();
+];
+
+! Callees which change what the caller has read, or read what it has written.
+[ Bump; g1 = g1 + 10; return 1; ];
+[ BumpArray; arr-->1 = arr-->1 + 10; return 1; ];
+[ BumpDeep; if (g2 < 3) { g2++; BumpDeep(); } else { Bump(); g2 = 0; } return 1; ];
+[ ReadG1; return g1; ];
+[ ReadArray i; return arr-->i; ];
+[ SetTo x; g1 = x; ];
+[ NoOp; ];
+[ Pure x; return x * 3; ];
+[ Swap   t; t = g1; g1 = g2; g2 = t; ];
+[ Shared   x y i;
+    g1 = 1; x = g1; Bump(); print x, ",", g1, " ";
+    g1 = 1; print g1 + Bump() + g1, " ";
+    g1 = 1; print Four(g1, Bump(), g1), " ";
+    g1 = 1; x = g1 * 2; BumpDeep(); y = g1 * 2; print x, ",", y, " ";
+    g1 = 1; NoOp(); x = g1; Bump(); NoOp(); print x, ",", g1, " ";
+    g1 = 5; x = ReadG1(); g1 = 6; y = ReadG1(); g1 = 7; print x, y, ReadG1(), " ";
+    arr-->1 = 5; x = ReadArray(1); arr-->1 = 6; print x, ReadArray(1), " ";
+    arr-->1 = 1; x = arr-->1; BumpArray(); print x, ",", arr-->1, " ";
+    g1 = 0; for (i=0 : i<g1+3 && i<20 : i++) if (i == 2) Bump(); print i, " ";
+    g1 = 4; x = 0; while (g1 > 0) { x = x + g1; SetTo(g1 - 1); } print x, " ";
+    g1 = 3; if (g1 == 3) { Bump(); if (g1 == 3) print "stale"; } print g1, " ";
+    g1 = 3; g2 = 8; x = g1; y = g2; Swap(); print x, y, g1, g2, " ";
+    g1 = 2; print Pure(g1) + Pure(g1), " "; Bump(); print Pure(g1), " ";
+    g1 = 1; x = g1; g1 = x + 1; x = ReadG1() + x; g1 = x + g1; print x, g1;
+];
+
+! Calls in conditions, and calls whose result is not used.
+[ Conditions x;
+    marks = 0;
+    if (Mark(1) && Mark(0) && Mark(2)) print "wrong";
+    if (Mark(0) || Mark(3) || Mark(4)) print "right ";
+    if (~~(Mark(5) == 5 or Mark(6))) print "wrong";
+    Mark(7); x = Mark(8); Mark(9);
+    print marks, x, " ";
+    switch (Mark(2)) { 1: print "one"; 2: print "two"; default: print "other"; }
+];
+[ RT; rtrue; ];
+[ RF; rfalse; ];
+[ Falls; g2 = 1; ];
+[ ReturnCall x; return Pure(x); ];
+[ TailCall x; @push x; @tailcall Pure 1; ];
+Object thing with noreturn [; g2 = 2; ];
+[ Returns;
+    print RT(), RF(), Falls(), thing.noreturn(), " ", ReturnCall(4), " ", TailCall(5), " ";
+    print (Digits) 321, " ";
+];
+
+[ Last; print "last^"; @quit; ];
+
+[ Section name routine; print (string) name, ": "; routine(); new_line; ];
+
+[ Main   win;
+    @setiosys 2 0;
+    @push 0; @push 3; @push 0; @push 0; @push 0;
+    @glk $23 5 win;
+    @push win;
+    @glk $2F 1 0;
+    Section("arguments", Arguments);
+    Section("recursion", Recursion);
+    Section("indirect", Indirect);
+    Section("replaced", Replaced);
+    Section("stack arguments", StackArguments);
+    Section("throwing", Throwing);
+    Section("shared", Shared);
+    Section("conditions", Conditions);
+    Section("returns", Returns);
+    g1 = 1; Last(); g1 = 2; print "after the end^";
+];

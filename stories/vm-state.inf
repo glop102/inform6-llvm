@@ -1,0 +1,182 @@
+!% -~S
+! State of the virtual machine other than plain memory: random numbers, undo,
+! the heap, the memory size, the output system and the stack. Operations on it
+! must stay in order, among themselves and with memory. Must behave as when
+! compiled by upstream. Addresses are not printed, since they differ.
+
+Global g1;
+Global g2;
+Global seen;
+Array arr --> 8;
+
+[ Bump; g1++; return g1; ];
+
+! The same seed gives the same numbers, in the same order.
+[ RandomOrder   a b c d e f i;
+    @setrandom 1234; @random 1000 a; @random 1000 b; @random 0 c;
+    @setrandom 1234; @random 1000 d; @random 1000 e; @random 0 f;
+    print (a == d), (b == e), (c == f), (a ~= b), " ";
+    @setrandom 99; a = random(100); b = random(100) - random(100);
+    @setrandom 99; c = random(100); d = random(100); e = random(100);
+    print (a == c), (b == d - e || b == e - d), " ";
+    @setrandom 7; a = 0; for (i=0 : i<5 : i++) { @random 50 b; a = a*3 + b; }
+    @setrandom 7; c = 0; for (i=0 : i<5 : i++) { @random 50 d; c = c*3 + d; }
+    print (a == c), " ";
+    ! An unused number still counts, and so does one drawn in a loop.
+    @setrandom 5; @random 100 a; @random 100 b; @random 100 c;
+    @setrandom 5; @random 100 sp; @pull d; random(100); d = random(100) - 1;
+    print (c == d), " ";
+    @setrandom 5; for (i=0 : i<2 : i++) random(100);
+    print (random(100) - 1 == c), " ";
+    g1 = 3; @setrandom 5; @random 100 a; g1 = g1 + 1; @random 100 b; g1 = g1 * 2;
+    @setrandom 5; print (random(100) - 1 == a), (random(100) - 1 == b), g1;
+];
+
+! Going back restores memory and locals, but protected memory stays.
+[ AddressOfG1 i;
+    g1 = $12345678;
+    while (#globals_array-->i ~= $12345678) i++;
+    return #globals_array + 4*i;
+];
+[ Undo   a r;
+    a = 1; g1 = 1; arr-->0 = 1;
+    @saveundo r;
+    if (r == -1) { print a, g1, arr-->0, " "; jump second; }
+    a = 2; g1 = 2; arr-->0 = 2;
+    @restoreundo r;
+    print "failed";
+    .second;
+    g2 = arr + 4;
+    a = 3; g1 = 3; arr-->0 = 3; arr-->1 = 3;
+    @saveundo r;
+    if (r == -1) { print a, g1, arr-->0, arr-->1; @protect 0 0; jump third; }
+    @protect g2 4;
+    a = 4; g1 = 4; arr-->0 = 4; arr-->1 = 4;
+    @restoreundo r;
+    print "failed";
+    .third;
+    g2 = AddressOfG1();
+    a = 5; g1 = 5;
+    @saveundo r;
+    if (r == -1) { r = g1; print " ", a, r; @protect 0 0; return; }
+    @protect g2 4;
+    a = 6; g1 = 6;
+    @restoreundo r;
+    print "failed";
+];
+
+! Blocks of the heap, and what @gestalt says of it.
+[ Heap   a b x y;
+    @gestalt 8 0 x;
+    @malloc 40 a;
+    @gestalt 8 0 y;
+    print (x == 0), (y ~= 0), " ";
+    a-->0 = 5; a-->9 = 6;
+    @malloc 40 b;
+    b-->0 = 7;
+    print a-->0, a-->9, b-->0, (a ~= b), " ";
+    x = a-->0; @mcopy 4 b a; print x, a-->0, " ";
+    @mfree a; print b-->0; @mfree b;
+    @gestalt 8 0 y;
+    print (y == 0), " ";
+    @malloc 40 a; a-->0 = 1; @mfree a; @malloc 40 a; a-->0 = 2; print a-->0; @mfree a;
+];
+
+[ MemorySize   a b c d;
+    @getmemsize a;
+    b = a + 256;
+    @setmemsize b c;
+    @getmemsize b;
+    @aload a 0 d;
+    @astore a 0 5;
+    @aload a 0 g2;
+    print c, b - a, " ", d, g2, " ";
+    @setmemsize a c;
+    @getmemsize b;
+    print c, b - a, " ";
+    b = a + 512;
+    @setmemsize b sp; @pull c;
+    @getmemsize b; print b - a;
+    @setmemsize a c;
+];
+
+! Printing can call a routine, which can do anything.
+[ Filter ch; seen = seen*2 + ch; g1++; arr-->2 = ch; ];
+[ Label; print "ab"; ];
+[ Output   m r a b c d;
+    seen = 0; g1 = 0; arr-->2 = 0;
+    @getiosys m r;
+    @setiosys 1 Filter;
+    @getiosys a b;
+    print "x"; c = g1; print 12; d = arr-->2; print (char) 'z'; new_line;
+    Label(); @streamnum -5;
+    @setiosys m r;
+    print a, (b == Filter), " ", c, " ", d, " ", g1, " ", seen, " ", arr-->2, " ";
+    g1 = 5; seen = g1;
+    @setiosys 1 Filter;
+    print (Label) 0; g2 = g1;
+    @setiosys m r;
+    print g2;
+    @getiosys a b; print (a == m), (b == r);
+];
+
+[ StringTable   a b c;
+    @getstringtbl a;
+    @setstringtbl 0;
+    @getstringtbl b;
+    @setstringtbl a;
+    @getstringtbl c;
+    print (a ~= 0), b, (a == c), " ", (string) "still printable";
+];
+
+! The stack, across calls and changes of what was pushed.
+[ Stack   a b c d;
+    g1 = 1; a = 5;
+    @push g1; @push a;
+    g1 = 2; a = 6; Bump();
+    @stkcount b;
+    @stkpeek 1 c;
+    @pull d; print b, c, d; @pull d; print d, g1, a, " ";
+    @stkcount a; @push 3; @stkcount b; @push 4; @stkcount c; print b - a, c - a;
+    @stkpeek 0 a; @stkswap; @stkpeek 0 b; @stkpeek 1 c; print a, b, c, " ";
+    @pull a; @pull a;
+    @push 1; @push 2; @push 3; @push 4;
+    @stkroll 4 1; @stkswap; @stkcopy 2;
+    for (c=0 : c<6 : c++) { @pull d; print d; }
+    print " ";
+    for (c=0 : c<3 : c++) { @push g1; Bump(); }
+    @pull a; @pull b; @pull d; print a, b, d, " ";
+    @push 8; if (Bump() > 3) { @push 9; } else { @push 7; }
+    @add sp sp a; print a;
+];
+
+! Attributes and the object tree are memory too.
+Attribute light;
+Object box; Object bag; Object coin;
+[ Give o; give o light; ];
+[ Shift o place; move o to place; ];
+[ Objects   x y;
+    x = (coin has light); Give(coin); y = (coin has light); give coin ~light;
+    print x, y, (coin has light), " ";
+    move coin to box; x = parent(coin); Shift(coin, bag); y = parent(coin);
+    print (x == box), (y == bag), (child(box) == 0), (coin in bag), " ";
+    x = children(bag); remove coin; print x, children(bag);
+];
+
+[ Section name routine; print (string) name, ": "; routine(); new_line; ];
+
+[ Main   win;
+    @setiosys 2 0;
+    @push 0; @push 3; @push 0; @push 0; @push 0;
+    @glk $23 5 win;
+    @push win;
+    @glk $2F 1 0;
+    Section("random", RandomOrder);
+    Section("undo", Undo);
+    Section("heap", Heap);
+    Section("memory size", MemorySize);
+    Section("output", Output);
+    Section("string table", StringTable);
+    Section("stack", Stack);
+    Section("objects", Objects);
+];

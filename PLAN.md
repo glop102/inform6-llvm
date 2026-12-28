@@ -46,7 +46,10 @@ Applies to every item below.
 4. Native LLVM operations are used only when LLVM and Glulx semantics agree.
 5. Backpatchable values remain symbolic until final layout, and branch targets
    remain symbolic until the encoder's transfer pass.
-6. Opaque effect attributes conservatively include faults and callbacks.
+6. Opaque effect attributes conservatively include faults and callbacks. An
+   operation which touches memory is listed in `stories/memory-effects.py`, and
+   giving one a freer rule needs a test there or in `stories/vm-state.inf` which
+   fails if the rule is too free.
 7. Symbolic VM-stack values do not cross control-flow boundaries.
 8. All optimized shapes are accepted or rejected before output replacement;
    lowering commits a complete validated product or nothing.
@@ -80,30 +83,52 @@ work, which is neither safe nor measurable until they exist.
 
 ---
 
-## 1. Adversarial lowerer and effect tests
+## 1. Lowerer tests and upstream's regression suite
 
-The repository has strong end-to-end coverage and no architectural tests. This
-is the prerequisite for every later item.
+Both go in this repository's tests. They check correctness only.
 
-- Build a lowerer harness that constructs LLVM dialect IR directly and asserts
-  either a lowered event product or a Phase A rejection — without depending on
-  source parsing or a particular optimizer version. Until the harness exists, a
-  test-only API can construct a module and function, prepare routine context,
-  invoke the lowerer, and inspect captured events.
-- Force Phase B precondition failures, e.g. a malformed `catchtok`/`catchflag`
-  relationship, and assert nothing reaches assembler state.
-- An adversarial phi suite: swaps, cycles, critical-edge stubs, duplicate
-  switch destinations, values live across non-layout edges. The same goes for
-  globals used in place, with stores and calls between the load and its reads.
-  The fuzzer only covers these by chance.
-- Focused tests that prove the pure / readonly / inaccessible-memory /
-  full-barrier effect classes against callbacks, aliasing, observable faults,
-  and RNG order. A wrong entry reorders across a VM callback or an observable
-  fault; the classification is correctness-critical and currently untested in
-  isolation.
-- Bring the differential sweep into the tests: compile upstream's regression
-  suite with both compilers and compare exit status, messages, and transcripts
-  (see item 11). It is the independent check on parser-visible state.
+**Direct lowerer tests.** Feed hand-written LLVM IR to the lowerer, without the
+parser or the optimizer. Inform source reaches many shapes only by chance, and
+some not at all, so neither the stories nor the fuzzer can cover them.
+
+- A test-only entry point parses IR text, prepares a routine context, runs the
+  lowerer, and either assembles the result into a story which can be run or
+  prints the lowered events. Prefer running it: the result is what matters, not
+  which instructions were chosen.
+- Phis: swaps and longer cycles, one value going to several phis, critical
+  edges, a switch with several cases to one block, values live across blocks
+  which are not laid out next to each other.
+- Globals used in place: a store, a call, or a read by address between the load
+  and its uses, on one path only and around a loop; a store which cannot be done
+  early because something in between reads or changes the global.
+- Conditions: every way to write "and", "or" and "not" as a `select`, including
+  the inverted ones which LLVM rarely produces; constant and undefined parts; a
+  result which goes where one of the operands is.
+- `@catch`: a value computed before the catch and needed only after a throw,
+  while other values want its slot. Find out from this whether such routines
+  really have to go without sharing slots.
+- Rejection: a malformed `catchtok`/`catchflag` pair, unknown helpers, unsupported
+  widths and wrong operand kinds are refused with a reason, and nothing reaches
+  assembler state.
+- Check that the tests work by breaking the lowerer on purpose: ignore
+  interference when sharing slots, do phi copies one after the other, invert one
+  `select` form. Each must make a test fail.
+
+**Upstream's regression suite**,
+[erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing), which
+is already a flake input. Compile its programs with both compilers and compare.
+
+- Take the list of programs, options, include paths, defines and memory settings
+  from the suite's own `runtest.py`, so that updating the input updates the test.
+- Compare the exit status and every error and warning. Leave out only what must
+  differ: code sizes, addresses, counts of instructions, and version banners.
+- Run each story which compiles and compare transcripts. Give those which wait
+  for input a script, and those which never end a time limit.
+- Cover the option sets which change code generation or parsing: debugging files,
+  omitting unused routines, and strict mode off.
+- Expected differences go in one short list in the test, with a reason for each.
+- It is the independent check on parser-visible state. Once it runs, see whether
+  the bespoke `cloak.inf` setup still earns its place.
 
 ## 2. A verified LLVM dialect
 
@@ -232,6 +257,15 @@ Rank by measuring executed instructions of each kind, not by reading listings.
   nonnegative dividends. Glulx has no unsigned divide, so the expansion costs
   several instructions per site. Legalization would have to recognize and
   reverse the shape, or the pipeline must change where it happens.
+- **Smaller stack frames.** Temporaries take slots in the frame, so ours are
+  larger than upstream's and deep recursion runs out of VM stack sooner. Inform's
+  default `MAX_STACK_SIZE` is small, so a program close to the limit can fail
+  only here. Compare frame sizes with upstream's. Candidates: slots of parameters
+  which are dead or whose value lives elsewhere, recomputing a cheap value
+  instead of keeping it across a call, passing short-lived values on the VM
+  stack, and routines with `@catch`, which share no slots and hold their
+  locals twice. If a gap remains, document it as a limitation or raise the
+  default.
 - **Encoding-aware slot assignment.** Slots below 64 take a one-byte offset.
   The most used values should get them.
 
@@ -242,9 +276,8 @@ paths by nothing but loop nesting, or use the cost model from item 4.
 
 ## 6. Effect-ladder refinement
 
-Only with proof, and only after item 1's effect tests exist. Start with
-focused contracts; never mark an operation more freely because of likely
-program behavior.
+Only with proof. Start with focused contracts; never mark an operation more
+freely because of likely program behavior.
 
 - **Stream ops are full barriers only because of `@setiosys 1`** (filter mode
   routes every character through an arbitrary routine). A compile that can
@@ -386,14 +419,6 @@ that dominate real play and is the most controllable proxy for a big game.
 
 **Validate the larger corpus both ways**, recording behavior, optimization
 coverage, story size, static instructions, and dynamic instructions.
-
-**Rework the test corpus around
-[erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing)** — the
-upstream compiler's regression suite. Compile its tests both ways and gate on
-behavior, replacing the bespoke `cloak.inf` + `tests/lib` setup. The local
-`computation-roundtrip`, `veneer-compliance`, `glulxercise`,
-`optimization-regressions`, and `metaclass-region-regression` fixtures stay as
-quick targeted gates.
 
 **Consider typed memory and fuller Glk modeling only after** corpus validation
 shows the additional optimization scope is worthwhile.
