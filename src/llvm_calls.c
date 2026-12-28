@@ -31,18 +31,12 @@
    as much room as the call. */
 #define INLINE_SIZE 4
 
-/* What a routine may do, as flags. The first four are laid out like a pair of
-   entries in LLVM's "memory" attribute. */
-#define TOUCH_READ   1      /* reads RAM or globals                          */
-#define TOUCH_WRITE  2
-#define TOUCH_RNG    4      /* uses state of the VM which is not in memory   */
-#define TOUCH_ALL    (TOUCH_READ | TOUCH_WRITE | TOUCH_RNG)
-
 typedef struct routine_s {
     LLVMValueRef fn;            /* NULL if there is no usable IR             */
     int stack_arguments;
+    int keeps_locals;
     int accelerated;            /* the interpreter may do it by itself       */
-    int touches;
+    int touches;                /* FX_ flags                                 */
     int can_inline;
     int visited, low, on_stack; /* for order_routines()                      */
     int group;                  /* those which call each other in a circle   */
@@ -55,7 +49,7 @@ static int n_routines;
 static const int *symbol_routines;
 
 static LLVMModuleRef module;
-static unsigned memory_kind, inline_kind;
+static unsigned inline_kind;
 
 /* ------------------------------------------------------------------------- */
 /*   Which routine is called                                                 */
@@ -206,19 +200,6 @@ static void order_routines(void)
 /*   What a routine does                                                     */
 /* ------------------------------------------------------------------------- */
 
-/* According to the "memory" attribute of an opaque function. */
-static int touches_of_attribute(LLVMAttributeRef attr)
-{
-    int touches = 0;
-    uint64_t bits;
-    if (!attr) return TOUCH_ALL;
-    bits = LLVMGetEnumAttributeValue(attr);
-    if (bits & MEMATTR_INACCESSIBLE_RW) touches |= TOUCH_RNG;
-    for (bits &= ~(uint64_t)MEMATTR_INACCESSIBLE_RW; bits; bits >>= 2)
-        touches |= (int)(bits & (TOUCH_READ | TOUCH_WRITE));
-    return touches;
-}
-
 /* A routine's own locals and VM stack are nobody else's business. But @throw
    counts as touching everything, like any opcode which is not known to be
    harmless: it needs all to be up to date where it goes. */
@@ -231,11 +212,11 @@ static int touches_of_instruction(LLVMValueRef in, int group)
 
     if (LLVMIsALoadInst(in)) {
         ptr = LLVMGetOperand(in, 0);
-        touch = TOUCH_READ;
+        touch = FX_READ;
     }
     else if (LLVMIsAStoreInst(in)) {
         ptr = LLVMGetOperand(in, 1);
-        touch = TOUCH_WRITE;
+        touch = FX_WRITE;
     }
     if (ptr)
         return LLVMIsAGlobalVariable(ptr)
@@ -248,8 +229,7 @@ static int touches_of_instruction(LLVMValueRef in, int group)
     c = called_routine(in, &first_arg);
     if (c >= 0 && routines[c].fn)
         return routines[c].group == group ? 0 : routines[c].touches;
-    return touches_of_attribute(LLVMGetEnumAttributeAtIndex(
-        LLVMGetCalledValue(in), LLVMAttributeFunctionIndex, memory_kind));
+    return llvm_call_effects(in);
 }
 
 /* About how many Glulx instructions the routine has, not counting returns. */
@@ -292,20 +272,6 @@ static int routine_size(LLVMValueRef fn)
     return size;
 }
 
-/* Does the instruction use a local in memory, as routines with @catch have? */
-static int uses_kept_local(LLVMValueRef in)
-{
-    size_t len;
-    int i, n = LLVMGetNumOperands(in);
-    for (i = 0; i < n; i++) {
-        LLVMValueRef v = LLVMGetOperand(in, (unsigned)i);
-        if (LLVMIsAGlobalVariable(v)
-            && strncmp(LLVMGetValueName2(v, &len), "i6.l", 4) == 0)
-            return TRUE;
-    }
-    return FALSE;
-}
-
 /* Can the routine be put in place of a call? Not if it does something which
    concerns its own stack frame, or if it calls itself. */
 static int is_inlinable(int r)
@@ -315,28 +281,21 @@ static int is_inlinable(int r)
     int first_arg, c;
     LLVMValueRef fn = routines[r].fn;
 
-    if (routines[r].stack_arguments || routines[r].accelerated) return FALSE;
+    if (routines[r].stack_arguments || routines[r].keeps_locals
+        || routines[r].accelerated)
+        return FALSE;
     for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
         for (in = LLVMGetFirstInstruction(bb); in;
              in = LLVMGetNextInstruction(in)) {
             const char *name = opaque_name(in);
-            size_t len = strlen(name);
             /* Not every system constant exists. That is an error at each place
                which uses it, so there must not be more of them. */
             if (strcmp(name, "i6.sym") == 0
                 && LLVMConstIntGetSExtValue(LLVMGetOperand(in, 0)) == INCON_MV)
                 return FALSE;
-            if (strncmp(name, "i6.stk", 6) == 0
-                || strncmp(name, "i6.catch", 8) == 0
-                || strncmp(name, "i6.tailcall", 11) == 0
-                || strncmp(name, "i6.raw.", 7) == 0
-                || strncmp(name, "i6.custom.", 10) == 0
-                || strncmp(name, "i6.codebytes.", 13) == 0
-                || strcmp(name, "i6.call") == 0
-                || strcmp(name, "i6.glk") == 0
-                || (len > 4 && strcmp(name + len - 4, ".ss2") == 0))
-                return FALSE;
-            if (uses_kept_local(in)) return FALSE;
+            /* A tail call returns from the routine it is in. */
+            if (strncmp(name, "i6.tailcall", 11) == 0) return FALSE;
+            if (LLVMIsACallInst(in) && llvm_call_uses_stack(in)) return FALSE;
             c = called_routine(in, &first_arg);
             if (c >= 0 && routines[c].group == routines[r].group)
                 return FALSE;
@@ -403,17 +362,8 @@ static int change_calls(int r)
                 inlines = TRUE;
             }
             /* Arguments on the VM stack must not be there too early or late. */
-            else if (first_arg >= 0 && routines[c].touches != TOUCH_ALL) {
-                int touches = routines[c].touches;
-                uint64_t bits = 0;
-                if (touches & TOUCH_READ) bits |= MEMATTR_READONLY;
-                if (touches & TOUCH_WRITE) bits |= MEMATTR_READONLY << 1;
-                bits &= ~(uint64_t)MEMATTR_INACCESSIBLE_RW;
-                if (touches & TOUCH_RNG) bits |= MEMATTR_INACCESSIBLE_RW;
-                LLVMAddCallSiteAttribute(in, LLVMAttributeFunctionIndex,
-                    LLVMCreateEnumAttribute(LLVMGetModuleContext(module),
-                        memory_kind, bits));
-            }
+            else if (first_arg >= 0 && routines[c].touches != FX_ALL)
+                llvm_set_call_effects(in, routines[c].touches);
         }
     return inlines;
 }
@@ -445,12 +395,9 @@ static void find_accelerated(void)
     }
 }
 
-/* Optimize all routines, using what is known of those they call. fns are the
-   routines, which may be NULL; symbol_map has the routine for each symbol, or
-   -1; stack_arguments tells which use the real VM stack; and optimize() runs the passes on one, returning whether that worked. */
-extern void llvm_optimize_calls(LLVMModuleRef mod, LLVMValueRef *fns,
-    const int *stack_arguments, int count, const int *symbol_map,
-    int (*optimize)(int))
+/* Optimize all routines, using what is known of those they call. */
+extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
+    int count, const int *symbol_map, int (*optimize)(int))
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in;
@@ -460,13 +407,13 @@ extern void llvm_optimize_calls(LLVMModuleRef mod, LLVMValueRef *fns,
     module = mod;
     symbol_routines = symbol_map;
     n_routines = count;
-    memory_kind = LLVMGetEnumAttributeKindForName("memory", 6);
     inline_kind = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
     routines = my_calloc(sizeof(routine), count + 1, "routines to optimize");
     for (r = 0; r < count; r++) {
-        routines[r].fn = fns[r];
-        routines[r].stack_arguments = stack_arguments[r];
-        routines[r].touches = TOUCH_ALL;    /* until it is known */
+        routines[r].fn = list[r].fn;
+        routines[r].stack_arguments = list[r].stack_arguments;
+        routines[r].keeps_locals = list[r].keeps_locals;
+        routines[r].touches = FX_ALL;       /* until it is known */
     }
     order_routines();
     find_accelerated();
@@ -484,7 +431,7 @@ extern void llvm_optimize_calls(LLVMModuleRef mod, LLVMValueRef *fns,
             if (!routines[r].fn || routines[r].level != level) continue;
             m = routines[r].group;
             if (!optimize(r)) {
-                touches[m] = TOUCH_ALL;
+                touches[m] = FX_ALL;
                 continue;
             }
             for (bb = LLVMGetFirstBasicBlock(routines[r].fn); bb;

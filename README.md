@@ -101,8 +101,9 @@ represented natively only under the conditions that make them match.
 A routine containing `@catch` keeps its locals in memory (`i6.l<n>`), because
 `@throw` returns to it with whatever values they have by then.
 
-Granularity is the routine, and the optimization horizon is currently one routine — every call
-is a full optimization barrier for globals and RAM.
+Code is generated a routine at a time. A call is a full optimization barrier
+for globals and RAM unless the routine it goes to is known and everything below
+it has a known effect on memory.
 
 ## Tests
 

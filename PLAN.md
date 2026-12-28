@@ -54,7 +54,8 @@ Applies to every item below.
    values which the lowerer passes on the VM stack: they are pushed once and
    popped once in one block. An operation which does anything to the stack but
    take the arguments listed for it has to be marked in `src/llvm_lower.c`
-   (`uses_stack`), with a shape for it in `tests/lowerer.py`.
+   (`llvm_call_uses_stack`, which inlining goes by as well), with a shape for
+   it in `tests/lowerer.py`.
 8. All optimized shapes are accepted or rejected before output replacement;
    lowering commits a complete validated product or nothing.
 9. Phi edge copies implement parallel assignment.
@@ -70,17 +71,6 @@ Applies to every item below.
     unreachable-code warnings through `asm_parser_warn_unreachable`
     (`src/asm.c`). Verify changes by diffing compiler messages against upstream.
 
-## The two performance limits
-
-1. **Most calls are still barriers.** What a routine does is known to its
-   callers only as "reads memory", "writes memory" and "uses the random number
-   generator", and most routines of a game do the first two, somewhere below.
-   GVN and LICM stop at every such call, and IF code is call-dense.
-2. **The effect ladder over-serializes.** Pure covers float math; readonly
-   covers `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers
-   RNG; *everything else* is a full barrier — indirect calls, all stream/glk
-   output, `astore*`, stack ops, verbatims.
-
 ---
 
 ## 1. A verified LLVM dialect
@@ -90,7 +80,7 @@ The optimizer consumes a private dialect (`i6.g<n>` globals, `i6.sym`, opaque
 `i6.raw.*` verbatims, `i6.deref`, `i6.stkpush`/`i6.stkpop`, `i6.catchtok`/
 `i6.catchflag`, `i6.codebytes.<n>`). Its ABI is currently spread across producer
 names, lowerer string parsers, opcode metadata accessors, flag constants,
-effect lists, and emission switches in two modules. LLVM's type checker can
+effect lists, and emission switches in three modules. LLVM's type checker can
 verify argument types but not the meaning of a form character or a store role.
 
 Known unvalidated consumer assumptions to close:
@@ -100,6 +90,8 @@ Known unvalidated consumer assumptions to close:
 - Variable names are accepted by `i6.g` or `i6.l` prefix and decoded with unchecked `atoi`.
 - Verbatim form characters are counted selectively in Phase A while Phase B's
   switch has no invalid-character case.
+- `src/llvm_calls.c` reads the operands of `i6.sym` and `i6.accelfunc` as
+  constants without checking, and tells calls apart by name prefix.
 
 Direction:
 
@@ -229,33 +221,44 @@ legalization. Where values live, copies, and block layout depend on the target
 and belong in the lowerer. Branch frequency is unknown, so weigh
 paths by nothing but loop nesting, or use the cost model from item 3.
 
-## 5. Effect-ladder refinement
+## 5. What still makes a call a barrier
 
-Only with proof. Start with focused contracts; never mark an operation more
-freely because of likely program behavior.
+A call is marked with the effects of everything below it (`src/llvm_calls.c`),
+so one operation without a rule makes every routine above it opaque. GVN and
+LICM stop at each such call, and IF code is call-dense. Three kinds of
+operation do this. Each needs its own proof: never mark an operation more
+freely because of likely program behavior. Before choosing among them, measure
+which the executed calls actually run into; removing one kind gains nothing for
+a routine which also has another below it.
 
-- **Stream ops are full barriers only because of `@setiosys 1`** (filter mode
-  routes every character through an arbitrary routine). A compile that can
-  assume glk-only I/O could grade `streamchar`/`streamstr`/`streamnum` as
-  "writes I/O state, never calls back into VM code", letting global and RAM
-  accesses cross print statements — and print statements are everywhere. This
-  needs a declared contract: a setting, or detection that the program never
-  invokes iosys 1. Not guesswork.
-- **`astore*` never calls back.** Note the naive version of this does not
-  work: adding generic `memory(readwrite)` to an otherwise unannotated call
-  does not narrow its behavior enough to buy the optimization. A useful
-  refinement needs a narrower modeled VM memory class, or another sound
-  no-callback distinction.
-- Each of these helps twice: the effects of a routine are those of what is in it,
-  so its callers gain as well (see item 6).
+- **Output.** Stream ops are full barriers only because of `@setiosys 1`
+  (filter mode routes every character through an arbitrary routine). A compile
+  that can assume glk-only I/O could grade `streamchar`/`streamstr`/`streamnum`
+  as "writes I/O state, never calls back into VM code", letting global and RAM
+  accesses cross print statements. This needs a declared contract: a setting,
+  or detection that the program never invokes iosys 1. Not guesswork. `@glk` is
+  a separate case: it never calls back, but writes to arrays it is given, some
+  of them only at a later `glk_select`.
+- **Calls through a value.** A property call or a call of a routine variable
+  can go anywhere. At best it narrows to the routines whose address is taken
+  somewhere, by the references which are backpatched.
+- **Array stores.** `astore*` never calls back. Adding generic
+  `memory(readwrite)` to an otherwise unannotated call does not narrow its
+  behavior enough to buy the optimization. A useful refinement needs a memory
+  class for RAM apart from the globals, and a contract besides, as a program
+  can reach a global through an array address.
+
+The same grading within a routine: pure covers float math; readonly covers
+`aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers the RNG;
+everything else is a full barrier, stack ops and verbatims included.
 
 ## 6. More from calls
 
 `src/llvm_calls.c` puts small routines in place of calls to them, and marks other
-calls with their effects. What it does not do yet:
+calls with their effects.
 
-- **Finer effects.** Say which globals a routine touches, not just that it touches
-  memory. Most calls would then stop being barriers for most globals.
+What it does not do yet:
+
 - **Decide for each call, not each routine.** A larger routine can be worth
   putting in where constant arguments make most of it vanish, as with property
   access by the veneer when the property is known to be common. A routine with
@@ -270,7 +273,18 @@ calls with their effects. What it does not do yet:
 - **Routines which call themselves** get nothing put into them. That could be
   allowed where the frame does not get larger, which only the lowerer can tell.
 - **Use a cost model** (item 3) rather than a limit on the number of instructions:
-  call and frame savings against code growth and slot pressure.
+  call and frame savings against code growth and slot pressure. The present
+  count takes a loop for as small as its body.
+- **Which globals a routine touches**, not just that it touches memory. Do not
+  start here, for three reasons. It changes nothing for a routine which is
+  opaque for one of the reasons in item 5, so it comes after them. No attribute
+  of a call can name globals: LLVM works this out only for real calls to
+  routines it can see (its `globals-aa` analysis, over the module), so resolved
+  calls would have to stay real ones through optimization and be lowered as
+  such. And a global is an operand in Glulx, so reading it again after a call
+  costs nothing; the gain is only in what is computed from globals. Measure how
+  many executed calls go to routines which would be graded differently before
+  building any of it.
 
 A routine which the interpreter may be told to do itself (`@accelfunc`) must stay
 a call. So must one with arguments on the VM stack, or which uses its own frame.
@@ -346,8 +360,9 @@ shows the additional optimization scope is worthwhile.
 
 - **Linux CI** which builds the compiler and runs all the tests.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
-  string, memory effects use private numeric masks with version conditionals,
-  and attribute-kind lookup is unchecked. A pass-name or optimized-shape change
+  string, memory effects use private numeric masks which hold for LLVM 20 and later
+  only (`src/llvm_codegen.h` refuses anything older), and attribute-kind
+  lookup is unchecked. A pass-name or optimized-shape change
   causes a compile failure. Retain exact LLVM
   error messages instead of consuming them as generic failures.
 - **Measure global-pointer legalization independently.** `unmerge_pointer_selects`
@@ -361,23 +376,3 @@ shows the additional optimization scope is worthwhile.
 - **API typing.** The public direct API aliases values and blocks as `void *`
   over a very broad frontend-to-backend surface. Typed opaque wrappers make
   module work safer.
-
----
-
-## Where the work lives
-
-| Concern | Location |
-|---|---|
-| LLVM/encoder seam overview | `src/asm.c`, "LLVM seam" block comment |
-| Deferred lowering, routine end | `src/asm.c` |
-| Lowered-product commit and validation | `src/asm.c` |
-| Direct builder, effect model, legalization | `src/llvm_codegen.c` |
-| Symbolic stack and real-stack escalation | `src/llvm_codegen.c` |
-| Inline-assembly translation | `src/llvm_codegen.c` |
-| Pass pipeline, retain/defer | `src/llvm_codegen.c` |
-| Order of optimization, inlining, effects of routines | `src/llvm_calls.c` |
-| Lowerer classify/validate (the shape contract) | `src/llvm_lower.c` |
-| Value placement, conditions, block layout, emission | `src/llvm_lower.c` |
-| Expression-tree rejects and expression diagnostics | `src/expressc.c` |
-
-Line numbers are deliberately omitted; they go stale faster than they help.

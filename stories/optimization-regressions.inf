@@ -1,5 +1,6 @@
-! Focused LLVM optimization-count fixture. Keep routines small and independent
-! so tests/optimizationTest.nix can enforce narrow instruction ceilings.
+! Shapes which optimization once got wrong, or might. Keep routines small and
+! independent. tests/optimizationTest.nix compares what this prints with what
+! upstream's build of it prints.
 
 Constant Story "LLVM optimization fixture";
 
@@ -118,6 +119,69 @@ Global opt_late;
     return opt_late;
 ];
 
+! A routine which only reads memory gives the same twice, so that one call can
+! do for two, but not when something is written in between.
+Array opt_table --> 3 5 7 11 13 17 19 23;
+
+! By @aload, as "-->" may print an error when its checks are compiled in.
+[ Opt_ReadSum i sum v;
+    for (i = 0: i < 8: i++) {
+        @aload opt_table i v;
+        sum = sum * 3 + v;
+        if (sum > 1000) sum = sum / 7;
+        v = sum & 7;
+        @aload opt_table v v;
+        sum = sum + v - opt_g;
+    }
+    return sum;
+];
+
+[ Opt_ReadTwice a b;
+    a = Opt_ReadSum();
+    b = Opt_ReadSum();
+    return a - b;
+];
+
+[ Opt_ReadWriteRead a b;
+    a = Opt_ReadSum();
+    opt_table-->2 = opt_table-->2 + 1;
+    b = Opt_ReadSum();
+    opt_table-->2 = opt_table-->2 - 1;
+    return a - b;
+];
+
+[ Opt_ReadGlobalRead a b;
+    a = Opt_ReadSum();
+    opt_g++;
+    b = Opt_ReadSum();
+    opt_g--;
+    return a - b;
+];
+
+[ Opt_RandomTwice a b;
+    @setrandom 7;
+    @random 1000 a;
+    @setrandom 7;
+    @random 1000 b;
+    return a - b;
+];
+
+[ Opt_Random n m;
+    @random 1000 n;
+    @random 1000 m;
+    if (n > m) n = n - m; else n = m - n;
+    return n * 3 + m % 7;
+];
+
+! Two calls of a routine which uses the random number generator are two.
+[ Opt_RandomCalls a b c;
+    @setrandom 7;
+    a = Opt_Random(); b = Opt_Random();
+    @setrandom 7;
+    c = Opt_Random();
+    return (a == c) + 2 * (Opt_Random() == b);
+];
+
 [ Main win dummy;
     @setiosys 2 0;
     @copy 0 sp;
@@ -155,5 +219,10 @@ Global opt_late;
           Opt_GlobalCoalesce(-13), " ",
           Opt_CoalesceClobber(10), " ",
           Opt_UnusedNarrow(6), " ",
-          Opt_LateConstant(6, 3), "^done.^";
+          Opt_LateConstant(6, 3), " ",
+          Opt_ReadTwice(), " ",
+          Opt_ReadWriteRead(), " ",
+          Opt_ReadGlobalRead(), " ",
+          Opt_RandomTwice(), " ",
+          Opt_RandomCalls(), "^done.^";
 ];

@@ -823,8 +823,9 @@ static void make_opcode_syntax(opcodeg opco)
 /*   While a routine is parsed, llvm_codegen.c builds IR for it and nothing   */
 /*   is encoded. After an error in the source, IR is still built, because     */
 /*   that is what keeps track of reachability and label use for the parser,   */
-/*   but it is then thrown away. At end of pass each routine is lowered into  */
-/*   a complete product, which llvm_commit_lowered_routine() validates and    */
+/*   but it is then thrown away. At end of pass all routines are optimized,   */
+/*   the called ones first (llvm_calls.c). Then each is lowered into a        */
+/*   complete product, which llvm_commit_lowered_routine() validates and      */
 /*   feeds through the encoder. A routine that cannot be lowered is a         */
 /*   compile error.                                                           */
 /*                                                                            */

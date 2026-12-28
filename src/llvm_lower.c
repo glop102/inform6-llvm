@@ -53,10 +53,6 @@ typedef enum valkind_e {
                     /*   calls, stores, narrow truncs, terminators...)      */
 } valkind;
 
-/* What an instruction may do to memory, as flags. */
-#define FX_READ  1
-#define FX_WRITE 2
-
 typedef struct valinfo_s {
     LLVMValueRef v;
     valkind kind;
@@ -68,7 +64,7 @@ typedef struct valinfo_s {
     LLVMValueRef alias_to;  /* VK_ALIAS */
     LLVMValueRef var;       /* load, store: the i6 variable. Otherwise the  */
                             /*   one the result is put in (VK_GLOBAL)       */
-    int effects;            /* FX_ flags, for calls                         */
+    int effects;            /* FX_READ and FX_WRITE, for calls              */
     int omit;               /* emit nothing for this load or store          */
     int uses_stack;         /* the VM stack is not the same after it        */
     int lowest;             /* the first value on the stack which this      */
@@ -510,9 +506,9 @@ static opaque parse_opaque_name(const char *name)
     return o;
 }
 
-/* Does the call do more with the VM stack than to take the arguments listed?
-   An opcode which calls something is told how many there are. In a routine
-   which uses the stack explicitly, they can be there already. */
+/* Does the opcode do more with the VM stack than to take the arguments listed?
+   One which calls something is told how many there are. In a routine which
+   uses the stack explicitly, they can be there already. */
 static int opaque_uses_stack(LLVMValueRef call, const opaque *o)
 {
     LLVMValueRef count;
@@ -521,36 +517,37 @@ static int opaque_uses_stack(LLVMValueRef call, const opaque *o)
     case stkcopy_gc:
         return TRUE;
     case call_gc: case tailcall_gc: case glk_gc:
+        if (LLVMGetNumArgOperands(call) < 2) return TRUE;
         count = LLVMGetOperand(call, 1);
         return !LLVMIsAConstantInt(count) || const_int_value(count)
             != (int)LLVMGetNumArgOperands(call) - o->n_src;
     default:
-        return FALSE;
+        return o->is_ss2;
     }
 }
 
-/* The effects of a call on RAM and the i6 variables, according to the "memory"
-   attribute of the call itself (see llvm_calls.c) or of the function: a Ref (1) and a Mod (2) bit for each of several
-   kinds of memory. The second kind is memory inaccessible to the program. */
-static int call_effects(LLVMValueRef call, const char *name)
+/* This is the one list of what uses the stack or the frame. llvm_calls.c goes
+   by it too: such a call cannot be moved into another routine. */
+extern int llvm_call_uses_stack(LLVMValueRef call)
 {
-    static unsigned kind;
-    LLVMAttributeRef attr;
-    uint64_t bits;
-    int fx = 0;
-    if (name_has_prefix(name, "llvm.")) return 0;
-    if (!kind) kind = LLVMGetEnumAttributeKindForName("memory", 6);
-    attr = LLVMGetCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex, kind);
-    if (!attr)
-        attr = LLVMGetEnumAttributeAtIndex(LLVMGetCalledValue(call),
-            LLVMAttributeFunctionIndex, kind);
-    if (!attr) return FX_READ | FX_WRITE;
-    bits = LLVMGetEnumAttributeValue(attr) & ~(uint64_t)0x0C;
-    for (; bits; bits >>= 2) {
-        if (bits & 1) fx |= FX_READ;
-        if (bits & 2) fx |= FX_WRITE;
-    }
-    return fx;
+    static const char *const always[] = {
+        "i6.stkpush", "i6.stkpop",
+        "i6.catchflag",         /* a throw comes back to it */
+        "i6.codebytes.", "i6.raw.", "i6.custom.", NULL
+    };
+    static const char *const never[] = {
+        "i6.sym", "i6.deref", "i6.catchtok", NULL
+    };
+    const char *name = called_fn_name(call);
+    opaque o;
+    int i;
+    if (!name || !name_has_prefix(name, "i6.")) return FALSE;
+    for (i = 0; always[i]; i++)
+        if (name_has_prefix(name, always[i])) return TRUE;
+    for (i = 0; never[i]; i++)
+        if (name_has_prefix(name, never[i])) return FALSE;
+    o = parse_opaque_name(name);
+    return opaque_uses_stack(call, &o);
 }
 
 static void classify(LLVMValueRef in, valinfo *vi)
@@ -721,7 +718,8 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMCall:
         {   const char *name = called_fn_name(in);
             if (!name) { lfail("indirect call"); return; }
-            vi->effects = call_effects(in, name);
+            vi->effects = llvm_call_effects(in) & (FX_READ | FX_WRITE);
+            vi->uses_stack = llvm_call_uses_stack(in);
 
             if (strcmp(name, "i6.sym") == 0)
                 return;  /* becomes a marked constant operand at each use */
@@ -768,13 +766,11 @@ static void classify(LLVMValueRef in, valinfo *vi)
 
             if (strcmp(name, "i6.stkpush") == 0) {
                 /* A symbolic stack value spilled to the real stack. */
-                vi->uses_stack = TRUE;
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("stkpush arg count");
                 return;
             }
             if (strcmp(name, "i6.stkpop") == 0) {
-                vi->uses_stack = TRUE;
                 if (LLVMGetNumArgOperands(in) != 0)
                     lfail("stkpop arg count");
                 if (LLVMGetFirstUse(in))
@@ -794,7 +790,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 valinfo *tok;
                 const char *tokname;
                 has_catch = TRUE;
-                vi->uses_stack = TRUE;      /* a throw comes back to it */
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("catchflag arg count");
                 if (lower_failed) return;
@@ -810,7 +805,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
             }
             if (name_has_prefix(name, "i6.codebytes.")) {
                 has_raw_code = TRUE;
-                vi->uses_stack = TRUE;
                 /* A raw code-byte blob anchor: no operands, no value. */
                 if (LLVMGetNumArgOperands(in) != 0)
                     lfail("codebytes arg count");
@@ -823,7 +817,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
                     vforms, &vbr)) {
                     int expect = 0, j;
                     if (vopnum == -2) return;  /* lfailed */
-                    vi->uses_stack = TRUE;
                     if ((int)strlen(vforms) + (vbr ? 1 : 0) > 8) {
                         lfail("verbatim operand count exceeds encoder limit");
                         return;
@@ -857,7 +850,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
                     lfail("opcode call arg count mismatch");
                     return;
                 }
-                vi->uses_stack = o.is_ss2 || opaque_uses_stack(in, &o);
                 if (!o.is_ss2 && (o.flags & (OPFLAG_STORE | OPFLAG_BRANCH))
                     && LLVMGetFirstUse(in))
                     vi->kind = VK_SLOT;

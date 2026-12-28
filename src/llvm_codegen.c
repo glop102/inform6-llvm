@@ -4,11 +4,12 @@
 /*   Part of inform6-llvm. Not part of the upstream Inform 6 compiler.       */
 /*                                                                           */
 /*   Expression and statement parsing build one LLVM function per routine,   */
-/*   all in a single module shared by the whole compile. When a routine is   */
-/*   processed (at end of pass), its function is                             */
-/*   verified, run through LLVM's function passes, legalized into shapes     */
-/*   the lowerer accepts, and handed to llvm_lower.c, which turns it into    */
-/*   Glulx instructions for the encoder in asm.c.                            */
+/*   all in a single module shared by the whole compile. At the end of the   */
+/*   pass llvm_calls.c has every function verified and run through LLVM's    */
+/*   passes, the called routines before those which call them. Then each in  */
+/*   turn is legalized into shapes the lowerer accepts and handed to         */
+/*   llvm_lower.c, which turns it into Glulx instructions for the encoder    */
+/*   in asm.c.                                                               */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"
@@ -42,9 +43,10 @@ static int llvm_diagnostics_enabled(void)
     return value && value[0] && strcmp(value, "0") != 0;
 }
 
-/* The optimization pipeline (new pass manager syntax), run per routine
-   function. All IR-level optimization belongs here, or in the legalization
-   after it; the lowerer only decides what depends on the target.
+/* The optimization pipeline (new pass manager syntax), run on one routine's
+   function at a time, in the order llvm_calls.c decides. All IR-level
+   optimization belongs here, or in the legalization after it; the lowerer only
+   decides what depends on the target.
 
    By default instcombine aborts the process if one iteration does not reach
    a fixpoint, a self-check meant for LLVM's own tests.
@@ -292,9 +294,65 @@ static void add_fn_attr(LLVMValueRef f, const char *name, uint64_t val)
         LLVMCreateEnumAttribute(llctx, kind, val));
 }
 
+/* The "memory" attribute has a Ref (1) and a Mod (2) bit for each of four
+   kinds of memory. The second kind is what the program cannot get at, which
+   here means state of the VM outside its memory map: the RNG. Only writing
+   there counts, as there is nothing to read but what such a write left. */
+#define MEMATTR_READS         0x55u
+#define MEMATTR_WRITES        0xAAu
+#define MEMATTR_INACCESSIBLE  0x0Cu
+
+static uint64_t memory_bits(int effects)
+{
+    uint64_t bits = 0;
+    if (effects & FX_READ)  bits |= MEMATTR_READS;
+    if (effects & FX_WRITE) bits |= MEMATTR_WRITES;
+    bits &= ~(uint64_t)MEMATTR_INACCESSIBLE;
+    if (effects & FX_RNG)   bits |= MEMATTR_INACCESSIBLE;
+    return bits;
+}
+
+static unsigned memory_kind(void)
+{
+    static unsigned kind;
+    if (!kind) kind = LLVMGetEnumAttributeKindForName("memory", 6);
+    return kind;
+}
+
+extern int llvm_call_effects(LLVMValueRef call)
+{
+    LLVMValueRef callee = LLVMGetCalledValue(call);
+    LLVMAttributeRef attr;
+    uint64_t bits;
+    size_t len;
+    int effects = 0;
+
+    if (LLVMIsAFunction(callee)
+        && strncmp(LLVMGetValueName2(callee, &len), "llvm.", 5) == 0)
+        return 0;
+    attr = LLVMGetCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex,
+        memory_kind());
+    if (!attr && LLVMIsAFunction(callee))
+        attr = LLVMGetEnumAttributeAtIndex(callee, LLVMAttributeFunctionIndex,
+            memory_kind());
+    if (!attr) return FX_ALL;
+    bits = LLVMGetEnumAttributeValue(attr);
+    if (bits & MEMATTR_INACCESSIBLE & MEMATTR_WRITES) effects |= FX_RNG;
+    bits &= ~(uint64_t)MEMATTR_INACCESSIBLE;
+    if (bits & MEMATTR_READS)  effects |= FX_READ;
+    if (bits & MEMATTR_WRITES) effects |= FX_WRITE;
+    return effects;
+}
+
+extern void llvm_set_call_effects(LLVMValueRef call, int effects)
+{
+    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
+        LLVMCreateEnumAttribute(llctx, memory_kind(), memory_bits(effects)));
+}
+
 static void mark_fn_as_constant(LLVMValueRef f)
 {
-    add_fn_attr(f, "memory", 0);            /* memory(none) */
+    add_fn_attr(f, "memory", memory_bits(0));
     add_fn_attr(f, "nounwind", 0);
     add_fn_attr(f, "willreturn", 0);
     add_fn_attr(f, "speculatable", 0);
@@ -305,7 +363,7 @@ static void mark_fn_as_constant(LLVMValueRef f)
    searches over malformed data may not terminate. */
 static void mark_fn_as_readonly(LLVMValueRef f)
 {
-    add_fn_attr(f, "memory", MEMATTR_READONLY);
+    add_fn_attr(f, "memory", memory_bits(FX_READ));
 }
 
 /* Touches VM state outside the memory map (the RNG): calls stay ordered
@@ -313,7 +371,7 @@ static void mark_fn_as_readonly(LLVMValueRef f)
    RAM and globals move freely across them. */
 static void mark_fn_as_inaccessible_rw(LLVMValueRef f)
 {
-    add_fn_attr(f, "memory", MEMATTR_INACCESSIBLE_RW);
+    add_fn_attr(f, "memory", memory_bits(FX_RNG));
     add_fn_attr(f, "nounwind", 0);
     add_fn_attr(f, "willreturn", 0);
 }
@@ -2598,10 +2656,14 @@ extern void llvm_direct_code_bytes(int32 index)
     (void)direct_opaque_call_ex(name, NULL, 0, TRUE);
 }
 
-/* Dump the routine's IR when machine-readable diagnostics are enabled. */
+/* Dump the routine's IR when machine-readable diagnostics are enabled. The
+   name is the function's own: routines are optimized in another order than
+   they were parsed in, when none of them is the current one. */
 static void dump_fn(LLVMValueRef fn, const char *phase)
 {
     char *ir;
+    size_t len;
+    const char *name = LLVMGetValueName2(fn, &len);
     if (!llvm_diagnostics_enabled())
         return;
     if (!dump_file)
@@ -2609,8 +2671,8 @@ static void dump_fn(LLVMValueRef fn, const char *phase)
     if (!dump_file)
         return;
     ir = LLVMPrintValueToString(fn);
-    fprintf(dump_file, "; ===== %s (%s)\n%s\n",
-        llvm_current_routine_name(), phase, ir);
+    if (strncmp(name, "i6fn.", 5) == 0) name += 5;
+    fprintf(dump_file, "; ===== %s (%s)\n%s\n", name, phase, ir);
     LLVMDisposeMessage(ir);
 }
 
@@ -2628,8 +2690,7 @@ static int count_fn_instructions(LLVMValueRef fn)
     return count;
 }
 
-/* Stable per-routine record for migration coverage tests. Keep the free-form
-   failure detail in the existing human diagnostics above this TSV layer. */
+/* One record for each routine, in a fixed form which the tests read. */
 static void report_backend(const char *backend, const char *stage,
     int insts_in, int insts_out)
 {
@@ -2827,20 +2888,18 @@ extern int llvm_retain_direct_routine(void)
    which each symbol names, or -1. */
 extern void llvm_optimize_retained_routines(const int *symbol_map)
 {
-    LLVMValueRef *fns = my_calloc(sizeof(LLVMValueRef),
-        retained_unit_count + 1, "retained functions");
-    int *stack_arguments = my_calloc(sizeof(int), retained_unit_count + 1,
-        "retained function kinds");
+    llvm_routine *list = my_calloc(sizeof(llvm_routine),
+        retained_unit_count + 1, "routines to optimize");
     int i;
     for (i = 0; i < retained_unit_count; i++) {
-        fns[i] = retained_units[i].fn;
-        stack_arguments[i] = retained_units[i].stack_entry;
+        list[i].fn = retained_units[i].fn;
+        list[i].stack_arguments = retained_units[i].stack_entry;
+        list[i].keeps_locals = retained_units[i].has_catch;
     }
     if (retained_unit_count)
-        llvm_optimize_calls(llmod, fns, stack_arguments, retained_unit_count,
-            symbol_map, optimize_routine);
-    my_free(&fns, "retained functions");
-    my_free(&stack_arguments, "retained function kinds");
+        llvm_optimize_calls(llmod, list, retained_unit_count, symbol_map,
+            optimize_routine);
+    my_free(&list, "routines to optimize");
 }
 
 /* TRUE when the routine has been encoded; FALSE when there is no code for
@@ -2849,9 +2908,8 @@ extern int llvm_lower_retained_routine(int handle)
 {
     if (handle < 0 || handle >= retained_unit_count)
         return FALSE;
-    /* Run the pipeline on the retained function. Success or failure, the
-       function is deleted from the shared module by the pipeline's
-       disposal, so clear the handle. */
+    /* Legalize and lower the retained function. Success or failure, that
+       deletes it from the shared module, so clear the handle. */
     direct_ru = retained_units[handle];
     {   int ok = process_direct_routine();
         memset(&direct_ru, 0, sizeof direct_ru);
