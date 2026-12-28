@@ -8,6 +8,7 @@ let
       inform6lib = flakeInputs.inform6lib;
     };
     directIr = final.callPackage ./tests/directIrTest.nix { };
+    fuzz = final.callPackage ./tests/fuzzTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
   };
 in {

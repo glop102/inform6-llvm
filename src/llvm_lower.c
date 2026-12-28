@@ -76,6 +76,7 @@ static int        n_blocks;
 
 static LLVMValueRef cur_fn;
 static int   n_params;
+static int   n_homes;        /* locals kept in memory (see home_index)     */
 static int   next_slot;      /* next free local slot                        */
 static int   lower_failed;
 static const char *lower_fail_reason;
@@ -160,6 +161,15 @@ static int is_sym_call(LLVMValueRef v)
 
 static int name_has_prefix(const char *name, const char *prefix)
 {   return strncmp(name, prefix, strlen(prefix)) == 0;
+}
+
+/* In a routine with a @catch, each source local is an i6.l<n> variable. It
+   lives in its own frame slot, after the parameters. */
+static int home_index(LLVMValueRef ptr)
+{
+    size_t len;
+    const char *name = LLVMGetValueName2(ptr, &len);
+    return name && name_has_prefix(name, "i6.l") ? atoi(name + 4) : 0;
 }
 
 static valinfo *lookup(LLVMValueRef v)
@@ -454,7 +464,9 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 return;
             }
             name = LLVMGetValueName2(ptr, &len);
-            if (!name || !name_has_prefix(name, "i6.g")) {
+            if (home_index(ptr))
+                n_homes = n_params;
+            else if (!name || !name_has_prefix(name, "i6.g")) {
                 lfail("memory access to unknown global");
                 return;
             }
@@ -916,7 +928,7 @@ static void assign_slots(void)
     pool_last = my_calloc(sizeof(int), n_vals ? n_vals : 1,
         "llvm lower slot pool");
 
-    next_slot = n_params + 1;
+    next_slot = n_params + n_homes + 1;
 
     /* Dedicated slots: phis (with staging where hazardous), values that
        cross block boundaries, and multi-instruction scratch temporaries. */
@@ -986,12 +998,14 @@ static assembly_operand const_op(int32 v)
     return o;
 }
 
-/* The global variable behind an i6.g<index> pointer, as an operand. */
+/* The variable behind an i6.g<index> or i6.l<n> pointer, as an operand. */
 static assembly_operand global_op(LLVMValueRef ptr)
 {
     size_t len;
     const char *name = LLVMGetValueName2(ptr, &len);
     int idx = atoi(name + 4);
+    if (home_index(ptr))
+        return mkop(LOCALVAR_OT, n_params + home_index(ptr));
     return mkop(GLOBALVAR_OT, MAX_LOCAL_VARIABLES + idx);
 }
 
@@ -1804,7 +1818,7 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
     *insts_out = 0;
     last_emit_noreturn = FALSE;
     n_params = (int)LLVMCountParams(fn);
-    next_slot = n_params + 1;
+    n_homes = 0;
 
     if (n_params != no_locals) {
         /* Direct codegen defines params = locals; disagreement means a bug. */

@@ -52,9 +52,12 @@ static int llvm_diagnostics_enabled(void)
 
 /* The optimization pipeline (new pass manager syntax), run per routine
    function. All IR-level optimization belongs here (or in the
-   legalization step below) — the lowerer is a plain translator. */
+   legalization step below) — the lowerer is a plain translator.
+
+   By default instcombine aborts the process if one iteration does not reach
+   a fixpoint, a self-check meant for LLVM's own tests. */
 #define LLVM_PASS_PIPELINE \
-    "mem2reg,instcombine,simplifycfg," \
+    "mem2reg,instcombine<no-verify-fixpoint>,simplifycfg," \
     "loop-mssa(licm),gvn,jump-threading,dce,simplifycfg"
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
@@ -102,6 +105,7 @@ typedef struct routine_unit_s {
     int            symstack_depth;
     int            spilled;      /* values our code left on the real stack */
     int            stack_entry;  /* C0 routine: sp operands are real ops    */
+    int            has_catch;    /* contains @catch: locals stay in memory  */
     int            routine_symbol;
 } routine_unit;
 
@@ -424,7 +428,8 @@ static int unm_validate(LLVMValueRef p)
     if (LLVMIsAGlobalVariable(p)) {
         size_t len;
         const char *name = LLVMGetValueName2(p, &len);
-        if (!name || strncmp(name, "i6.g", 4) != 0) return FALSE;
+        if (!name || (strncmp(name, "i6.g", 4) != 0
+                && strncmp(name, "i6.l", 4) != 0)) return FALSE;
         if (unm_global_index(p) < 0) {
             unm_grow(&unm_globals, &unm_global_cap, unm_global_count + 1);
             unm_globals[unm_global_count++] = p;
@@ -571,6 +576,408 @@ static void unmerge_pointer_selects(LLVMValueRef f)
     LLVMDisposeBuilder(b);
 }
 
+/* The optimizer recognizes bit-twiddling idioms and replaces them with
+   intrinsics which Glulx has no opcodes for. Spell them out again. */
+
+static LLVMValueRef build_shl(LLVMBuilderRef b, LLVMValueRef x, unsigned n)
+{   return LLVMBuildShl(b, x, LLVMConstInt(i32t, n, FALSE), "");
+}
+static LLVMValueRef build_lshr(LLVMBuilderRef b, LLVMValueRef x, unsigned n)
+{   return LLVMBuildLShr(b, x, LLVMConstInt(i32t, n, FALSE), "");
+}
+static LLVMValueRef build_and(LLVMBuilderRef b, LLVMValueRef x, uint32_t m)
+{   return LLVMBuildAnd(b, x, LLVMConstInt(i32t, m, FALSE), "");
+}
+
+/* Exchange adjacent groups of n bits; mask selects every other group. */
+static LLVMValueRef build_bit_swap(LLVMBuilderRef b, LLVMValueRef x,
+    unsigned n, uint32_t mask)
+{
+    return LLVMBuildOr(b, build_shl(b, build_and(b, x, mask), n),
+        build_and(b, build_lshr(b, x, n), mask), "");
+}
+
+static LLVMValueRef build_byte_swap(LLVMBuilderRef b, LLVMValueRef x)
+{
+    x = build_bit_swap(b, x, 8, 0x00FF00FFu);
+    return LLVMBuildOr(b, build_shl(b, x, 16), build_lshr(b, x, 16), "");
+}
+
+/* Comparisons of a population count with 1 are how "is x a power of two?"
+   comes back: rewrite those users with x & (x-1), and leave any others. */
+static void expand_power_of_two_tests(LLVMBuilderRef b, LLVMValueRef call,
+    LLVMValueRef x)
+{
+    LLVMTypeRef t = LLVMTypeOf(x);
+    LLVMUseRef use, next;
+    for (use = LLVMGetFirstUse(call); use; use = next) {
+        LLVMValueRef cmp = LLVMGetUser(use), less, r, k;
+        uint64_t c;
+        next = LLVMGetNextUse(use);
+        if (!LLVMIsAICmpInst(cmp)) continue;
+        k = LLVMGetOperand(cmp, 1);
+        if (LLVMGetOperand(cmp, 0) != call || !LLVMIsAConstantInt(k)) continue;
+        c = LLVMConstIntGetZExtValue(k);
+        LLVMPositionBuilderBefore(b, cmp);
+        less = LLVMBuildAdd(b, x, LLVMConstAllOnes(t), "");
+        switch (LLVMGetICmpPredicate(cmp)) {
+        case LLVMIntULT:
+        case LLVMIntUGT:
+            /* At most one bit set, or more than one. */
+            if (c != (LLVMGetICmpPredicate(cmp) == LLVMIntULT ? 2u : 1u))
+                continue;
+            r = LLVMBuildICmp(b, LLVMGetICmpPredicate(cmp) == LLVMIntULT
+                    ? LLVMIntEQ : LLVMIntNE,
+                LLVMBuildAnd(b, x, less, ""), LLVMConstNull(t), "");
+            break;
+        case LLVMIntEQ:
+        case LLVMIntNE:
+            /* Exactly one bit set, or not. */
+            if (c != 1) continue;
+            r = LLVMBuildICmp(b, LLVMGetICmpPredicate(cmp) == LLVMIntEQ
+                    ? LLVMIntUGT : LLVMIntULE,
+                LLVMBuildXor(b, x, less, ""), less, "");
+            break;
+        default:
+            continue;
+        }
+        LLVMReplaceAllUsesWith(cmp, r);
+        LLVMInstructionEraseFromParent(cmp);
+        /* The list of uses has changed. */
+        next = LLVMGetFirstUse(call);
+    }
+}
+
+static void expand_intrinsics(LLVMValueRef f)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in, next;
+
+    for (bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (in = LLVMGetFirstInstruction(bb); in; in = next) {
+            LLVMValueRef callee, x, y, r;
+            LLVMTypeRef t;
+            const char *name;
+            size_t len;
+            unsigned w;
+
+            next = LLVMGetNextInstruction(in);
+            if (!LLVMIsACallInst(in)) continue;
+            callee = LLVMGetCalledValue(in);
+            if (!LLVMIsAFunction(callee)) continue;
+            name = LLVMGetValueName2(callee, &len);
+            if (strncmp(name, "llvm.", 5) != 0) continue;
+            name += 5;
+            t = LLVMTypeOf(in);
+            if (LLVMGetTypeKind(t) != LLVMIntegerTypeKind) continue;
+            w = LLVMGetIntTypeWidth(t);
+            x = LLVMGetOperand(in, 0);
+            if (strncmp(name, "ctpop.", 6) == 0) {
+                expand_power_of_two_tests(b, in, x);
+                next = LLVMGetNextInstruction(in);
+            }
+            LLVMPositionBuilderBefore(b, in);
+            if (strncmp(name, "scmp.", 5) == 0
+                || strncmp(name, "ucmp.", 5) == 0) {
+                int is_signed = name[0] == 's';
+                y = LLVMGetOperand(in, 1);
+                r = LLVMBuildSub(b,
+                    LLVMBuildZExt(b, LLVMBuildICmp(b,
+                        is_signed ? LLVMIntSGT : LLVMIntUGT, x, y, ""),
+                        i32t, ""),
+                    LLVMBuildZExt(b, LLVMBuildICmp(b,
+                        is_signed ? LLVMIntSLT : LLVMIntULT, x, y, ""),
+                        i32t, ""), "");
+            }
+            else if (w > 32)
+                continue;
+            else if (strncmp(name, "ctpop.", 6) == 0) {
+                x = LLVMBuildZExtOrBitCast(b, x, i32t, "");
+                r = LLVMBuildSub(b, x,
+                    build_and(b, build_lshr(b, x, 1), 0x55555555u), "");
+                r = LLVMBuildAdd(b, build_and(b, r, 0x33333333u),
+                    build_and(b, build_lshr(b, r, 2), 0x33333333u), "");
+                r = build_and(b, LLVMBuildAdd(b, r, build_lshr(b, r, 4), ""),
+                    0x0F0F0F0Fu);
+                r = build_lshr(b, LLVMBuildMul(b, r,
+                    LLVMConstInt(i32t, 0x01010101u, FALSE), ""), 24);
+            }
+            else if (strncmp(name, "bswap.", 6) == 0) {
+                r = build_byte_swap(b,
+                    LLVMBuildZExtOrBitCast(b, x, i32t, ""));
+                if (w < 32) r = build_lshr(b, r, 32 - w);
+            }
+            else if (strncmp(name, "bitreverse.", 11) == 0) {
+                r = LLVMBuildZExtOrBitCast(b, x, i32t, "");
+                r = build_bit_swap(b, r, 1, 0x55555555u);
+                r = build_bit_swap(b, r, 2, 0x33333333u);
+                r = build_byte_swap(b, build_bit_swap(b, r, 4, 0x0F0F0F0Fu));
+                if (w < 32) r = build_lshr(b, r, 32 - w);
+            }
+            else if (w == 32 && strncmp(name, "usub.sat.", 9) == 0) {
+                y = LLVMGetOperand(in, 1);
+                r = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntUGT, x, y, ""),
+                    LLVMBuildSub(b, x, y, ""), LLVMConstNull(i32t), "");
+            }
+            else if (w == 32 && strncmp(name, "uadd.sat.", 9) == 0) {
+                y = LLVMGetOperand(in, 1);
+                r = LLVMBuildAdd(b, x, y, "");
+                r = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, r, x, ""),
+                    LLVMConstAllOnes(i32t), r, "");
+            }
+            else
+                continue;
+            if (w < 32) r = LLVMBuildTrunc(b, r, t, "");
+            LLVMReplaceAllUsesWith(in, r);
+            LLVMInstructionEraseFromParent(in);
+        }
+    }
+    LLVMDisposeBuilder(b);
+}
+
+/* The optimizer shrinks arithmetic to 8, 16 or stranger numbers of bits when
+   only the low bits matter. Glulx has only 32-bit registers, so do it all in
+   32 bits again: each narrow value gets a wide counterpart, whose bits above
+   the narrow width are garbage until something needs them. (i1 is not
+   "narrow" here. The lowerer represents that as 0 or 1.) */
+
+static struct wide_pair { LLVMValueRef narrow, wide; } *wide_map;
+static int wide_count, wide_cap;
+
+/* The width of v if it is a narrow integer, or otherwise 0. */
+static unsigned narrow_width(LLVMValueRef v)
+{
+    LLVMTypeRef t = LLVMTypeOf(v);
+    unsigned w;
+    if (LLVMGetTypeKind(t) != LLVMIntegerTypeKind) return 0;
+    w = LLVMGetIntTypeWidth(t);
+    return w > 1 && w < 32 ? w : 0;
+}
+
+static LLVMValueRef wide_note(LLVMValueRef narrow, LLVMValueRef wide)
+{
+    if (wide_count >= wide_cap) {
+        int nc = wide_cap ? wide_cap * 2 : 64;
+        struct wide_pair *n = realloc(wide_map, (size_t)nc * sizeof(*n));
+        if (!n)
+            fatalerror("Out of memory widening integers");
+        wide_map = n;
+        wide_cap = nc;
+    }
+    wide_map[wide_count].narrow = narrow;
+    wide_map[wide_count++].wide = wide;
+    return wide;
+}
+
+static LLVMValueRef zero_high_bits(LLVMBuilderRef b, LLVMValueRef x,
+    unsigned w)
+{   return build_and(b, x, (1u << w) - 1);
+}
+
+static LLVMValueRef sign_high_bits(LLVMBuilderRef b, LLVMValueRef x,
+    unsigned w)
+{
+    if (w == 8 || w == 16)     /* Glulx has opcodes for these */
+        return LLVMBuildSExt(b, LLVMBuildTrunc(b, x,
+            LLVMIntTypeInContext(llctx, w), ""), i32t, "");
+    return LLVMBuildAShr(b, build_shl(b, x, 32 - w),
+        LLVMConstInt(i32t, 32 - w, FALSE), "");
+}
+
+/* The wide counterpart of a narrow value, built beside its definition; NULL
+   if it comes from something unknown. The counterpart of a phi is made empty,
+   for the caller to fill in. */
+static LLVMValueRef wide_of(LLVMBuilderRef b, LLVMValueRef v)
+{
+    LLVMValueRef x, y = NULL, r;
+    LLVMOpcode op;
+    unsigned w = narrow_width(v);
+    int i, is_signed;
+
+    if (LLVMIsAConstantInt(v))
+        return LLVMConstInt(i32t, LLVMConstIntGetZExtValue(v), FALSE);
+    if (LLVMIsUndef(v) || LLVMIsPoison(v)) return LLVMConstNull(i32t);
+    if (!LLVMIsAInstruction(v)) return NULL;
+    for (i = 0; i < wide_count; i++)
+        if (wide_map[i].narrow == v) return wide_map[i].wide;
+
+    op = LLVMGetInstructionOpcode(v);
+    if (op == LLVMPHI) {
+        LLVMPositionBuilderBefore(b, v);
+        return wide_note(v, LLVMBuildPhi(b, i32t, "wide"));
+    }
+
+    x = LLVMGetOperand(v, op == LLVMSelect ? 1 : 0);
+    if (narrow_width(x)) x = wide_of(b, x);
+    else if (LLVMTypeOf(x) != i32t && op != LLVMZExt && op != LLVMSExt)
+        return NULL;
+    if (LLVMGetNumOperands(v) > 1) {
+        y = LLVMGetOperand(v, op == LLVMSelect ? 2 : 1);
+        if (!narrow_width(y) || !(y = wide_of(b, y))) return NULL;
+    }
+    if (!x) return NULL;
+    LLVMPositionBuilderBefore(b, v);
+
+    switch (op) {
+    case LLVMTrunc:
+        r = x;
+        break;
+    case LLVMZExt:
+        w = narrow_width(LLVMGetOperand(v, 0));
+        r = w ? zero_high_bits(b, x, w) : LLVMBuildZExt(b, x, i32t, "");
+        break;
+    case LLVMSExt:
+        w = narrow_width(LLVMGetOperand(v, 0));
+        r = w ? sign_high_bits(b, x, w) : LLVMBuildSExt(b, x, i32t, "");
+        break;
+    case LLVMAdd: case LLVMSub: case LLVMMul:
+    case LLVMAnd: case LLVMOr: case LLVMXor:
+        r = LLVMBuildBinOp(b, op, x, y, "");
+        break;
+    case LLVMShl:
+        r = LLVMBuildShl(b, x, zero_high_bits(b, y, w), "");
+        break;
+    case LLVMLShr: case LLVMUDiv: case LLVMURem:
+        r = LLVMBuildBinOp(b, op, zero_high_bits(b, x, w),
+            zero_high_bits(b, y, w), "");
+        break;
+    case LLVMAShr:
+        r = LLVMBuildAShr(b, sign_high_bits(b, x, w),
+            zero_high_bits(b, y, w), "");
+        break;
+    case LLVMSDiv: case LLVMSRem:
+        r = LLVMBuildBinOp(b, op, sign_high_bits(b, x, w),
+            sign_high_bits(b, y, w), "");
+        break;
+    case LLVMSelect:
+        r = LLVMBuildSelect(b, LLVMGetOperand(v, 0), x, y, "");
+        break;
+    case LLVMCall:
+        {   size_t len;
+            LLVMValueRef callee = LLVMGetCalledValue(v);
+            const char *name = LLVMIsAFunction(callee)
+                ? LLVMGetValueName2(callee, &len) : "";
+            LLVMIntPredicate p;
+            if (strncmp(name, "llvm.smax.", 10) == 0) p = LLVMIntSGT;
+            else if (strncmp(name, "llvm.smin.", 10) == 0) p = LLVMIntSLT;
+            else if (strncmp(name, "llvm.umax.", 10) == 0) p = LLVMIntUGT;
+            else if (strncmp(name, "llvm.umin.", 10) == 0) p = LLVMIntULT;
+            else return NULL;
+            is_signed = name[5] == 's';
+            x = is_signed ? sign_high_bits(b, x, w) : zero_high_bits(b, x, w);
+            y = is_signed ? sign_high_bits(b, y, w) : zero_high_bits(b, y, w);
+            r = LLVMBuildSelect(b, LLVMBuildICmp(b, p, x, y, ""), x, y, "");
+        }
+        break;
+    default:
+        return NULL;
+    }
+    return wide_note(v, r);
+}
+
+/* Returns FALSE if the function has a narrow value which is not understood. */
+static int widen_narrow_integers(LLVMValueRef f)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in, next, x, y, r;
+    int i, changed, ok = TRUE;
+
+    wide_count = 0;
+    for (bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (in = LLVMGetFirstInstruction(bb); in; in = next) {
+            LLVMOpcode op = LLVMGetInstructionOpcode(in);
+            unsigned w;
+            next = LLVMGetNextInstruction(in);
+            if (op == LLVMFreeze) {
+                /* The lowerer gives undefined values a fixed value anyway. */
+                LLVMReplaceAllUsesWith(in, LLVMGetOperand(in, 0));
+                LLVMInstructionEraseFromParent(in);
+                continue;
+            }
+            if (narrow_width(in)
+                || (op != LLVMZExt && op != LLVMSExt && op != LLVMTrunc
+                    && op != LLVMICmp && op != LLVMSwitch))
+                continue;
+            w = narrow_width(LLVMGetOperand(in, 0));
+            if (!w || !(x = wide_of(b, LLVMGetOperand(in, 0)))) continue;
+            y = op == LLVMICmp ? wide_of(b, LLVMGetOperand(in, 1)) : x;
+            if (!y) continue;
+            LLVMPositionBuilderBefore(b, in);
+            if (op == LLVMZExt)
+                r = zero_high_bits(b, x, w);
+            else if (op == LLVMSExt)
+                r = sign_high_bits(b, x, w);
+            else if (op == LLVMTrunc)
+                r = LLVMBuildTrunc(b, x, LLVMTypeOf(in), "");
+            else if (op == LLVMICmp) {
+                LLVMIntPredicate p = LLVMGetICmpPredicate(in);
+                if (p == LLVMIntSLT || p == LLVMIntSLE
+                    || p == LLVMIntSGT || p == LLVMIntSGE) {
+                    x = sign_high_bits(b, x, w);
+                    /* A constant folds to one. */
+                    y = sign_high_bits(b, y, w);
+                }
+                else {
+                    x = zero_high_bits(b, x, w);
+                    y = zero_high_bits(b, y, w);
+                }
+                r = LLVMBuildICmp(b, p, x, y, "");
+            }
+            else {
+                int n = LLVMGetNumOperands(in) / 2 - 1;
+                r = LLVMBuildSwitch(b, zero_high_bits(b, x, w),
+                    LLVMGetSuccessor(in, 0), (unsigned)n);
+                for (i = 1; i <= n; i++)
+                    LLVMAddCase(r, wide_of(b, LLVMGetOperand(in, 2 * i)),
+                        LLVMGetSuccessor(in, i));
+                LLVMInstructionEraseFromParent(in);
+                continue;
+            }
+            LLVMReplaceAllUsesWith(in, r);
+            LLVMInstructionEraseFromParent(in);
+        }
+    }
+    /* Filling in one phi may make another. */
+    for (i = 0; i < wide_count; i++) {
+        LLVMValueRef phi = wide_map[i].narrow;
+        unsigned k, n;
+        if (!LLVMIsAPHINode(phi)) continue;
+        n = LLVMCountIncoming(phi);
+        for (k = 0; k < n; k++) {
+            LLVMValueRef v = wide_of(b, LLVMGetIncomingValue(phi, k));
+            LLVMBasicBlockRef from = LLVMGetIncomingBlock(phi, k);
+            if (!v) {
+                ok = FALSE;
+                v = LLVMGetUndef(i32t);
+            }
+            LLVMAddIncoming(wide_map[i].wide, &v, &from, 1);
+        }
+    }
+    /* Remove the narrow originals. Phis may refer to each other in a cycle,
+       so cut those first. */
+    for (i = 0; i < wide_count; i++)
+        if (LLVMIsAPHINode(wide_map[i].narrow))
+            LLVMReplaceAllUsesWith(wide_map[i].narrow,
+                LLVMGetUndef(LLVMTypeOf(wide_map[i].narrow)));
+    do {
+        changed = FALSE;
+        for (i = 0; i < wide_count; i++) {
+            in = wide_map[i].narrow;
+            if (in && !LLVMGetFirstUse(in)) {
+                LLVMInstructionEraseFromParent(in);
+                wide_map[i].narrow = NULL;
+                changed = TRUE;
+            }
+        }
+    } while (changed);
+    for (i = 0; i < wide_count; i++)
+        if (wide_map[i].narrow) ok = FALSE;
+    LLVMDisposeBuilder(b);
+    return ok;
+}
+
 /* ------------------------------------------------------------------------- */
 /*   Entry points (called from asm.c)                                        */
 /* ------------------------------------------------------------------------- */
@@ -624,6 +1031,7 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
     direct_ru.reason = NULL;
     direct_ru.symstack_depth = 0;
     direct_ru.spilled = 0;
+    direct_ru.has_catch = FALSE;
     /* Stack-argument (C0) routines: the header pops the caller's count
        into _vararg_count (local 1, so param 0 models it like any other
        initial local value) and the arguments stay on the VM stack, so
@@ -691,6 +1099,28 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
     direct_ru.state = DIRECT_BUILDING;
 }
 
+/* @throw resumes at the matching @catch with the locals as they are at the
+   throw, which may happen inside any call made in between. No CFG edge shows
+   that, so in SSA form the resumed code would see the values from before the
+   catch. In a routine with a @catch, therefore, each local becomes an i6.l<n>
+   global: memory which every opaque call may read and write. The lowerer gives
+   it a frame slot of its own. */
+static void direct_home_locals(void)
+{
+    char name[32];
+    int i;
+    for (i = 1; i <= direct_ru.local_count; i++) {
+        LLVMValueRef home;
+        sprintf(name, "i6.l%d", i);
+        home = LLVMGetNamedGlobal(llmod, name);
+        if (!home)
+            home = LLVMAddGlobal(llmod, i32t, name);
+        LLVMReplaceAllUsesWith(direct_ru.locals[i], home);
+        LLVMInstructionEraseFromParent(direct_ru.locals[i]);
+        direct_ru.locals[i] = NULL;
+    }
+}
+
 extern void llvm_direct_routine_finish(int embedded_flag,
     int fallthrough_reachable)
 {
@@ -725,6 +1155,8 @@ extern void llvm_direct_routine_finish(int embedded_flag,
     }
     LLVMDisposeBuilder(direct_ru.bld);
     direct_ru.bld = NULL;
+    if (direct_ru.has_catch)
+        direct_home_locals();
     direct_ru.state = DIRECT_READY;
 }
 
@@ -1947,6 +2379,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
             if (!direct_symstack_spill()) return;
             then_bb = direct_label_block((int)target);
             if (!then_bb) return;
+            direct_ru.has_catch = TRUE;
             tok = direct_opaque_call_ex("i6.catchtok", NULL, 0, FALSE);
             flag = direct_opaque_call_ex("i6.catchflag", &tok, 1, FALSE);
             if (!tok || !flag) return;
@@ -2154,7 +2587,13 @@ static int process_direct_routine(void)
     }
     if (ok) {
         unmerge_pointer_selects(direct_ru.fn);
-        if (LLVMVerifyFunction(direct_ru.fn, LLVMReturnStatusAction)) {
+        expand_intrinsics(direct_ru.fn);
+        if (!widen_narrow_integers(direct_ru.fn)) {
+            stage = "direct-legalize";
+            why = "unsupported integer width";
+            ok = FALSE;
+        }
+        else if (LLVMVerifyFunction(direct_ru.fn, LLVMReturnStatusAction)) {
             stage = "direct-post-verify";
             why = "post-optimization verification failed";
             ok = FALSE;
@@ -2258,6 +2697,8 @@ extern void llvm_codegen_free(void)
     free(unm_nodes); unm_nodes = NULL;
     free(unm_tags); unm_tags = NULL;
     free(unm_globals); unm_globals = NULL;
+    free(wide_map); wide_map = NULL;
+    wide_count = wide_cap = 0;
     unm_node_cap = unm_tag_cap = unm_global_cap = 0;
     unm_node_count = unm_global_count = 0;
     if (llvm_diagnostics_enabled()

@@ -108,6 +108,8 @@ The tests:
   they do upstream, and `@jumpabs` gets its warning.
 - `tests/complianceTest.nix` — mapped classic and direct stories run under
   `glulxe`, requiring identical behavior.
+- `tests/fuzzTest.nix` — random programs behave as they do upstream. To try
+  others, give a first seed and a count: `nix run .#testApps.fuzz -- 5000 2000`.
 - `tests/commandLineTest.nix` — debugging files agree with upstream's as
   far as optimization allows, unused routines are stripped as in upstream, and
   target switches behave as described above.

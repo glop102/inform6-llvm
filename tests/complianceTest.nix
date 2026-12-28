@@ -3,6 +3,7 @@
 let
   names = [
     "computation-roundtrip"
+    "idioms"
     "metaclass-region-regression"
     "veneer-compliance"
     "cloak"

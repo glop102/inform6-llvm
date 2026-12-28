@@ -6,6 +6,7 @@ let
     "computation-roundtrip"
     "faulting-read"
     "glulxercise"
+    "idioms"
     "metaclass-region-regression"
     "optimization-regressions"
     "veneer-compliance"
