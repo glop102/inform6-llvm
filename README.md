@@ -160,7 +160,7 @@ generated code executes. It only reports; it never fails a build.
 
 ```
 make bench                       # summary, using this working tree
-make bench BENCH="alu advent"    # also break these down by routine and opcode
+make bench BENCH="alu advent"    # also break these down by routine
 ```
 
 Uncommitted changes are included, but new files must be `git add`ed first.

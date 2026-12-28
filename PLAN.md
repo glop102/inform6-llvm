@@ -19,7 +19,7 @@ Applies to every item below.
 
 - **Dynamic dispatch count is the primary runtime metric.** Every VM
   instruction pays fetch/decode/dispatch. `make bench` counts it, and
-  `make bench BENCH="<name>"` breaks it down by routine and opcode.
+  `make bench BENCH="<name>"` breaks it down by routine.
 - **Rank optimization work by measured dynamic attribution, never by static
   emitted counts.** Static counts have led this project down a dead end
   before; treat a static improvement as a hypothesis, not a result.
