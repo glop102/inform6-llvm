@@ -1320,6 +1320,15 @@ override the standard definition) but cannot use it for anything else:",
     compile_symbol_table_routine();
 }
 
+/* The symbol of a compiled veneer routine, or -1. */
+extern int veneer_routine_symbol(int i)
+{
+    if (i < 0 || i >= VENEER_ROUTINES
+        || veneer_routine_needs_compilation[i] != VR_COMPILED)
+        return -1;
+    return get_symbol_index(VRs[i].name);
+}
+
 /* Under deferred lowering, veneer routine addresses are only assigned when
    the routines are emitted at end of pass, after compile_veneer() has run.
    Re-read each compiled veneer routine's address from its symbol so the

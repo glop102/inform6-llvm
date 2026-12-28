@@ -55,14 +55,21 @@ the file says about it is approximate; see the limitations below.
 ## Architecture
 
 LLVM IR is built directly while expressions and statements are parsed, before
-Glulx instructions are selected. At routine end:
+Glulx instructions are selected. Then:
 
-1. `src/llvm_codegen.c` finalizes the directly built LLVM `i32` function.
-2. LLVM runs a fixed per-function pass pipeline (`mem2reg`, `instcombine`,
-   `simplifycfg`, loop rotation, LICM, GVN, jump threading, DCE, a final CFG
+1. At routine end `src/llvm_codegen.c` finalizes the directly built LLVM `i32`
+   function, and keeps it.
+2. Once the whole program is parsed, `src/llvm_calls.c` finds out which routine
+   each call goes to, and has the routines optimized in such an order that the
+   called ones come first. A call to a small routine is replaced by the routine,
+   except in a routine which calls itself, where a larger stack frame would be
+   multiplied by the depth of the recursion. Any other call is marked with what
+   the routine does to memory.
+   Each routine goes through a fixed LLVM pass pipeline (`mem2reg`, `instcombine`,
+   `simplifycfg`, loop rotation, LICM, GVN, jump threading, ADCE, a final
    simplification). `simplifycfg` is restricted so that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
-   Legalization in the same file then removes what Glulx has no form for:
+   Legalization in `src/llvm_codegen.c` then removes what Glulx has no form for:
    pointers chosen between globals, narrow integers, and intrinsics.
 3. `src/llvm_lower.c` validates the optimized shape, decides where each value
    lives, and builds a complete lowered routine product. Values never needed at

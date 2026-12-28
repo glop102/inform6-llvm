@@ -22,17 +22,6 @@
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
 #include <llvm-c/Transforms/PassBuilder.h>
-#include <llvm/Config/llvm-config.h>
-
-/* MemoryEffects bitmask values for the "memory" function attribute: two
-   bits of ModRef (Ref=1, Mod=2) per memory location. LLVM 20 inserted the
-   errno location, growing the mask from 3 locations to 4. */
-#if LLVM_VERSION_MAJOR >= 20
-#define MEMATTR_READONLY        0x55u   /* memory(read)  */
-#else
-#define MEMATTR_READONLY        0x15u
-#endif
-#define MEMATTR_INACCESSIBLE_RW 0x0Cu   /* memory(inaccessiblemem: readwrite) */
 
 static LLVMContextRef llctx;        /* created lazily, lives all compile     */
 static LLVMModuleRef  llmod;        /* the one module holding every routine  */
@@ -68,7 +57,8 @@ static int llvm_diagnostics_enabled(void)
     "simplifycfg<no-speculate-blocks;no-simplify-cond-branch>"
 #define LLVM_PASS_PIPELINE \
     "mem2reg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG "," \
-    "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,dce," SIMPLIFYCFG
+    "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,adce," \
+    SIMPLIFYCFG ",instsimplify"
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
 static LLVMTypeRef    i32t;
@@ -116,11 +106,16 @@ typedef struct routine_unit_s {
     int            spilled;      /* values our code left on the real stack */
     int            stack_entry;  /* C0 routine: sp operands are real ops    */
     int            has_catch;    /* contains @catch: locals stay in memory  */
-    int            routine_symbol;
+    int            insts_in;     /* size before optimization                */
+    const char    *failed_stage; /* where optimization failed, or NULL      */
 } routine_unit;
 
 /* The one routine currently being built. */
 static routine_unit direct_ru;
+
+/* Those which are finished, to be lowered at the end of the pass. */
+static routine_unit *retained_units;
+static int retained_unit_count, retained_unit_cap;
 
 static LLVMValueRef direct_opaque_call_ex(const char *name,
     LLVMValueRef *args, int count, int void_return);
@@ -2706,42 +2701,52 @@ static LLVMValueRef test_routine(const char *routine_name)
 }
 #endif
 
-/* The per-routine pipeline: verify the function, run LLVM's function
-   passes over it, legalize the result into shapes the lowerer accepts,
-   and lower it into the encoder. Returns FALSE on any failure, having
-   reported the error. */
+/* Run LLVM's function passes over a retained routine. A failure is noted, to be
+   reported when the routine is lowered. */
+static int optimize_routine(int handle)
+{
+    routine_unit *ru = &retained_units[handle];
+    LLVMPassBuilderOptionsRef opts;
+    LLVMErrorRef err;
+
+    if (LLVMVerifyFunction(ru->fn, LLVMReturnStatusAction)) {
+        ru->failed_stage = "direct-verify";
+        ru->reason = "verification failed";
+        return FALSE;
+    }
+    dump_fn(ru->fn, "direct-pre-opt");
+    ru->insts_in = count_fn_instructions(ru->fn);
+    opts = LLVMCreatePassBuilderOptions();
+    err = LLVMRunPassesOnFunction(ru->fn, LLVM_PASS_PIPELINE, NULL, opts);
+    LLVMDisposePassBuilderOptions(opts);
+    if (err) {
+        ru->failed_stage = "direct-optimize";
+        ru->reason = "optimization pass failure";
+        LLVMConsumeError(err);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Legalize the optimized function into shapes the lowerer accepts, and lower it
+   into the encoder. Returns FALSE on any failure, having reported the error. */
 static int process_direct_routine(void)
 {
-    const char *stage = NULL, *why = NULL;
-    int insts_in = 0, insts_out = 0;
-    int ok = TRUE;
+    const char *stage = direct_ru.failed_stage, *why = direct_ru.reason;
+    int insts_out = 0;
     LLVMValueRef fn = direct_ru.fn, given = NULL;
 
 #ifdef LOWERER_TEST
     given = test_routine(llvm_current_routine_name());
-    if (given) fn = given;
-#endif
-    if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
-        stage = "direct-verify";
-        why = "verification failed";
-        ok = FALSE;
-    }
-    if (ok && !given) {
-        dump_fn(fn, "direct-pre-opt");
-        insts_in = count_fn_instructions(fn);
-        {   LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
-            LLVMErrorRef err = LLVMRunPassesOnFunction(fn,
-                LLVM_PASS_PIPELINE, NULL, opts);
-            LLVMDisposePassBuilderOptions(opts);
-            if (err) {
-                stage = "direct-optimize";
-                why = "optimization pass failure";
-                LLVMConsumeError(err);
-                ok = FALSE;
-            }
+    if (given) {
+        fn = given;
+        if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
+            stage = "direct-verify";
+            why = "verification failed";
         }
     }
-    if (ok && !given) {
+#endif
+    if (!stage && !given) {
         unmerge_pointer_selects(fn);
         expand_intrinsics(fn);
         split_pair_tests(fn);
@@ -2749,32 +2754,28 @@ static int process_direct_routine(void)
         if (!widen_narrow_integers(fn)) {
             stage = "direct-legalize";
             why = "unsupported integer width";
-            ok = FALSE;
         }
         else if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
             stage = "direct-post-verify";
             why = "post-optimization verification failed";
-            ok = FALSE;
         }
     }
-    if (ok) {
+    if (!stage) {
         dump_fn(fn, "direct-post-opt");
-        if (!llvm_lower_routine(fn, &why,
-                &insts_out)) {
+        if (!llvm_lower_routine(fn, &why, &insts_out)) {
             stage = "direct-lower";
             if (!why) why = "lowering failed";
-            ok = FALSE;
         }
     }
-    if (!ok) {
+    if (stage) {
         direct_failed(stage, why);
         return FALSE;
     }
-    report_backend("direct", "lower", insts_in, insts_out);
+    report_backend("direct", "lower", direct_ru.insts_in, insts_out);
     no_routines_direct++;
     if (llvm_diagnostics_enabled())
         printf("LLVM: direct routine %s: %d instructions -> %d\n",
-            llvm_current_routine_name(), insts_in, insts_out);
+            llvm_current_routine_name(), direct_ru.insts_in, insts_out);
     direct_dispose_ir();
     direct_ru.state = DIRECT_INACTIVE;
     direct_ru.reason = NULL;
@@ -2782,14 +2783,13 @@ static int process_direct_routine(void)
 }
 
 /* --- Deferred lowering ------------------------------------------------- */
-/* A finished routine is not lowered at parse time. Its function stays in the shared module, tracked in a retained
-   array keyed by handle, and the build state resets so the next routine
-   builds cleanly. At end of pass asm.c restores each handle and runs the
-   normal pipeline. A routine without usable IR retains nothing (-1). */
-static routine_unit *retained_units;
-static int retained_unit_count, retained_unit_cap;
+/* A finished routine is not lowered at parse time. Its function stays in the
+   shared module, tracked in a retained array keyed by handle, and the build
+   state resets so the next routine builds cleanly. At the end of the pass
+   asm.c first has all of them optimized, and then lowers each in turn. A
+   routine without usable IR retains nothing (-1). */
 
-extern int llvm_retain_direct_routine(int routine_symbol)
+extern int llvm_retain_direct_routine(void)
 {
     if (direct_ru.state != DIRECT_READY) {
         /* Report a rejection now, while the source position is still at
@@ -2817,11 +2817,30 @@ extern int llvm_retain_direct_routine(int routine_symbol)
     direct_ru.entered_count = direct_ru.entered_cap = 0;
     free(direct_ru.symstack); direct_ru.symstack = NULL;
     direct_ru.symstack_cap = 0;
-    direct_ru.routine_symbol = routine_symbol;
     retained_units[retained_unit_count] = direct_ru;  /* move ownership */
     memset(&direct_ru, 0, sizeof direct_ru);
     direct_ru.state = DIRECT_INACTIVE;
     return retained_unit_count++;
+}
+
+/* Optimize every retained routine. symbol_map has the handle of the routine
+   which each symbol names, or -1. */
+extern void llvm_optimize_retained_routines(const int *symbol_map)
+{
+    LLVMValueRef *fns = my_calloc(sizeof(LLVMValueRef),
+        retained_unit_count + 1, "retained functions");
+    int *stack_arguments = my_calloc(sizeof(int), retained_unit_count + 1,
+        "retained function kinds");
+    int i;
+    for (i = 0; i < retained_unit_count; i++) {
+        fns[i] = retained_units[i].fn;
+        stack_arguments[i] = retained_units[i].stack_entry;
+    }
+    if (retained_unit_count)
+        llvm_optimize_calls(llmod, fns, stack_arguments, retained_unit_count,
+            symbol_map, optimize_routine);
+    my_free(&fns, "retained functions");
+    my_free(&stack_arguments, "retained function kinds");
 }
 
 /* TRUE when the routine has been encoded; FALSE when there is no code for

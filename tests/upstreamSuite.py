@@ -38,7 +38,8 @@ LEFT_OUT = [
     r"(?s)\nIn: .* syntactic lines\n.*",
 ]
 # These print addresses of objects and arrays.
-PRINT_ADDRESSES = {"actionextension.inf", "globalredef2.inf", "omit-symbol-table-test.inf",
+PRINT_ADDRESSES = {"actionextension.inf", "assembytes_test.inf", "compact_array_bug.inf",
+                   "dictlargeentrytest.inf", "globalredef2.inf", "omit-symbol-table-test.inf",
                    "staticarraytest.inf", "sysfunc.inf"}
 
 

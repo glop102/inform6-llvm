@@ -1660,11 +1660,31 @@ extern void defer_replace_original(int rep_symbol)
     assign_symbol(rep_symbol, 0, ROUTINE_T);
 }
 
+/* Optimize the stashed routines, telling which routine each symbol names. It is
+   the last one of that name, as that is whose address the symbol will get. */
+static void optimize_deferred_routines(void)
+{
+    int *handles = my_malloc(sizeof(int) * (no_symbols + 1), "routine handles");
+    int i;
+    for (i = 0; i < no_symbols; i++) handles[i] = -1;
+    for (i = 0; i < deferred_routine_count; i++) {
+        deferred_routine *d = &deferred_routines[i];
+        if (d->routine_symbol >= 0)
+            handles[d->routine_symbol] = d->ir_handle;
+        if (d->also_assign_symbol >= 0)
+            handles[d->also_assign_symbol] = d->ir_handle;
+    }
+    llvm_optimize_retained_routines(handles);
+    my_free(&handles, "routine handles");
+}
+
 /* End of pass: lower, address, and emit every stashed routine in the order
    it was parsed. */
 extern void emit_deferred_routines(void)
 {
     int idx;
+    if (no_errors == 0 && no_compiler_errors == 0)
+        optimize_deferred_routines();
     for (idx = 0; idx < deferred_routine_count; idx++) {
         deferred_routine *d = &deferred_routines[idx];
         int len = strlen(d->name) + 1, encoded = FALSE;
@@ -1920,7 +1940,7 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
     /* Retain the IR (if any) for end-of-pass emission. Nothing is written to
        the code area now, so no address is assigned here. */
     stashed = stash_deferred_routine(embedded_flag,
-        llvm_retain_direct_routine(routine_symbol));
+        llvm_retain_direct_routine());
 
     if (track_unused_routines)
         df_note_function_end();

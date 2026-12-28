@@ -238,6 +238,18 @@ Object thing with noreturn [; g2 = 2; ];
 
 [ Section name routine; print (string) name, ": "; routine(); new_line; ];
 
+! HandOn is small enough to be put into Hidden. Only then does it show that Hidden
+! calls Marking, which changes marks.
+[ HandOn f x; return f(x); ];
+[ Hidden x y; y = x*x + 3; y = y*(x+1) - (y & 6); return y*(y+x) + HandOn(Marking, x); ];
+[ Marking x; marks = marks + Eight(x,1); if (x > 100) return Hidden(x-100); return x; ];
+[ Small x; return x + marks; ];
+[ Passed a b;
+    marks = 0;
+    a = Hidden(2); b = marks; a = a + Hidden(2); print a, " ", b, " ", marks, "^";
+    a = Small(1); marks++; b = Small(1); print a, " ", b, " ", Small(), " ", Small(1, 2), "^";
+];
+
 [ Main   win;
     @setiosys 2 0;
     @push 0; @push 3; @push 0; @push 0; @push 0;
@@ -254,5 +266,6 @@ Object thing with noreturn [; g2 = 2; ];
     Section("shared", Shared);
     Section("conditions", Conditions);
     Section("returns", Returns);
+    Section("passed", Passed);
     g1 = 1; Last(); g1 = 2; print "after the end^";
 ];

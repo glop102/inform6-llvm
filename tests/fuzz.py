@@ -59,6 +59,9 @@ Array routines --> f0 f1 f2 f3;
     while (_vararg_count-- > 0) { @copy sp x; s = s*3 + x; }
     return s;
 ];
+[ given _vararg_count; return _vararg_count; ];
+! Once this is put in place of a call to it, it is known what f is.
+[ via f x; return f(x, 2); ];
 ! Call f, and come back here at once if anything within throws.
 [ attempt f x   t outer;
     outer = token;
@@ -83,8 +86,10 @@ class Generator:
     """Writes one routine. Expressions have no side effects but calls, since
     Inform does not define the order of those on the same variable."""
 
-    def __init__(self, rng):
+    def __init__(self, rng, routines, helpers):
         self.rng = rng
+        self.routines = routines    # those it may call by name
+        self.helpers = helpers
         self.loops = 0      # how many loops surround this statement
         self.labels = 0
         self.calls = 0      # limited, to keep the running time down
@@ -119,16 +124,20 @@ class Generator:
             return f"(-({sub()}))"
         if x < .88 and self.calls < 6:
             self.calls += 1
-            return f"h{rng.randrange(3)}({sub()},{sub()})"
+            # Arguments may be missing, and there may be too many.
+            arguments = ",".join(sub() for _ in range(rng.choice([2, 2, 2, 0, 1, 3, 4])))
+            return f"{rng.choice(self.helpers)}({arguments})"
         if x < .95 and self.calls < 6:
             self.calls += 1
             arguments = ",".join(self.expression(1) for _ in range(
                 rng.choice([0, 1, 2, 3, 3, 4, 6, 8])))
-            routine = rng.choice(ROUTINES)
+            routine = rng.choice(self.routines)
             return rng.choice([
                 f"{routine}({arguments})", f"{routine}({arguments})",
                 f"(routines-->({self.leaf()} & 3))({arguments})",
                 f"sum({arguments})", f"attempt({routine}, {sub()})",
+                f"given({arguments})", f"via({routine}, {sub()})",
+                f"via({rng.choice(self.helpers)}, {sub()})",
                 f"{self.object()}.m({arguments})"])
         if x < .98:
             return rng.choice([f"({self.object()}.p)",
@@ -176,7 +185,23 @@ class Generator:
                 f"give {self.object()} {rng.choice(['', '~'])}lit;\n"])
         if x < .49:
             return f'print {self.expression(2)}, " ";\n'
+        if x < .52:
+            # The same call again, with something done in between.
+            call = f"{rng.choice(self.helpers)}({self.leaf()}, {self.leaf()})"
+            between = rng.choice([
+                "", f"{rng.choice(GLOBALS)}++;", f"arr-->({self.leaf()} & 15) = {self.leaf()};",
+                f"print {rng.choice(self.helpers)}({self.leaf()}, 4);",
+                f"{rng.choice(self.routines)}({self.leaf()});"])
+            return (f"{self.variable()} = {call}; {between} "
+                    f"{self.variable()} = {self.leaf()} - {call};\n")
         if x < .53:
+            # A call which finds its arguments on the VM stack.
+            helper = rng.choice(self.helpers)
+            n, x = rng.sample(LOCALS, 2)
+            push = lambda: f"@push {self.leaf()}; @push {self.leaf()}; "
+            return (f"{n} = 2; {push()}@call {helper} {n} {x};\n"
+                    f"{push()}@call {helper} {n} {self.variable()};\n")
+        if x < .57:
             self.labels += 1
             return rng.choice(ASSEMBLY).format(
                 *(self.variable() for _ in range(4)),
@@ -213,11 +238,37 @@ class Generator:
         return f"if ({self.condition(1)}) return {self.expression(2)};\n"
 
 
+def helper(rng, k, helpers):
+    """A small routine, which may well be put in place of the calls to it."""
+    e = Generator(rng, ["sum"], helpers)
+    e.leaf = lambda: rng.choice(["a", "a", "b", "b", "g1", "g3", rng.choice(CONSTANTS)])
+    e.calls = rng.choice([4, 5, 6])     # so two calls at most
+    return f"[ e{k} a b; " + rng.choice([
+        lambda: f"return {e.expression(1)};",
+        lambda: f"return {e.expression(2)};",
+        lambda: f"if ({e.condition(1)}) return {e.expression(1)}; return {e.expression(1)};",
+        lambda: f"g2 = {e.expression(1)}; return {e.expression(1)};",
+        lambda: f"b = b & 7; while (a > 0 && b-- > 0) a = a - 3; return {e.expression(1)};",
+        lambda: f"arr-->(a & 15) = {e.expression(1)}; return b;",
+        lambda: f'print {e.expression(1)}, ";"; return a;',
+        lambda: f"@random 1 b; return a + {e.expression(1)};",
+        lambda: f"if (token && a == 77) @throw b token; return {e.expression(1)};",
+        lambda: f"a = {e.expression(1)}; b = {e.expression(1)};",
+    ])() + " ];\n"
+
+
 def program(seed):
     rng = random.Random(seed)
     text = PRELUDE
+    helpers = ["h0", "h1", "h2"]
+    for k in range(rng.randrange(6)):
+        text += helper(rng, k, helpers)
+        helpers.append(f"e{k}")
+    # Routines which only call later ones are compiled otherwise than those
+    # which call each other in a circle.
+    in_order = rng.random() < .6
     for k in range(4):
-        g = Generator(rng)
+        g = Generator(rng, ROUTINES[k + 1:] or ["sum"] if in_order else ROUTINES, helpers)
         body = "".join(g.statement(3) for _ in range(rng.randrange(3, 9)))
         text += (f"[ f{k} a b c d e f i1 i2; i1=0; i2=0;\n"
                  f"if (fuel <= 0) return a; fuel--;\n{body}"

@@ -99,6 +99,25 @@ Global coal_g = 0;
     return coal_g - v;
 ];
 
+Global opt_late;
+
+! What is computed in the loop is only used to compute it again, in 16 bits.
+[ Opt_UnusedNarrow x e i;
+    e = -(x == 0);
+    for (i=0 : i<3 : i++) { e = (e & $ffff) / 21; @sexb e e; }
+    return x;
+];
+
+! Only after the switch is resolved does it show that the last value is known.
+[ Opt_LateConstant c f d;
+    switch ((c > f) & 7) {
+        0,1: opt_late = 255;
+        4 to 6: f = d;
+    }
+    opt_late = (opt_late & (opt_late - 1)) == 0;
+    return opt_late;
+];
+
 [ Main win dummy;
     @setiosys 2 0;
     @copy 0 sp;
@@ -134,5 +153,7 @@ Global coal_g = 0;
           Opt_SwitchShared(99), " ",
           Opt_GlobalCoalesce(4), " ",
           Opt_GlobalCoalesce(-13), " ",
-          Opt_CoalesceClobber(10), "^done.^";
+          Opt_CoalesceClobber(10), " ",
+          Opt_UnusedNarrow(6), " ",
+          Opt_LateConstant(6, 3), "^done.^";
 ];

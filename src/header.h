@@ -2035,9 +2035,10 @@ extern int32 glulx_opcode_code(int32 internal_number);
 extern char *llvm_current_routine_name(void);
 /* Deferred lowering: at routine end the finished direct IR is retained
    (returning a handle >= 0, or -1 if there is no direct IR to retain);
-   at end of pass the retained function for a handle is lowered through
-   the normal pipeline. */
-extern int   llvm_retain_direct_routine(int routine_symbol);
+   at end of pass all of them are optimized together, and then lowered one at
+   a time. */
+extern int   llvm_retain_direct_routine(void);
+extern void  llvm_optimize_retained_routines(const int *symbol_map);
 extern int   llvm_lower_retained_routine(int handle);
 extern void  llvm_direct_routine_begin(const char *name, int local_count,
                  int embedded_flag, int stack_arguments);
@@ -2731,6 +2732,7 @@ extern assembly_operand veneer_routine(int code);
 extern char *veneer_routine_name(int code);
 extern void compile_veneer(void);
 extern void veneer_backpatch_addresses(void);
+extern int  veneer_routine_symbol(int i);
 extern void grammar_backpatch_routines(void);
 
 /* ------------------------------------------------------------------------- */

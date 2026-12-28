@@ -273,8 +273,9 @@
     return r;    ! 1 when v == 5
 ];
 
+Global sums;     ! so that two calls with the same arguments cannot be merged
 [ Sum300 _vararg_count total v;
-    total = 0;
+    total = 0; sums++;
     while (_vararg_count > 0) {
         @pull v; total = total + v; _vararg_count--;
     }

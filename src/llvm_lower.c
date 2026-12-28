@@ -30,6 +30,7 @@
 #include "llvm_codegen.h"
 
 #include <llvm-c/Core.h>
+#include <llvm-c/DebugInfo.h>
 
 /* The most local slots a lowered routine may use: the format ceiling,
    not an implementation choice. A Glulx local-variable operand addresses
@@ -528,10 +529,10 @@ static int opaque_uses_stack(LLVMValueRef call, const opaque *o)
     }
 }
 
-/* The effects of calling a function on RAM and the i6 variables, according to
-   its "memory" attribute: a Ref (1) and a Mod (2) bit for each of several
+/* The effects of a call on RAM and the i6 variables, according to the "memory"
+   attribute of the call itself (see llvm_calls.c) or of the function: a Ref (1) and a Mod (2) bit for each of several
    kinds of memory. The second kind is memory inaccessible to the program. */
-static int call_effects(LLVMValueRef fn, const char *name)
+static int call_effects(LLVMValueRef call, const char *name)
 {
     static unsigned kind;
     LLVMAttributeRef attr;
@@ -539,7 +540,10 @@ static int call_effects(LLVMValueRef fn, const char *name)
     int fx = 0;
     if (name_has_prefix(name, "llvm.")) return 0;
     if (!kind) kind = LLVMGetEnumAttributeKindForName("memory", 6);
-    attr = LLVMGetEnumAttributeAtIndex(fn, LLVMAttributeFunctionIndex, kind);
+    attr = LLVMGetCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex, kind);
+    if (!attr)
+        attr = LLVMGetEnumAttributeAtIndex(LLVMGetCalledValue(call),
+            LLVMAttributeFunctionIndex, kind);
     if (!attr) return FX_READ | FX_WRITE;
     bits = LLVMGetEnumAttributeValue(attr) & ~(uint64_t)0x0C;
     for (; bits; bits >>= 2) {
@@ -717,7 +721,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMCall:
         {   const char *name = called_fn_name(in);
             if (!name) { lfail("indirect call"); return; }
-            vi->effects = call_effects(LLVMGetCalledValue(in), name);
+            vi->effects = call_effects(in, name);
 
             if (strcmp(name, "i6.sym") == 0)
                 return;  /* becomes a marked constant operand at each use */
@@ -2989,6 +2993,17 @@ static void plan_routine(void)
     assign_slots();
 }
 
+/* The sequence point an instruction belongs to. What came from another routine
+   belongs to that of the call to it. */
+static int source_point_of(LLVMValueRef in)
+{
+    LLVMMetadataRef outer, at = LLVMInstructionGetDebugLoc(in);
+    if (!at) return 0;
+    while ((outer = LLVMDILocationGetInlinedAt(at)) != NULL)
+        at = outer;
+    return (int)LLVMDILocationGetLine(at);
+}
+
 /* Phase B: build a self-contained product, changing no assembler state. */
 static void emit_routine(void)
 {
@@ -3006,7 +3021,7 @@ static void emit_routine(void)
             gen_label(blkinfo[b].label);
         for (p = blkinfo[b].first; p <= blkinfo[b].last && !lower_failed; p++) {
             cur_source_point = debugfile_switch
-                ? (int)LLVMGetDebugLocLine(vals[p].v) : 0;
+                ? source_point_of(vals[p].v) : 0;
             if (p == blkinfo[b].last)
                 emit_terminator(vals[p].v, blkinfo[b].bb,
                     i + 1 < n ? blkinfo[order[i + 1]].bb : NULL);

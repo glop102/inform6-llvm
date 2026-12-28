@@ -72,18 +72,14 @@ Applies to every item below.
 
 ## The two performance limits
 
-1. **The optimization horizon is one routine.** Every source-level call
-   lowers to an opaque `i6.callf*` with unknown effects — a full barrier for
-   globals and RAM, forced by Glulx semantics as long as the callee is
-   invisible. GVN and LICM stop dead at every call, and IF code is
-   call-dense.
+1. **Most calls are still barriers.** What a routine does is known to its
+   callers only as "reads memory", "writes memory" and "uses the random number
+   generator", and most routines of a game do the first two, somewhere below.
+   GVN and LICM stop at every such call, and IF code is call-dense.
 2. **The effect ladder over-serializes.** Pure covers float math; readonly
    covers `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers
-   RNG; *everything else* is a full barrier — all calls, all stream/glk
+   RNG; *everything else* is a full barrier — indirect calls, all stream/glk
    output, `astore*`, stack ops, verbatims.
-
-Correctness hardening and a real target cost model come before interprocedural
-work, which is neither safe nor measurable until they exist.
 
 ---
 
@@ -128,8 +124,8 @@ behavior would be LLVM UB (division, oversized shifts). That policy is sound
 but incomplete as a contract: the lowerer accepts `undef` and `poison` as zero and
 picks a fixed edge for poison conditions, and legalization drops `freeze`. That
 is safe only if no optimized poison can represent behavior Glulx defines.
-Module passes and inlining make the assumption much harder to audit, so settle
-it before either.
+Inlining makes the assumption harder to audit, as a value can now come from
+another routine.
 
 - Direct IR construction must avoid introducing UB for all defined Glulx
   executions.
@@ -250,60 +246,36 @@ freely because of likely program behavior.
   does not narrow its behavior enough to buy the optimization. A useful
   refinement needs a narrower modeled VM memory class, or another sound
   no-callback distinction.
-- Most of this limit dissolves via items 6–8 instead: a visible callee's
-  effects can be inferred rather than assumed.
+- Each of these helps twice: the effects of a routine are those of what is in it,
+  so its callers gain as well (see item 6).
 
-## 6. Real IR calls, without inlining
+## 6. More from calls
 
-Devirtualize `i6.callf*(i6.sym)` sites whose callee is a known routine marker
-into real IR calls between module functions. Do this as its own step, with
-inlining still off, because the architecture cannot yet lower a *surviving*
-real call — the lowerer accepts known intrinsics and `i6.*` helpers and rejects
-any other function call.
+`src/llvm_calls.c` puts small routines in place of calls to them, and marks other
+calls with their effects. What it does not do yet:
 
-Prerequisites, all of which must be designed before devirtualization lands:
+- **Finer effects.** Say which globals a routine touches, not just that it touches
+  memory. Most calls would then stop being barriers for most globals.
+- **Decide for each call, not each routine.** A larger routine can be worth
+  putting in where constant arguments make most of it vanish, as with property
+  access by the veneer when the property is known to be common. A routine with
+  only one call to it costs nothing to put in, once it can be left out itself.
+- **Leave out routines which nothing refers to any more** after inlining. The
+  address of a routine can also be in data, so this has to go by the references
+  that are backpatched, not by the calls. Dead-routine tracking in `src/symbols.c`
+  is based on the source, and does not know.
+- **Drop calls whose result is unused** if the routine has no effect. LLVM needs to
+  know that it returns; one with a loop, or which may fault, does not qualify.
+- **Pass on constant arguments** when all calls to a routine give the same.
+- **Routines which call themselves** get nothing put into them. That could be
+  allowed where the frame does not get larger, which only the lowerer can tell.
+- **Use a cost model** (item 3) rather than a limit on the number of instructions:
+  call and frame savings against code growth and slot pressure.
 
-- Stable routine-symbol-to-function identity. LLVM names are uniquified source
-  names, while retained units separately carry `routine_symbol`.
-- Argument adaptation mirroring Glulx semantics: missing arguments zero-fill,
-  extras are dropped.
-- Explicit `Replace` semantics and deferred address mapping.
-- A policy for C0 stack-argument routines, whose dynamic arguments stay on the
-  real VM stack.
-- Lowering or revirtualization of non-inlined direct calls.
-- A module lifecycle that does not delete each callee before its callers are
-  processed. Functions are currently optimized, lowered, and deleted one at a
-  time; the shared module is storage today, not an optimization unit.
+A routine which the interpreter may be told to do itself (`@accelfunc`) must stay
+a call. So must one with arguments on the VM stack, or which uses its own frame.
 
-Separate recursion and address-taken status from call-site identity: a proven
-direct recursive call can stay a real call but be excluded from inlining, and a
-routine being address-taken elsewhere does not make an independently resolved
-direct call site indirect. `Replace` and C0 are the stronger initial
-exclusions.
-
-## 7. A deliberate module pipeline with effect inference
-
-Real IR calls do **not** by themselves gain inferred effects — the current
-pipeline is per-function and textual, with no inference mechanism. Add module
-passes with the inliner still disabled, include an appropriate effect
-inference, and verify and legalize every function before any output. Bottom-up
-inference shrinks barriers even at call sites that are never inlined.
-
-## 8. Controlled inlining
-
-Only now. Inlining a callee dissolves its barrier as a side effect — LLVM sees
-the actual global accesses instead of assuming a full clobber — so limits 1 and
-2 partially collapse into each other here.
-
-- Gate on a cost model in Glulx terms, **not** LLVM's native-target heuristics:
-  final opcode classes, call/frame savings, code growth, slot pressure, and
-  operand-width changes, i.e. the post-encoder costs from item 3.
-- Rank candidates by measured dynamic attribution — calls times per-call
-  overhead — starting with the small hot veneer helpers the benchmarks already
-  attribute.
-- Do not hand-roll profitability rules without a measured cost model.
-
-## 9. A frontend semantic boundary
+## 7. A frontend semantic boundary
 
 Long-term, and the reason several items above are expensive. The streaming
 parser is not itself a defect and rewriting the frontend into an AST compiler
@@ -329,7 +301,7 @@ whole-routine AST:
 - Expression-tree consumption is explicit in the API.
 - LLVM generation consumes those decisions without driving the parser.
 
-## 10. Corpus and benchmark expansion
+## 8. Corpus and benchmark expansion
 
 New benchmarks belong in the `if6-bench` repository.
 
@@ -339,23 +311,11 @@ New benchmarks belong in the `if6-bench` repository.
 explicit lock-file events, and there is no "new story files must be `git
 add`ed before nix sees them" footgun.
 
-**Free first step.** Estimate the inlining ceiling from data already collected:
-`if6-bench` reports per-routine instruction and call counts, and each
-call pair costs two dispatches (`call*` + `return`) that inlining deletes
-outright. Sum over the small hot leaves. Caveats when reading it: it counts only
-the call/return pair, so argument-setup savings and barrier-dissolution wins
-land on top, while interpreter frame teardown is not a counted dispatch at all
-(wall-clock gain may exceed the dispatch estimate); instructions per call is a
-proxy for "small helper" that conflates a small body with a loopy body
-averaging cheap, so real candidate selection needs emitted size per routine;
-and recursive and C0 routines are not candidates.
-
 **Call-overhead rulers.** Recursive Fibonacci, Towers of Hanoi, Takeuchi (tak),
 Ackermann. These calibrate the per-call dispatch constant precisely. Deep
 recursion cannot be flattened, so treat them as rulers, not win predictions.
 
-**Helper-pattern kernels** — the realistic inlining shape, and the regression
-gates once an inliner exists:
+**Helper-pattern kernels** — the realistic inlining shape:
 
 - Quicksort with `swap()`/`compare()` helpers: tiny leaf helpers called
   O(n log n) times; also a slot-pressure test after inlining.
@@ -382,7 +342,7 @@ coverage, story size, static instructions, and dynamic instructions.
 **Consider typed memory and fuller Glk modeling only after** corpus validation
 shows the additional optimization scope is worthwhile.
 
-## 11. Infrastructure and smaller items
+## 9. Infrastructure and smaller items
 
 - **Linux CI** which builds the compiler and runs all the tests.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
@@ -415,6 +375,7 @@ shows the additional optimization scope is worthwhile.
 | Symbolic stack and real-stack escalation | `src/llvm_codegen.c` |
 | Inline-assembly translation | `src/llvm_codegen.c` |
 | Pass pipeline, retain/defer | `src/llvm_codegen.c` |
+| Order of optimization, inlining, effects of routines | `src/llvm_calls.c` |
 | Lowerer classify/validate (the shape contract) | `src/llvm_lower.c` |
 | Value placement, conditions, block layout, emission | `src/llvm_lower.c` |
 | Expression-tree rejects and expression diagnostics | `src/expressc.c` |

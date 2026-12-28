@@ -111,13 +111,13 @@ writeShellApplication {
         # (allstackdepth = 148); direct lowering legitimately changes
         # frame layouts, so the token sub-checks join jumpabs in the
         # out-of-contract set. Every catch VALUE check must still pass.
+        # Where a jumpabs leads is undefined, so that one may pass by chance.
         bad=$(grep -a 'FAIL' "$direct_log" \
             | grep -av 'jumpabs test=' | grep -av 'token=' || true)
-        fail_count=$(grep -ac 'FAIL' "$direct_log" || true)
         jumpabs_count=$(grep -ac 'jumpabs test=.*FAIL' "$direct_log" || true)
         token_count=$(grep -ac 'token=.*FAIL' "$direct_log" || true)
-        if [ -n "$bad" ] || [ "$fail_count" -ne 11 ] || \
-           [ "$jumpabs_count" -ne 1 ] || [ "$token_count" -ne 10 ]; then
+        if [ -n "$bad" ] || [ "$jumpabs_count" -gt 1 ] || \
+           [ "$token_count" -ne 10 ]; then
             echo "FAIL  glulxercise (direct build failure set changed)"
             if [ -n "$bad" ]; then
                 while IFS= read -r line; do printf '      %s\n' "$line"; done <<<"$bad"
