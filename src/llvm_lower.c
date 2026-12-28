@@ -81,6 +81,7 @@ static int   lower_failed;
 static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
 
+static int cur_source_point; /* source position of the IR being emitted     */
 static int n_emitted;        /* instructions emitted for this routine       */
 static llvm_lowered_routine lowered;
 
@@ -1066,6 +1067,7 @@ static void genop_full(int internal_number, int count,
     event->custom_code = custom_code;
     event->custom_flags = custom_flags;
     event->custom_no = count;
+    event->source_point = cur_source_point;
     n_emitted++;
     last_emit_noreturn =
         ((custom_valid ? custom_flags : glulx_opcode_flags(internal_number))
@@ -1886,6 +1888,8 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
             gen_label(blkinfo[i].label);
         for (in = LLVMGetFirstInstruction(bb); in && !lower_failed;
              in = LLVMGetNextInstruction(in)) {
+            cur_source_point = debugfile_switch
+                ? (int)LLVMGetDebugLocLine(in) : 0;
             if (in == LLVMGetBasicBlockTerminator(bb))
                 emit_terminator(in, bb, next_bb);
             else

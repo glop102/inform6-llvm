@@ -925,6 +925,7 @@ typedef struct llvm_lowered_event_s {
     int32 custom_code;
     int custom_flags;
     int custom_no;
+    int source_point;       /* as returned by asm_parser_take_sequence_point */
 } llvm_lowered_event;
 
 typedef struct llvm_lowered_routine_s {
@@ -2157,8 +2158,6 @@ extern int alloc_label(void);
 extern int32 assemble_routine_header(int debug_flag,
     char *name, int embedded_flag, int the_symbol);
 extern void assemble_routine_end(int embedded_flag, debug_locations locations);
-extern int  deferred_lowering_active(void);
-extern int  deferred_lowering_latch_conflict(void);
 extern void defer_replace_original(int rep_symbol);
 extern void emit_deferred_routines(void);
 
@@ -2353,6 +2352,8 @@ extern void debug_file_print_base_64_single(uchar first);
 
 extern void write_debug_location(debug_location location);
 extern void write_debug_locations(debug_locations locations);
+extern void begin_debug_capture(void);
+extern char *end_debug_capture(void);
 extern void write_debug_optional_identifier(int32 symbol_index);
 extern void write_debug_symbol_optional_backpatch(int32 symbol_index);
 extern void write_debug_object_backpatch(int32 object_number);
@@ -2612,9 +2613,10 @@ extern void issue_debug_symbol_warnings(void);
 extern void add_config_symbol_definition(char *symbol, int32 value);
 extern void add_symbol_replacement_mapping(int original, int renamed);
 extern int find_symbol_replacement(int *value);
-extern void df_note_function_start(char *name, uint32 address, 
-    int embedded_flag, brief_location source_line);
-extern void df_note_function_end(uint32 endaddress);
+extern void *df_note_function_start(char *name, int embedded_flag,
+    brief_location source_line);
+extern void df_note_function_end(void);
+extern void df_note_function_code(void *record, uint32 address, uint32 length);
 extern void df_note_function_symbol(int symbol);
 extern void locate_dead_functions(void);
 extern uint32 df_stripped_address_for_address(uint32);

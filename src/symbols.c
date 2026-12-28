@@ -1027,6 +1027,8 @@ struct df_function_struct {
     char *name; /* borrowed reference, generally to the symbs[] table */
     brief_location source_line; /* copied from routine_starts_line */
     int sysfile; /* does this occur in a system file? */
+    int index; /* position in forward functions order */
+    /* Known only once the function's code has been emitted: */
     uint32 address; /* function offset in code_area (not the final address) */
     uint32 newaddress; /* function offset after stripping */
     uint32 length;
@@ -1040,7 +1042,7 @@ struct df_function_struct {
 };
 
 struct df_reference_struct {
-    uint32 address; /* function offset in code_area (not the final address) */
+    df_function_t *func; /* the function making the reference */
     int symbol; /* index in symbols array */
 
     df_reference_t *refsnext; /* in the function's refs chain */
@@ -1078,12 +1080,9 @@ static int df_functions_sorted_count;
    track_unused_routines is set.) */
 static df_reference_t **df_symbol_map;
 
-/* Globals used while a function is being compiled. When a function
-   *isn't* being compiled, df_current_function_addr will be DF_NOT_IN_FUNCTION
-   and df_current_function will refer to the global namespace record. */
+/* The function being compiled, or the global namespace record when no
+   function is. */
 static df_function_t *df_current_function;
-static char *df_current_function_name;
-static uint32 df_current_function_addr;
 
 /* Size totals for compiled code. These are only meaningful if
    track_unused_routines is true. (If we're only doing WARN_UNUSED_ROUTINES,
@@ -1092,14 +1091,22 @@ static uint32 df_current_function_addr;
 uint32 df_total_size_before_stripping;
 uint32 df_total_size_after_stripping;
 
+static void df_enter_address(df_function_t *func, uint32 address)
+{
+    int bucket = address % DF_FUNCTION_HASH_BUCKETS;
+    func->address = address;
+    func->next = df_functions[bucket];
+    df_functions[bucket] = func;
+}
+
 /* When we begin compiling a function, call this to note that fact.
    Any symbol referenced from now on will be associated with the function.
+   Returns the function's record, to be passed to df_note_function_code().
 */
-extern void df_note_function_start(char *name, uint32 address, 
-    int embedded_flag, brief_location source_line)
+extern void *df_note_function_start(char *name, int embedded_flag,
+    brief_location source_line)
 {
     df_function_t *func;
-    int bucket;
 
     if (df_tables_closed)
         error("Internal error in stripping: Tried to start a new function after tables were closed.");
@@ -1107,46 +1114,40 @@ extern void df_note_function_start(char *name, uint32 address,
     /* We retain the name only for debugging output. Note that embedded
        functions all show up as "<embedded>" -- their "obj.prop" name
        never gets stored in permanent memory. */
-    df_current_function_name = name;
-    df_current_function_addr = address;
-
     func = my_malloc(sizeof(df_function_t), "df function entry");
     memset(func, 0, sizeof(df_function_t));
     func->name = name;
-    func->address = address;
     func->source_line = source_line;
-    func->sysfile = (address == DF_NOT_IN_FUNCTION || is_systemfile());
+    func->sysfile = is_systemfile();
     /* An embedded function is stored in an object property, so we
        consider it to be used a priori. */
     if (embedded_flag)
         func->usage |= DF_USAGE_EMBEDDED;
 
-    if (!df_functions_head) {
-        df_functions_head = func;
-        df_functions_tail = func;
-    }
-    else {
-        df_functions_tail->funcnext = func;
-        df_functions_tail = func;
-    }
-
-    bucket = address % DF_FUNCTION_HASH_BUCKETS;
-    func->next = df_functions[bucket];
-    df_functions[bucket] = func;
+    func->index = df_functions_tail->index + 1;
+    df_functions_tail->funcnext = func;
+    df_functions_tail = func;
 
     df_current_function = func;
+    return func;
 }
 
 /* When we're done compiling a function, call this. Any symbol referenced
    from now on will be associated with the global namespace.
 */
-extern void df_note_function_end(uint32 endaddress)
+extern void df_note_function_end(void)
 {
-    df_current_function->length = endaddress - df_current_function->address;
-
-    df_current_function_name = NULL;
-    df_current_function_addr = DF_NOT_IN_FUNCTION;
     df_current_function = df_functions_head; /* the global namespace */
+}
+
+/* Record where a function's code was put. Functions must be emitted in the
+   order they were compiled.
+*/
+extern void df_note_function_code(void *record, uint32 address, uint32 length)
+{
+    df_function_t *func = record;
+    func->length = length;
+    df_enter_address(func, address);
 }
 
 /* Find the function record for a given address. (Addresses are offsets
@@ -1191,29 +1192,21 @@ extern void df_note_function_symbol(int symbol)
     if (symtype == CONSTANT_T && !(symbols[symbol].flags & UNKNOWN_SFLAG))
         return;
 
-    bucket = (df_current_function_addr ^ (uint32)symbol) % DF_SYMBOL_HASH_BUCKETS;
+    bucket = ((uint32)df_current_function->index * 31 + (uint32)symbol)
+        % DF_SYMBOL_HASH_BUCKETS;
     for (ent = df_symbol_map[bucket]; ent; ent = ent->next) {
-        if (ent->address == df_current_function_addr && ent->symbol == symbol)
+        if (ent->func == df_current_function && ent->symbol == symbol)
             return;
     }
 
     /* Create a new reference entry in df_symbol_map. */
     ent = my_malloc(sizeof(df_reference_t), "df symbol map entry");
-    ent->address = df_current_function_addr;
+    ent->func = df_current_function;
     ent->symbol = symbol;
     ent->next = df_symbol_map[bucket];
     df_symbol_map[bucket] = ent;
 
     /* Add the reference to the function's entry as well. */
-    /* The current function is the most recently added, so it will be
-       at the top of its bucket. That makes this call fast. Unless
-       we're in global scope, in which case it might be slower.
-       (I suppose we could cache the df_function_t pointer of the
-       current function, to speed things up.) */
-    if (!df_current_function || df_current_function_addr != df_current_function->address) {
-        compiler_error("DF: df_current_function does not match current address.");
-        return;
-    }
     ent->refsnext = df_current_function->refs;
     df_current_function->refs = ent;
 }
@@ -1598,15 +1591,17 @@ extern void symbols_allocate_arrays(void)
         df_symbol_map = my_calloc(sizeof(df_reference_t *), DF_SYMBOL_HASH_BUCKETS, "df symbol-map hash table");
 
         df_functions = my_calloc(sizeof(df_function_t *), DF_FUNCTION_HASH_BUCKETS, "df function hash table");
-        df_functions_head = NULL;
-        df_functions_tail = NULL;
-
         df_functions_sorted = NULL;
         df_functions_sorted_count = 0;
 
-        df_note_function_start("<global namespace>", DF_NOT_IN_FUNCTION, FALSE, blank_brief_location);
-        df_note_function_end(DF_NOT_IN_FUNCTION);
-        /* Now df_current_function is df_functions_head. */
+        df_functions_head = my_malloc(sizeof(df_function_t), "df function entry");
+        memset(df_functions_head, 0, sizeof(df_function_t));
+        df_functions_head->name = "<global namespace>";
+        df_functions_head->source_line = blank_brief_location;
+        df_functions_head->sysfile = TRUE;
+        df_enter_address(df_functions_head, DF_NOT_IN_FUNCTION);
+        df_functions_tail = df_functions_head;
+        df_current_function = df_functions_head;
     }
 
     init_symbol_banks();

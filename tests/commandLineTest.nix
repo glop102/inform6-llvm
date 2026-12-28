@@ -1,5 +1,5 @@
 { lib, runCommand, writeShellApplication, coreutils, diffutils, gnugrep
-, libxml2
+, glulxe, python3
 , inform6-llvm, inform6-upstream }:
 
 let
@@ -10,40 +10,50 @@ let
   '';
   debugUpstream = mkDebug "debug-file-upstream.dbg" inform6-upstream;
   debugFork = mkDebug "debug-file-fork.dbg" inform6-llvm;
+
+  mkStripped = name: compiler: runCommand name { } ''
+    mkdir "$out"
+    ${lib.getExe compiler} -G '$OMIT_UNUSED_ROUTINES=1' \
+      '$WARN_UNUSED_ROUTINES=1' ${../stories/unused-routines.inf} \
+      "$out/story.ulx" >"$out/compile.log"
+  '';
+  strippedUpstream = mkStripped "unused-routines-upstream" inform6-upstream;
+  strippedFork = mkStripped "unused-routines-fork" inform6-llvm;
 in
 writeShellApplication {
   name = "inform6-llvm-test-command-line";
-  runtimeInputs = [ coreutils diffutils gnugrep libxml2 inform6-llvm ];
+  runtimeInputs = [ coreutils diffutils gnugrep glulxe python3 inform6-llvm ];
   text = ''
     work=$(mktemp -d "''${TMPDIR:-/tmp}/inform6-command-line.XXXXXX")
     trap 'rm -rf "$work"' EXIT HUP INT TERM
     fail=0
 
-    extract_sequence_points() {
-        local debug_file=$1 output=$2 count i xpath value
-        count=$(xmllint --xpath 'count(//sequence-point)' "$debug_file")
-        : >"$output"
-        for ((i=1; i<=count; i++)); do
-            xpath="concat(normalize-space(string((//sequence-point)[$i]/ancestor::routine[1]/identifier)), '|', normalize-space(string((//sequence-point)[$i]/address)), '|', string((//sequence-point)[$i]/source-code-location/file-index), '|', string((//sequence-point)[$i]/source-code-location/file-position), '|', string((//sequence-point)[$i]/source-code-location/line), '|', string((//sequence-point)[$i]/source-code-location/character))"
-            value=$(xmllint --xpath "$xpath" "$debug_file")
-            printf '%s\n' "$value" >>"$output"
-        done
-    }
-
-    # Compare against a pinned-upstream compile of the same fixture instead of
-    # checked-in golden values, so an upstream bump or fixture edit re-derives
-    # both sides. The extraction must be non-empty, or a debug-format change
-    # could blank both sides and pass.
-    extract_sequence_points ${debugUpstream} "$work/upstream.tsv"
-    extract_sequence_points ${debugFork} "$work/fork.tsv"
-    if ! [ -s "$work/upstream.tsv" ]; then
-        echo "FAIL  debug-file (no sequence points in upstream's debug file)"
+    if python3 ${./compareDebugFiles.py} ${debugUpstream} ${debugFork}; then
+        echo "ok    debug-file"
+    else
+        echo "FAIL  debug-file (differs from upstream's)"
         fail=1
-    elif ! diff "$work/upstream.tsv" "$work/fork.tsv"; then
-        echo "FAIL  debug-file (sequence-point locations differ from upstream)"
+    fi
+
+    # Dead-routine stripping: the same routines go as in upstream, and the
+    # rest still find each other.
+    if ! diff <(grep unused ${strippedUpstream}/compile.log) \
+              <(grep unused ${strippedFork}/compile.log); then
+        echo "FAIL  unused-routines (warnings differ from upstream's)"
+        fail=1
+    elif ! grep -q 'Routine "Dead" unused and omitted' \
+            ${strippedFork}/compile.log; then
+        echo "FAIL  unused-routines (nothing was omitted)"
+        fail=1
+    elif ! timeout 30 glulxe ${strippedUpstream}/story.ulx </dev/null \
+                >"$work/upstream.log" 2>&1 \
+         || ! timeout 30 glulxe ${strippedFork}/story.ulx </dev/null \
+                >"$work/fork.log" 2>&1 \
+         || ! cmp "$work/upstream.log" "$work/fork.log"; then
+        echo "FAIL  unused-routines (stripped story behaves differently)"
         fail=1
     else
-        echo "ok    debug-file"
+        echo "ok    unused-routines"
     fi
 
     # Glulx is the only target: -G changes nothing, a Z-machine version is an

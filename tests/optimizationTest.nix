@@ -14,12 +14,6 @@ let
     ${lib.getExe inform6-llvm} -G \
       ${../stories/jumpabs-warning.inf} jumpabs.ulx >"$out" 2>&1
   '';
-  jumpabsDebugFileLog = runCommand "jumpabs-warning-debug-file.compile.log" { } ''
-    work=$(mktemp -d)
-    cd "$work"
-    ${lib.getExe inform6-llvm} -G -k \
-      ${../stories/jumpabs-warning.inf} jumpabs.ulx >"$out" 2>&1
-  '';
   classic = compiledStories.classic.optimization-regressions;
   direct = compiledStories.direct.optimization-regressions;
   faultClassic = compiledStories.classic.faulting-read;
@@ -38,11 +32,6 @@ writeShellApplication {
         echo "FAIL  optimization (missing or duplicate jumpabs warning)"
         fail=1
     fi
-    if grep -aqF "$jumpabs_warning" ${jumpabsDebugFileLog}; then
-        echo "FAIL  optimization (jumpabs warning emitted without optimization)"
-        fail=1
-    fi
-
     if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' ${compileLog}; then
         echo "FAIL  optimization (a routine did not use the LLVM backend)"
         fail=1

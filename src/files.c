@@ -12,6 +12,8 @@
 /*                                                                           */
 /* ------------------------------------------------------------------------- */
 
+#define _POSIX_C_SOURCE 200809L         /* for open_memstream()             */
+
 #include "header.h"
 
 int total_files;                        /* Number of files so far, including 
@@ -1025,6 +1027,27 @@ static void open_debug_file(void)
     if (Debug_fp==NULL)
        fatalerror_named("Couldn't open debugging information file",
            Debugging_Name);
+}
+
+/* Between these calls, debugging output is collected into a string (which
+   the caller must free) rather than written to the file. Nothing which is
+   backpatched may be written meanwhile. */
+static FILE *Captured_debug_fp;
+static char *debug_capture_text;
+static size_t debug_capture_size;
+
+extern void begin_debug_capture(void)
+{   Captured_debug_fp = Debug_fp;
+    Debug_fp = open_memstream(&debug_capture_text, &debug_capture_size);
+    if (Debug_fp == NULL)
+        fatalerror("Out of memory collecting debugging information");
+}
+
+extern char *end_debug_capture(void)
+{   if (fclose(Debug_fp))
+        fatalerror("Out of memory collecting debugging information");
+    Debug_fp = Captured_debug_fp;
+    return debug_capture_text;
 }
 
 extern void nullify_debug_file_position(maybe_file_position *position) {

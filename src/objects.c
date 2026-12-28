@@ -899,11 +899,10 @@ the names \"%s\" and \"%s\" actually refer to the same property",
                 sprintf(embedded_function_name.data, "%s%s%s", prefix, sep, sym);
 
                 INITAOT(&AO, CONSTANT_OT);
-                if (deferred_lowering_active()) {
-                    /* This anonymous embedded routine has no symbol, so under
-                       deferred lowering mint one (from the mangled name we
-                       already built) and reference it through SYMBOL_MV, so
-                       its address is assigned at end of pass like any routine.
+                {   /* This anonymous embedded routine has no symbol, so mint
+                       one (from the mangled name we already built) and
+                       reference it through SYMBOL_MV, so its address is
+                       assigned at end of pass like any routine.
                        AUTOGEN_SFLAG marks it compiler-synthesized and keeps
                        it out of unused-symbol warnings; the symbol persists
                        in the table for the rest of the compile. */
@@ -933,12 +932,6 @@ the names \"%s\" and \"%s\" actually refer to the same property",
                     AO.value = es;
                     AO.marker = SYMBOL_MV;
                     AO.symindex = es;
-                }
-                else {
-                    /* parse_routine() releases lexer text! */
-                    AO.value = parse_routine(NULL, TRUE,
-                        embedded_function_name.data, FALSE, -1);
-                    AO.marker = IROUTINE_MV;
                 }
 
                 directives.enabled = FALSE;

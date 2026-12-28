@@ -853,8 +853,7 @@ static int grammar_line(int verbnum, int allmeta, int line)
         grammar_lines[mark++] = bytecode;
         /* A baked routine address here is a placeholder under
            deferred lowering; record it for later rewrite. */
-        if (grammar_pending_routine_sym >= 0
-            && deferred_lowering_active())
+        if (grammar_pending_routine_sym >= 0)
             record_grammar_rfixup(mark, grammar_pending_routine_sym);
         grammar_lines[mark++] = ((wordcode >> 24) & 0xFF);
         grammar_lines[mark++] = ((wordcode >> 16) & 0xFF);

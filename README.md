@@ -49,8 +49,8 @@ There is no per-routine fallback: a routine that cannot be represented in IR is
 a compile error naming the routine. The known unsupported construct is a custom
 `@"..."` opcode with two store operands.
 
-Debug-file (`-k`) builds bypass LLVM and use the generator inherited from
-upstream: sequence points do not survive instruction reordering.
+Asking for a debugging file (`-k`) does not change the generated code, so what
+the file says about it is approximate; see the limitations below.
 
 ## Architecture
 
@@ -108,11 +108,12 @@ The tests:
   they do upstream, and `@jumpabs` gets its warning.
 - `tests/complianceTest.nix` — mapped classic and direct stories run under
   `glulxe`, requiring identical behavior.
-- `tests/commandLineTest.nix` — debug files match upstream's, and target
-  switches behave as described above.
+- `tests/commandLineTest.nix` — debugging files agree with upstream's as
+  far as optimization allows, unused routines are stripped as in upstream, and
+  target switches behave as described above.
 - `tests/directIrTest.nix` — direct-IR backend coverage, rejects, and limits.
 - `tests/corpusTest.nix` — whole programs compile entirely through LLVM,
-  and debug-file builds bypass it.
+  and `-k` does not change the story file.
 
 Exact expectations live in the test scripts, not here.
 
@@ -171,8 +172,10 @@ first.
 - **Frame layout is out of contract.** Catch tokens and raw code-byte blobs
   that hardcode frame slot offsets observe a layout that lowering
   legitimately changes.
-- **Debug-file builds bypass the pipeline entirely** (sequence points versus
-  instruction reordering).
+- **Debugging files describe optimized code.** A statement's sequence point is
+  missing if optimization removed or merged its instructions, and appears more
+  than once if they were split up. The frame offset given for a local variable
+  is only sure to hold its value on entry to the routine.
 - **Dynamic dispatch count is the primary performance signal, but it is not
   a complete cost model.** Opcode handlers, operand modes, memory behavior,
   Glk work, host branch prediction, and accelerated routines all have

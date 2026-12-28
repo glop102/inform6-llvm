@@ -5,7 +5,7 @@
 /*                                                                           */
 /*   Expression and statement parsing build one LLVM function per routine,   */
 /*   all in a single module shared by the whole compile. When a routine is   */
-/*   processed (at end of pass under deferred lowering), its function is     */
+/*   processed (at end of pass), its function is                             */
 /*   verified, run through LLVM's function passes, legalized into shapes     */
 /*   the lowerer accepts, and handed to llvm_lower.c, which turns it into    */
 /*   buffered Glulx instructions for the classic encoder.                    */
@@ -16,6 +16,7 @@
 
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
+#include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <llvm/Config/llvm-config.h>
@@ -32,6 +33,12 @@
 
 static LLVMContextRef llctx;        /* created lazily, lives all compile     */
 static LLVMModuleRef  llmod;        /* the one module holding every routine  */
+/* For debugging files (-k), instructions carry debug locations whose "line"
+   is a source position number from asm.c. LLVM knows how to maintain those
+   through optimization. They need a dummy compile unit to hang from. */
+static LLVMDIBuilderRef dibuilder;
+static LLVMMetadataRef  difile, difntype;
+
 static FILE *dump_file;             /* diagnostics dump, opened lazily       */
 
 static int no_routines_direct;
@@ -80,6 +87,7 @@ typedef struct routine_unit_s {
     enum direct_state_e state;
     LLVMBuilderRef bld;
     LLVMValueRef   fn;
+    LLVMMetadataRef subprogram;   /* scope of the debug locations, or NULL */
     LLVMValueRef  *locals;
     int            local_count;
     LLVMBasicBlockRef *labels;
@@ -632,6 +640,15 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
         i32t = LLVMInt32TypeInContext(llctx);
         llmod = LLVMModuleCreateWithNameInContext("i6", llctx);
         LLVMSetDataLayout(llmod, "e-p:32:32-i32:32-n32");
+        if (debugfile_switch) {
+            dibuilder = LLVMCreateDIBuilder(llmod);
+            difile = LLVMDIBuilderCreateFile(dibuilder, "i6", 2, "", 0);
+            (void)LLVMDIBuilderCreateCompileUnit(dibuilder,
+                LLVMDWARFSourceLanguageC, difile, "", 0, TRUE, "", 0, 0,
+                "", 0, LLVMDWARFEmissionFull, 0, FALSE, FALSE, "", 0, "", 0);
+            difntype = LLVMDIBuilderCreateSubroutineType(dibuilder, difile,
+                NULL, 0, LLVMDIFlagZero);
+        }
     }
     {   LLVMTypeRef *params = local_count
             ? malloc((size_t)local_count * sizeof(*params)) : NULL;
@@ -650,6 +667,13 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
             fatalerror("Out of memory creating direct LLVM function");
         sprintf(fname, "i6fn.%s", name);
         direct_ru.fn = LLVMAddFunction(llmod, fname, ft);
+        direct_ru.subprogram = NULL;
+        if (dibuilder) {
+            direct_ru.subprogram = LLVMDIBuilderCreateFunction(dibuilder,
+                difile, fname, strlen(fname), "", 0, difile, 0, difntype,
+                TRUE, TRUE, 0, LLVMDIFlagZero, TRUE);
+            LLVMSetSubprogram(direct_ru.fn, direct_ru.subprogram);
+        }
         free(fname);
         free(params);
     }
@@ -733,6 +757,12 @@ static int direct_can_emit(void)
             return FALSE;
         llvm_direct_reject("operation after terminator");
         return FALSE;
+    }
+    {   int point = asm_parser_take_sequence_point();
+        if (point && direct_ru.subprogram)
+            LLVMSetCurrentDebugLocation2(direct_ru.bld,
+                LLVMDIBuilderCreateDebugLocation(llctx, (unsigned)point, 0,
+                    direct_ru.subprogram, NULL));
     }
     return TRUE;
 }
@@ -2168,8 +2198,7 @@ extern int llvm_pipeline_routine(void)
 }
 
 /* --- Deferred lowering ------------------------------------------------- */
-/* Under deferred lowering, a finished routine is not lowered at parse
-   time. Its function stays in the shared module, tracked in a retained
+/* A finished routine is not lowered at parse time. Its function stays in the shared module, tracked in a retained
    array keyed by handle, and the build state resets so the next routine
    builds cleanly. At end of pass asm.c restores each handle and runs the
    normal pipeline. A routine without usable IR retains nothing (-1). */
@@ -2251,6 +2280,11 @@ extern void llvm_codegen_free(void)
     if (dump_file) {
         fclose(dump_file);
         dump_file = NULL;
+    }
+    if (dibuilder) {
+        LLVMDisposeDIBuilder(dibuilder);
+        dibuilder = NULL;
+        difile = difntype = NULL;
     }
     if (llctx) {
         if (llmod) {

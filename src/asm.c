@@ -120,6 +120,12 @@ static sequencepointinfo *sequence_points; /* Allocated to next_sequence_point.
                                               is set.                        */
 static memory_list sequence_points_memlist;
 
+static debug_location *source_points; /* Every sequence point noted by the
+                                         parser in the whole compile, from 1
+                                         to no_sequence_points. Only used
+                                         when debugfile_switch is set.       */
+static memory_list source_points_memlist;
+
 /* ------------------------------------------------------------------------- */
 /*   Label management                                                        */
 /* ------------------------------------------------------------------------- */
@@ -282,19 +288,27 @@ static void mark_label_used(int label)
     labeluse[label] += 1;
 }
 
-/* Parser-visible assembly bookkeeping. While a Glulx routine's IR is being
-   built, llvm_codegen.c is its only writer at source time; the encoder
-   recomputes it from scratch when the lowered routine is replayed. */
+/* If an instruction generated now would start a new statement, return the
+   number of its source position (see source_points[]), otherwise 0. */
 extern int asm_parser_take_sequence_point(void)
 {
     if (veneer_mode)
         sequence_point_follows = FALSE;
     if (!sequence_point_follows)
-        return FALSE;
+        return 0;
     sequence_point_follows = FALSE;
-    return TRUE;
+    no_sequence_points++;
+    if (debugfile_switch)
+    {   ensure_memory_list_available(&source_points_memlist,
+            no_sequence_points+1);
+        source_points[no_sequence_points] = statement_debug_location;
+    }
+    return no_sequence_points;
 }
 
+/* Parser-visible assembly bookkeeping. While a Glulx routine's IR is being
+   built, llvm_codegen.c is its only writer at source time; the encoder
+   recomputes it from scratch when the lowered routine is replayed. */
 extern void asm_parser_note_opcode(int terminates_flow)
 {
     execution_never_reaches_here = (terminates_flow
@@ -801,7 +815,7 @@ typedef struct llvm_event_s
     int label;              /* label number, for label events                */
     int bytes_index;        /* blob index, for byte events                   */
     int exec_state;         /* execution_never_reaches_here at capture time  */
-    int seq_point;          /* sequence_point_follows at capture time        */
+    int source_point;       /* source_points[] number, or 0                  */
     assembly_instruction ai;
     /* Snapshot of the custom @"..." opcode (ai.internal_number == -1).
        The assembler keeps only the most recently parsed custom opcode in
@@ -865,7 +879,8 @@ extern char *llvm_current_routine_name(void)
 {   return current_routine_name.data;
 }
 
-static void llvm_buffer_instruction_event(const assembly_instruction *AI)
+static void llvm_buffer_instruction_event(const assembly_instruction *AI,
+    int source_point)
 {   llvm_event *ev;
     opcodeg opco = internal_number_to_opcode(AI->internal_number);
 
@@ -875,7 +890,7 @@ static void llvm_buffer_instruction_event(const assembly_instruction *AI)
     ev->is_bytes = FALSE;
     ev->label = -1;
     ev->exec_state = execution_never_reaches_here;
-    ev->seq_point = sequence_point_follows;
+    ev->source_point = source_point;
     ev->ai = *AI;
     /* Glulx instructions never use the text field, and token_text is a
        transient buffer; don't keep the pointer around. */
@@ -904,7 +919,7 @@ static void llvm_buffer_label_event(int n)
        UNREACHABLE bit is kept so that labels[].never_reaches comes out
        truthy exactly as it would have in a classic compile. */
     ev->exec_state = execution_never_reaches_here & ~EXECSTATE_ENTIRE;
-    ev->seq_point = FALSE;
+    ev->source_point = 0;
 
 }
 
@@ -989,7 +1004,7 @@ static void llvm_buffer_bytes_event(int32 n)
     ev->label = -1;
     ev->bytes_index = n;
     ev->exec_state = execution_never_reaches_here;
-    ev->seq_point = FALSE;
+    ev->source_point = 0;
 }
 
 /* The parse-visible side effects of assembling one Glulx instruction,
@@ -1003,10 +1018,14 @@ static void note_unencoded_instruction(const assembly_instruction *ai,
         asm_parser_note_branch(ai->operand[ai->operand_count-1].value);
 }
 
+/* The source position which starts at the instruction being replayed, if
+   there is one. */
+static int replay_source_point;
+
 /* Replay the captured routine through the classic encoder, then reset the
    capture state. */
 static void llvm_replay_routine(void)
-{   int i;
+{   int i, last_point = 0;
 
     cur_emit.replaying = TRUE;
 
@@ -1035,7 +1054,11 @@ static void llvm_replay_routine(void)
                 custom_opcode_g.op_rules = ev->custom_op_rules;
                 custom_opcode_g.no = ev->custom_no;
             }
-            sequence_point_follows = ev->seq_point;
+            /* An instruction with no known position (0) is taken to belong
+               with the one before it. */
+            replay_source_point = 0;
+            if (ev->source_point && ev->source_point != last_point)
+                replay_source_point = last_point = ev->source_point;
             assembleg_instruction(&ev->ai);
         }
     }
@@ -1057,12 +1080,12 @@ static void llvm_replay_routine(void)
 static void llvm_buffer_reset(void)
 {   cur_emit.event_count = 0;
     execution_never_reaches_here = EXECSTATE_REACHABLE;
-    sequence_point_follows = FALSE;
 }
 
-static void llvm_buffer_append_instruction(const assembly_instruction *AI2)
+static void llvm_buffer_append_instruction(const assembly_instruction *AI2,
+    int source_point)
 {   opcodeg opco = internal_number_to_opcode(AI2->internal_number);
-    llvm_buffer_instruction_event(AI2);
+    llvm_buffer_instruction_event(AI2, source_point);
     note_unencoded_instruction(AI2, &opco);
 }
 
@@ -1255,7 +1278,7 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
             if (event->custom_valid)
                 glulx_set_custom_opcode(event->custom_code,
                     event->custom_flags, event->custom_no);
-            llvm_buffer_append_instruction(&ai);
+            llvm_buffer_append_instruction(&ai, event->source_point);
         }
     }
 
@@ -1450,16 +1473,13 @@ extern void assembleg_instruction(const assembly_instruction *AI)
 
     no_instructions++;
 
-    if (asm_parser_take_sequence_point())
+    if (replay_source_point)
     {   at_seq_point = TRUE;
-        if (debugfile_switch)
-        {
-            ensure_memory_list_available(&sequence_points_memlist, next_sequence_point+1);
-            sequence_points[next_sequence_point].label = next_label;
-            sequence_points[next_sequence_point].location =
-                statement_debug_location;
-            set_label_offset(alloc_label(), code_pc);
-        }
+        ensure_memory_list_available(&sequence_points_memlist, next_sequence_point+1);
+        sequence_points[next_sequence_point].label = next_label;
+        sequence_points[next_sequence_point].location =
+            source_points[replay_source_point];
+        set_label_offset(alloc_label(), code_pc);
         next_sequence_point++;
     }
 
@@ -1789,46 +1809,18 @@ extern void define_symbol_label(int symbol)
 /* ------------------------------------------------------------------------- */
 /*   Deferred lowering (end-of-pass emission).                               */
 /*                                                                           */
-/*   When active, no routine is written into the code area during parsing.   */
-/*   Each finished routine is stashed with a handle to its retained IR. All  */
-/*   routines are lowered, addressed, and emitted in one pass                */
-/*   after parsing and the veneer are complete. Routine addresses are        */
-/*   therefore assigned at end of pass, which every reference already        */
-/*   resolves through the routine symbol (SYMBOL_MV / ROUTINE_T), so the     */
-/*   emitted story is byte-identical to eager emission.                      */
+/*   No routine is written into the code area during parsing. Each finished  */
+/*   routine is stashed with a handle to its retained IR. All routines are   */
+/*   lowered, addressed, and emitted in one pass after parsing and the       */
+/*   veneer are complete. Routine addresses are therefore assigned at end of */
+/*   pass, which every reference resolves through the routine symbol         */
+/*   (SYMBOL_MV / ROUTINE_T).                                                */
 /*                                                                           */
-/*   Gated off for modes whose routines cannot be deferred: debug builds     */
-/*   (sequence points don't survive reordering), and dead-                   */
-/*   routine stripping (which records emission PCs at parse time).           */
-/*                                                                           */
-/*   The decision is LATCHED once per pass, before Main__ compiles. It must  */
-/*   not be re-derived from the live switches: a mid-source 'Switches'       */
-/*   directive runs after Main__ has already been stashed, and flipping the  */
-/*   gate then would strand the stash (Main__ never emitted) while later     */
-/*   routines emit eagerly from pc 0.                                        */
+/*   Source positions reach the debugging file (-k) by way of the IR. Each   */
+/*   sequence point noted while parsing gets an entry in source_points[],    */
+/*   whose number is the "line" of the debug location LLVM keeps on the      */
+/*   instructions. Optimization can drop or repeat a sequence point.         */
 /* ------------------------------------------------------------------------- */
-
-static int deferred_lowering_latch = -1;    /* -1 until latched by the pass */
-
-static int deferred_lowering_wanted(void)
-{
-    return !debugfile_switch && !track_unused_routines;
-}
-
-extern int deferred_lowering_active(void)
-{
-    return (deferred_lowering_latch >= 0)
-        ? deferred_lowering_latch : deferred_lowering_wanted();
-}
-
-/* TRUE if a switch change since the latch would alter the deferral
-   decision -- i.e. a 'Switches' directive tried to enable a mode the
-   latched pass cannot honour. The directive handler treats this as fatal. */
-extern int deferred_lowering_latch_conflict(void)
-{
-    return deferred_lowering_latch >= 0
-        && deferred_lowering_latch != deferred_lowering_wanted();
-}
 
 typedef struct deferred_routine_s {
     int    routine_symbol;      /* symbol to receive the emitted address    */
@@ -1840,7 +1832,14 @@ typedef struct deferred_routine_s {
     int    stackargs;
     int    next_label;          /* label count reached while parsing         */
     int    ir_handle;           /* retained function, or -1 after an error  */
+    void  *df_record;           /* for dead-routine tracking, or NULL       */
+    /* For the debugging file only: */
+    char  *debug_identifier;    /* NULL to write the symbol as replaceable  */
+    char  *debug_details;       /* source location and local variables      */
 } deferred_routine;
+
+static void *current_df_record;    /* dead-routine tracking record of the
+                                      routine being parsed, or NULL */
 
 static deferred_routine *deferred_routines;
 static int deferred_routine_count, deferred_routine_cap;
@@ -1862,7 +1861,8 @@ static void emit_glulx_routine_header(int stackargs, int locals)
 }
 
 /* Record the just-parsed routine for emission at end of pass. */
-static void stash_deferred_routine(int embedded_flag, int ir_handle)
+static deferred_routine *stash_deferred_routine(int embedded_flag,
+    int ir_handle)
 {
     deferred_routine *d;
     int len;
@@ -1884,12 +1884,99 @@ static void stash_deferred_routine(int embedded_flag, int ir_handle)
     d->stackargs = cur_emit.header_stackargs;
     d->next_label = next_label;
     d->ir_handle = ir_handle;
+    d->df_record = current_df_record;
+    d->debug_identifier = d->debug_details = NULL;
+    return d;
+}
+
+/* Collect what the debugging file needs to know about the routine just
+   parsed and will not be able to find out later. */
+static void stash_routine_debug_information(deferred_routine *d,
+    debug_locations locations)
+{
+    int i, symbol = routine_symbol;
+    char *routine_name = current_routine_name.data;
+
+    begin_debug_capture();
+    if (d->embedded_flag)
+    {   debug_file_printf
+            ("<identifier artificial=\"true\">%s</identifier>",
+             routine_name);
+    }
+    else if (symbols[symbol].flags & REPLACE_SFLAG)
+    {   /* The symbol type will be set to ROUTINE_T once the replaced
+           version has been given; if it is already set, we must be dealing
+           with a replacement, and we can use the routine name as-is.
+           Otherwise we look for a rename.  And if that doesn't work, we
+           fall back to an artificial identifier. */
+        if (symbols[symbol].type == ROUTINE_T)
+        {   /* There may be further replacements, so this is written with
+               write_debug_optional_identifier() instead. */
+        }
+        else if (find_symbol_replacement(&symbol))
+        {   debug_file_printf
+                ("<identifier>%s</identifier>", symbols[symbol].name);
+        }
+        else
+        {   debug_file_printf
+                ("<identifier artificial=\"true\">%s (replaced)"
+                     "</identifier>",
+                 routine_name);
+        }
+    } else
+    {   debug_file_printf("<identifier>%s</identifier>", routine_name);
+    }
+    d->debug_identifier = end_debug_capture();
+    if (!d->debug_identifier[0])
+    {   free(d->debug_identifier);
+        d->debug_identifier = NULL;
+    }
+
+    begin_debug_capture();
+    write_debug_locations(locations);
+    for (i = 1; i <= no_locals; ++i)
+    {   debug_file_printf("<local-variable>");
+        debug_file_printf("<identifier>%s</identifier>", variable_name(i));
+        debug_file_printf
+            ("<frame-offset>%d</frame-offset>", 4 * (i - 1));
+        debug_file_printf("</local-variable>");
+    }
+    d->debug_details = end_debug_capture();
+}
+
+/* Tell the debugging file about the routine just emitted. */
+static void write_routine_debug_information(const deferred_routine *d)
+{
+    int i;
+    debug_file_printf("<routine>");
+    if (d->debug_identifier)
+        debug_file_printf("%s", d->debug_identifier);
+    else
+        write_debug_optional_identifier(d->routine_symbol);
+    debug_file_printf("<value>");
+    write_debug_code_backpatch(routine_start_pc);
+    debug_file_printf("</value>");
+    debug_file_printf("<address>");
+    write_debug_code_backpatch(routine_start_pc);
+    debug_file_printf("</address>");
+    debug_file_printf
+        ("<byte-count>%d</byte-count>", code_pc - routine_start_pc);
+    debug_file_printf("%s", d->debug_details);
+    for (i = 0; i < next_sequence_point; ++i)
+    {   debug_file_printf("<sequence-point>");
+        debug_file_printf("<address>");
+        write_debug_code_backpatch
+            (labels[sequence_points[i].label].offset);
+        debug_file_printf("</address>");
+        write_debug_location(sequence_points[i].location);
+        debug_file_printf("</sequence-point>");
+    }
+    debug_file_printf("</routine>");
 }
 
 /* "Replace X Y": Y must receive the address of X's *first* definition,
-   which under deferred lowering does not exist until end of pass (copying
-   symbols[X].value at parse time, as the eager path does, would bake the
-   placeholder 0 and resolve Y to the code-area start). Attach Y to the
+   which does not exist until end of pass (copying symbols[X].value at parse
+   time would bake the placeholder 0 and resolve Y to the code-area start). Attach Y to the
    just-stashed record of that first definition; emission assigns Y
    alongside the routine's own symbol. The first-definition rule is kept by
    refusing a second attachment of the same Y. */
@@ -1916,7 +2003,7 @@ extern void defer_replace_original(int rep_symbol)
 }
 
 /* End of pass: lower, address, and emit every stashed routine in the order
-   it was parsed, so the code-area layout matches eager emission. */
+   it was parsed. */
 extern void emit_deferred_routines(void)
 {
     int idx;
@@ -1931,8 +2018,7 @@ extern void emit_deferred_routines(void)
         routine_symbol = d->routine_symbol;
 
         /* Restore per-routine label state. next_label must reach the count
-           parsed (lowering allocates its labels above it, as in eager
-           emission); labeluse[] and the offset list are rebuilt by
+           parsed (lowering allocates its labels above it); labeluse[] and the offset list are rebuilt by
            replay. Reachability starts true, as assemble_routine_header sets
            it, and is driven per-instruction by the replay thereafter. */
         next_label = d->next_label; next_sequence_point = 0;
@@ -1955,16 +2041,23 @@ extern void emit_deferred_routines(void)
         llvm_replay_routine();
         transfer_routine();
 
-        free(d->name);   d->name = NULL;
+        if (d->df_record)
+            df_note_function_code(d->df_record, routine_start_pc,
+                code_pc - routine_start_pc);
+        if (debugfile_switch)
+            write_routine_debug_information(d);
+
+        free(d->name);
+        free(d->debug_identifier);
+        free(d->debug_details);
     }
     deferred_routine_count = 0;
     free(deferred_routines);
     deferred_routines = NULL;
     deferred_routine_cap = 0;
 
-    /* Leave the per-routine state as eager emission would after the last
-       routine, so later compilation (e.g. property-name strings, whose
-       compile_string() behaviour depends on reachability) is unaffected. */
+    /* Reset the per-routine state for later compilation (e.g. property-name
+       strings, whose compile_string() behaviour depends on reachability). */
     execution_never_reaches_here = EXECSTATE_REACHABLE;
     next_label = 0; next_sequence_point = 0;
     first_label = -1; last_label = -1; labeluse_size = 0;
@@ -2029,6 +2122,7 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
 
     routine_start_pc = code_pc;
 
+    current_df_record = NULL;
     if (track_unused_routines) {
         /* The name of an embedded function is in a temporary buffer,
            so we shouldn't keep a reference to it. (It is sad that we
@@ -2037,7 +2131,7 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
         if (embedded_flag)
             funcname = "<embedded>";
 
-        df_note_function_start(funcname, code_pc, embedded_flag,
+        current_df_record = df_note_function_start(funcname, embedded_flag,
                                routine_starts_line);
     }
 
@@ -2050,19 +2144,12 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
 
     no_routines++;
 
-    /*  Actually assemble the routine header into the code area.             */
+    /*  The header is emitted at end of pass, when the routine's address is
+        assigned; rv is a placeholder which that assignment overwrites.      */
 
     rv = code_pc;
 
     cur_emit.header_stackargs = stackargs;
-    /* For a deferred routine the header is emitted at end of pass,
-       when its address is assigned; rv is a placeholder the
-       end-of-pass assignment overwrites. The empty header span tells
-       llvm_patch_routine_locals there is nothing to rewrite yet. */
-    if (!deferred_lowering_active())
-        emit_glulx_routine_header(stackargs, no_locals);
-    else
-        cur_emit.header_ha_start = holding_area_size;
 
     next_label = 0; next_sequence_point = 0;
     first_label = -1; last_label = -1;
@@ -2072,20 +2159,15 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
        This sits above the asterisk-trace preamble so that the
        preamble -- ordinary runtime code -- is part of the captured
        stream and of the direct IR (the preamble emitter feeds both).
-       Stack-argument routines build direct IR in real-stack mode.
-       Debug builds are excluded: sequence points don't survive
-       reordering. */
-    if (!debugfile_switch) {
-        cur_emit.capturing = TRUE;
-        cur_emit.event_count = 0;
-        cur_emit.header_ha_end = holding_area_size;
-        if (no_errors == 0 && no_compiler_errors == 0) {
-            llvm_direct_routine_begin(current_routine_name.data,
-                no_locals, embedded_flag, stackargs);
-            cur_emit.direct_started = TRUE;
-            cur_emit.direct_errors = no_errors;
-            cur_emit.direct_compiler_errors = no_compiler_errors;
-        }
+       Stack-argument routines build direct IR in real-stack mode. */
+    cur_emit.capturing = TRUE;
+    cur_emit.event_count = 0;
+    if (no_errors == 0 && no_compiler_errors == 0) {
+        llvm_direct_routine_begin(current_routine_name.data,
+            no_locals, embedded_flag, stackargs);
+        cur_emit.direct_started = TRUE;
+        cur_emit.direct_errors = no_errors;
+        cur_emit.direct_compiler_errors = no_compiler_errors;
     }
 
     if (routine_asterisked) {
@@ -2171,6 +2253,7 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
 void assemble_routine_end(int embedded_flag, debug_locations locations)
 {   int32 i;
     int fallthrough_reachable = !execution_never_reaches_here;
+    deferred_routine *stashed;
 
     /* No marker is made in the code area to indicate the        */
     /* end of a routine.  Instead, we simply assemble a return opcode if     */
@@ -2210,92 +2293,17 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
         cur_emit.direct_started = FALSE;
     }
 
-    if (deferred_lowering_active() && cur_emit.capturing) {
-        /* Defer: retain the IR (if any) for end-of-pass emission. Nothing
-           is written to the code area now, so no address is assigned here. Under an active (latched) gate
-           every Glulx routine is captured, so the eager branch below runs
-           only when deferral is off. */
-        int handle = llvm_retain_direct_routine(routine_symbol); /* -1: error */
-        stash_deferred_routine(embedded_flag, handle);
-        cur_emit.capturing = FALSE;
-        cur_emit.event_count = 0;
-    }
-    else {
-        if (cur_emit.capturing) {
-            (void)llvm_pipeline_routine();
-            llvm_replay_routine();
-        }
-
-        /* Dump the contents of the current routine into longer-term code
-           storage                                                           */
-
-        transfer_routine();
-    }
+    /* Retain the IR (if any) for end-of-pass emission. Nothing is written to
+       the code area now, so no address is assigned here. */
+    stashed = stash_deferred_routine(embedded_flag,
+        llvm_retain_direct_routine(routine_symbol));
+    cur_emit.capturing = FALSE;
+    cur_emit.event_count = 0;
 
     if (track_unused_routines)
-        df_note_function_end(code_pc);
-
-    /* Tell the debugging file about the routine just ended.                 */
-
+        df_note_function_end();
     if (debugfile_switch)
-    {
-        char *routine_name = current_routine_name.data;
-        debug_file_printf("<routine>");
-        if (embedded_flag)
-        {   debug_file_printf
-                ("<identifier artificial=\"true\">%s</identifier>",
-                 routine_name);
-        }
-        else if (symbols[routine_symbol].flags & REPLACE_SFLAG)
-        {   /* The symbol type will be set to ROUTINE_T once the replaced
-               version has been given; if it is already set, we must be dealing
-               with a replacement, and we can use the routine name as-is.
-               Otherwise we look for a rename.  And if that doesn't work, we
-               fall back to an artificial identifier. */
-            if (symbols[routine_symbol].type == ROUTINE_T)
-            {   /* Optional because there may be further replacements. */
-                write_debug_optional_identifier(routine_symbol);
-            }
-            else if (find_symbol_replacement(&routine_symbol))
-            {   debug_file_printf
-                    ("<identifier>%s</identifier>", symbols[routine_symbol].name);
-            }
-            else
-            {   debug_file_printf
-                    ("<identifier artificial=\"true\">%s (replaced)"
-                         "</identifier>",
-                     routine_name);
-            }
-        } else
-        {   debug_file_printf("<identifier>%s</identifier>", routine_name);
-        }
-        debug_file_printf("<value>");
-        write_debug_code_backpatch(routine_start_pc);
-        debug_file_printf("</value>");
-        debug_file_printf("<address>");
-        write_debug_code_backpatch(routine_start_pc);
-        debug_file_printf("</address>");
-        debug_file_printf
-            ("<byte-count>%d</byte-count>", code_pc - routine_start_pc);
-        write_debug_locations(locations);
-        for (i = 1; i <= no_locals; ++i)
-        {   debug_file_printf("<local-variable>");
-            debug_file_printf("<identifier>%s</identifier>", variable_name(i));
-            debug_file_printf
-            ("<frame-offset>%d</frame-offset>", 4 * (i - 1));
-            debug_file_printf("</local-variable>");
-        }
-        for (i = 0; i < next_sequence_point; ++i)
-        {   debug_file_printf("<sequence-point>");
-            debug_file_printf("<address>");
-            write_debug_code_backpatch
-                (labels[sequence_points[i].label].offset);
-            debug_file_printf("</address>");
-            write_debug_location(sequence_points[i].location);
-            debug_file_printf("</sequence-point>");
-        }
-        debug_file_printf("</routine>");
-    }
+        stash_routine_debug_information(stashed, locations);
 
     /* Issue warnings about any local variables not used in the routine. */
 
@@ -2317,8 +2325,7 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
             symbols[j].flags = UNKNOWN_SFLAG;
         }
     }
-    no_sequence_points += next_sequence_point;
-    next_label = 0; next_sequence_point = 0;
+    next_label = 0;
     labeluse_size = 0;
     execution_never_reaches_here = EXECSTATE_REACHABLE;
 }
@@ -3030,7 +3037,6 @@ extern void init_asm_vars(void)
 
 extern void asm_begin_pass(void)
 {   no_instructions = 0;
-    deferred_lowering_latch = deferred_lowering_wanted();
     code_pc = 0;
     no_sequence_points = 0;
     next_label = 0;
@@ -3060,6 +3066,9 @@ extern void asm_allocate_arrays(void)
         initialise_memory_list(&sequence_points_memlist,
             sizeof(sequencepointinfo), 1000, (void**)&sequence_points,
             "sequence points");
+        initialise_memory_list(&source_points_memlist,
+            sizeof(debug_location), 1000, (void**)&source_points,
+            "source positions of statements");
     }
 
     initialise_memory_list(&holding_area_memlist,
@@ -3099,6 +3108,7 @@ extern void asm_free_arrays(void)
     if (debugfile_switch)
     {
         deallocate_memory_list(&sequence_points_memlist);
+        deallocate_memory_list(&source_points_memlist);
     }
 
     deallocate_memory_list(&holding_area_memlist);

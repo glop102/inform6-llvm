@@ -460,16 +460,12 @@ shows the additional optimization scope is worthwhile.
 
 ## 13. Removal work
 
-Remaining, in order. None of it is a performance item.
+None of it is a performance item.
 
-1. **Drop eager Glulx emission.** Dead-routine tracking (`$OMIT_UNUSED_ROUTINES`,
-   `$WARN_UNUSED_ROUTINES`) records code addresses at parse time, so it must
-   first work with deferred emission.
-2. **Drop classic Glulx generation:** `generate_code_from` and its helpers, and
-   the `assembleg_*` calls paired with IR construction in the statement parser.
-   Two things still need it: debug-file builds, which need a
-   decision about sequence points and local-variable locations, and routines
-   parsed after a source error, which use it to maintain parser-visible state.
+- **Drop classic Glulx generation:** `generate_code_from` and its helpers, and
+  the `assembleg_*` calls paired with IR construction in the statement parser.
+  Routines parsed after a source error still need it, to maintain
+  parser-visible state.
 
 Replay through the encoder stays.
 

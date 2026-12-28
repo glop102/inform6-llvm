@@ -1,0 +1,37 @@
+! Every way of referring to a routine, for $OMIT_UNUSED_ROUTINES.
+
+Replace Original RenamedOriginal;
+
+[ Dead; DeadToo(); ];
+[ DeadToo; print "never^"; ];
+[ CalledDirectly x; print "direct ", x, "^"; ];
+[ OnlyInArray; print "array^"; ];
+[ OnlyInProperty; print "property^"; ];
+[ OnlyFromEmbedded; print "embedded^"; ];
+[ OnlyInConstant; print "constant^"; ];
+[ DeadBetween; print "never^"; ];
+[ Printer x; print "<", x, ">"; ];
+
+Constant Alias = OnlyInConstant;
+Array table --> OnlyInArray 0;
+
+Object thing
+  with callback OnlyInProperty,
+       method [; OnlyFromEmbedded(); ];
+
+[ Original; print "original^"; ];
+[ Original; print "replacement, then "; RenamedOriginal(); ];
+
+[ Main f;
+    @setiosys 2 0;
+    CalledDirectly(3);
+    f = table-->0; f();
+    f = Alias; f();
+    f = thing.callback; f();
+    thing.method();
+    Original();
+    print (Printer) 5, "^";
+    Forward();
+];
+
+[ Forward; print "forward^"; ];

@@ -133,8 +133,6 @@ static int get_next_etoken(void)
                     current_token.marker = SYMBOL_MV;
                     v = symbol;
                     break;
-                    current_token.marker = IROUTINE_MV;
-                    break;
                 case GLOBAL_VARIABLE_T:
                     current_token.marker = VARIABLE_MV;
                     break;

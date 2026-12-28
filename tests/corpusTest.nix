@@ -2,7 +2,7 @@
 , glulxe, inform6-llvm, inform6-upstream, inform6lib }:
 
 # Checks that whole programs compile entirely through the LLVM backend, that
-# debug-file builds bypass it, and that asterisk-traced routines work. The
+# debug-file builds generate the same code, and that asterisk-traced routines work. The
 # programs' behavior is checked in complianceTest.nix.
 
 let
@@ -26,12 +26,8 @@ let
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
-  debugUpstream = runCommand "corpus-debug-upstream" { } ''
-    mkdir "$out"
-    cd "$out"
-    ${lib.getExe inform6-upstream} -G -k \
-      ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
-      >"$out/compile.log" 2>&1
+  debugPlain = runCommand "corpus-debug-plain.ulx" { } ''
+    ${lib.getExe inform6-llvm} -G ${../stories/direct-ir-phase1.inf} "$out"
   '';
   tracedSource = writeText "corpus-traced.inf" ''
     [ Plain x; return x + 1; ];
@@ -65,14 +61,11 @@ writeShellApplication {
     check_coverage cloak ${cloakDirect}
     check_coverage glulxercise ${glulxerciseDirect}
 
-    # Debug-file builds bypass LLVM entirely (sequence points don't
-    # survive reordering): no pipeline output, byte-identical to upstream.
-    if grep -aq 'LLVM' ${debugDirect}/compile.log; then
-        echo "FAIL  corpus (debug build engaged the LLVM pipeline)"
-        fail=1
-    fi
-    if ! cmp -s ${debugDirect}/story.ulx ${debugUpstream}/story.ulx; then
-        echo "FAIL  corpus (debug build is not byte-identical to upstream)"
+    check_coverage debug-file ${debugDirect}
+
+    # Asking for a debugging file must not change the generated code.
+    if ! cmp ${debugDirect}/story.ulx ${debugPlain}; then
+        echo "FAIL  corpus (-k changes the story file)"
         fail=1
     fi
 
