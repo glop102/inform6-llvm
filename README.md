@@ -60,10 +60,15 @@ Glulx instructions are selected. At routine end:
 1. `src/llvm_codegen.c` finalizes the directly built LLVM `i32` function.
 2. LLVM runs a fixed per-function pass pipeline (`mem2reg`, `instcombine`,
    `simplifycfg`, LICM, GVN, jump threading, DCE, a final CFG
-   simplification), followed by a global-pointer legalization pass.
-3. `src/llvm_lower.c` validates the optimized shape, assigns Glulx
-   representations and frame slots, plans block layout and phi copies, and
-   builds a complete lowered routine product.
+   simplification). `simplifycfg` is restricted so that it does not evaluate
+   both sides of a condition to save a branch, which costs more in Glulx.
+   Legalization in the same file then removes what Glulx has no form for:
+   pointers chosen between globals, narrow integers, and intrinsics.
+3. `src/llvm_lower.c` validates the optimized shape, decides where each value
+   lives, and builds a complete lowered routine product. Values never needed at
+   the same time share a frame slot, above all a phi and its incoming values,
+   which saves the copies between them. An Inform global is used directly as an
+   operand or destination while it holds the right value.
 4. `src/asm.c` validates that product and feeds its instructions through the
    encoder inherited from upstream, which handles branch shortening,
    labels, and backpatching.
@@ -80,6 +85,9 @@ operations remain opaque calls carrying conservative memory effects, because
 LLVM cannot safely model the VM effects behind them. Native LLVM operations
 are used only where LLVM and Glulx semantics agree — division and shifts are
 represented natively only under the conditions that make them match.
+
+A routine containing `@catch` keeps its locals in memory (`i6.l<n>`), because
+`@throw` returns to it with whatever values they have by then.
 
 Granularity is the routine, and the optimization horizon is currently one routine — every call
 is a full optimization barrier for globals and RAM.

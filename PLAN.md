@@ -75,14 +75,12 @@ Applies to every item below.
    covers `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers
    RNG; *everything else* is a full barrier — all calls, all stream/glk
    output, `astore*`, stack ops, verbatims.
-3. **SSA-to-Glulx translation loses ground against upstream's classic
-   generator**, which earns its numbers through emission heuristics. Value-form
-   booleans, shared switch bodies, store targeting, select expansion, and block
-   layout each pay copies classic avoids.
+3. **Some shapes still have no direct translation.** Comparisons combined by
+   `or` are computed as 0/1 values instead of branching, and basic blocks are
+   laid out in whatever order LLVM leaves them, which costs jumps.
 
-The sequence below deliberately does **not** start with limit 1. Correctness
-hardening, a real target cost model, and target-aware SSA destruction come
-first; interprocedural work is neither safe nor measurable until they exist.
+Correctness hardening and a real target cost model come before interprocedural
+work, which is neither safe nor measurable until they exist.
 
 ---
 
@@ -99,7 +97,9 @@ is the prerequisite for every later item.
 - Force Phase B precondition failures, e.g. a malformed `catchtok`/`catchflag`
   relationship, and assert nothing reaches assembler state.
 - An adversarial phi suite: swaps, cycles, critical-edge stubs, duplicate
-  switch destinations, values live across non-layout edges.
+  switch destinations, values live across non-layout edges. The same goes for
+  globals used in place, with stores and calls between the load and its reads.
+  The fuzzer only covers these by chance.
 - Focused tests that prove the pure / readonly / inaccessible-memory /
   full-barrier effect classes against callbacks, aliasing, observable faults,
   and RNG order. A wrong entry reorders across a VM callback or an observable
@@ -123,7 +123,7 @@ Known unvalidated consumer assumptions to close:
 
 - `i6.sym` is skipped during classification, but resolution unconditionally
   reads three constant integer operands.
-- Global names are accepted by `i6.g` prefix and decoded with unchecked `atoi`.
+- Variable names are accepted by `i6.g` or `i6.l` prefix and decoded with unchecked `atoi`.
 - Verbatim form characters are counted selectively in Phase A while Phase B's
   switch has no invalid-character case.
 
@@ -148,7 +148,7 @@ Direction:
 The builder correctly avoids native LLVM operations where Glulx-defined
 behavior would be LLVM UB (division, oversized shifts). That policy is sound
 but incomplete as a contract: the lowerer accepts `undef` and `poison` as zero,
-treats `freeze` as an alias, and picks a fixed edge for poison conditions. That
+legalization drops `freeze`, and picks a fixed edge for poison conditions. That
 is safe only if no optimized poison can represent behavior Glulx defines.
 Module passes and inlining make the assumption much harder to audit, so settle
 it before either.
@@ -157,8 +157,8 @@ it before either.
   executions.
 - Post-pass verification/legalization rejects poison-dependent control or
   observable values unless the chosen value is proven semantically free.
-- `freeze` is lowered according to that policy rather than assumed free in all
-  contexts.
+- `freeze` is legalized according to that policy rather than assumed free in
+  all contexts.
 
 ## 4. Pre/post target-cost measurement
 
@@ -228,50 +228,29 @@ Profile-weighted acceptance is a separate, explicit policy.
 Also track compiler peak RSS and compile time on the largest corpus game as
 first-class benchmark outputs — all IR lives to end of pass.
 
-## 5. Target-aware SSA destruction
+## 5. Better target shapes
 
-This is the recovery plan for limit 3, and it is one project rather than a set
-of peepholes.
+What is left of limit 3. Rank by measuring executed instructions of each kind,
+not by reading listings.
 
-Resist the tempting rule that profitability never belongs in the lowerer. SSA
-destruction and destination selection are inherently target-lowering
-responsibilities that generic IR canonicalization cannot solve, because Glulx
-costs depend on whether an operation can write its final local/global
-destination, whether phi input and output slots can coalesce, whether an edge
-needs copies or a stub, whether a local slot is below 64 and uses a one-byte
-offset, and whether a branch falls through or is later deleted by the encoder.
-None of that is visible above the target.
+- **Block layout.** LLVM's basic-block list order is the physical layout. Give
+  it a plan, so that more edges fall through.
+- **Branch on `or`, `and` and `select` of comparisons.** Glulx has no setcc, so
+  a condition used as a value becomes a copy, a branch and another copy. When a
+  tree of single-use comparisons feeds a conditional branch, emit a chain of
+  branches instead. The builder makes such trees itself for `x == a or b or c`.
+- **Loop rotation**, to save the jump back to a test at the top.
+- **Unsigned division.** InstCombine turns `sdiv` into `udiv` for provably
+  nonnegative dividends. Glulx has no unsigned divide, so the expansion costs
+  several instructions per site. Legalization would have to recognize and
+  reverse the shape, or the pipeline must change where it happens.
+- **Encoding-aware slot assignment.** Slots below 64 take a one-byte offset.
+  The most used values should get them.
 
-The policy that holds:
-
-- Generic algebraic and CFG optimization belongs in LLVM or in legalization.
-- Deterministic target representation, SSA destruction, copy coalescing,
-  destination forwarding, slot numbering, and block layout belong in the
-  lowerer.
-- With unknown branch frequency, transformations must be pathwise
-  non-worsening or use the explicit target cost model from item 4.
-
-Work:
-
-- Copy and phi coalescing. Every phi and cross-block value currently gets a
-  dedicated slot with no general coalescing.
-- Destination forwarding, so a store does not routinely copy from a temporary
-  slot to the final global.
-- Encoding-aware slot assignment (slot < 64 is a one-byte offset).
-- Shared switch-stub reuse; shared switch bodies currently duplicate edge
-  copies.
-- A legalization pass that sinks compares to their consumers, orders blocks for
-  fallthrough, and avoids value-form booleans where a branch form suffices.
-  Glulx has no setcc, so condition-as-value materializes as copy/branch/copy
-  chains.
-- LLVM basic-block list order is currently physical Glulx layout; give block
-  layout an explicit plan.
-- Suppress or reverse InstCombine's `sdiv`→`udiv` canonicalization for
-  provably nonnegative dividends. Glulx has no unsigned divide, so the
-  expansion costs several dispatches per site. Note this cannot be done by
-  "suppressing" it in later legalization as such — legalization must recognize
-  and reverse the shape, or the pipeline must change where the
-  canonicalization happens.
+Policy: generic algebraic and CFG optimization belongs in LLVM or in
+legalization. Where values live, copies, and block layout depend on the target
+and belong in the lowerer. While branch frequency is unknown, transformations
+must not make any path worse, or else use the cost model from item 4.
 
 ## 6. Effect-ladder refinement
 
@@ -450,11 +429,9 @@ shows the additional optimization scope is worthwhile.
   potential target regression source, and ideally prevent the shapes with a
   better target-global representation or lower them as a direct target
   selection instead of expanding into many loads and stores.
-- **Scale and API typing.** Lowerer value and block lookup are linear scans,
-  which can go quadratic on large generated routines. The public direct API
-  aliases values and blocks as `void *` over a very broad frontend-to-backend
-  surface. Neither is a correctness failure today; typed opaque wrappers and
-  indexed lookup tables make module work safer.
+- **API typing.** The public direct API aliases values and blocks as `void *`
+  over a very broad frontend-to-backend surface. Typed opaque wrappers make
+  module work safer.
 
 ---
 
@@ -470,7 +447,7 @@ shows the additional optimization scope is worthwhile.
 | Inline-assembly translation | `src/llvm_codegen.c` |
 | Pass pipeline, retain/defer | `src/llvm_codegen.c` |
 | Lowerer classify/validate (the shape contract) | `src/llvm_lower.c` |
-| Slot assignment and emission | `src/llvm_lower.c` |
+| Value placement and emission | `src/llvm_lower.c` |
 | Statement allowlist | `src/llvm_codegen.c` |
 | Expression-tree rejects and expression diagnostics | `src/expressc.c` |
 

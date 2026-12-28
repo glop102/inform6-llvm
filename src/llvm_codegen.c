@@ -52,7 +52,8 @@ static int llvm_diagnostics_enabled(void)
 
 /* The optimization pipeline (new pass manager syntax), run per routine
    function. All IR-level optimization belongs here (or in the
-   legalization step below) — the lowerer is a plain translator.
+   legalization step below) — the lowerer only decides
+   what depends on the target.
 
    By default instcombine aborts the process if one iteration does not reach
    a fixpoint, a self-check meant for LLVM's own tests.
@@ -2608,7 +2609,7 @@ static int process_direct_routine(void)
     }
     if (ok) {
         dump_fn(direct_ru.fn, "direct-post-opt");
-        if (!llvm_lower_routine(llmod, direct_ru.fn, &why,
+        if (!llvm_lower_routine(direct_ru.fn, &why,
                 &insts_out)) {
             stage = "direct-lower";
             if (!why) why = "lowering failed";

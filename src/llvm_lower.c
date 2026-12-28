@@ -9,16 +9,17 @@
 /*   code (so branch shortening and backpatch markers are handled by         */
 /*   existing machinery).                                                    */
 /*                                                                           */
-/*   This is a plain translator: all optimization happens at the IR level    */
-/*   before the function arrives here. Every SSA value lives in a Glulx      */
-/*   local slot; block-local values share a pool of slots by linear scan,    */
-/*   values that cross blocks (and phis) get dedicated slots. The only      */
-/*   shape decision made here is fusing a comparison into the conditional    */
-/*   branch or select that is its single same-block consumer, because a     */
-/*   fused compare-branch is the natural Glulx form of a conditional.        */
+/*   Optimization of the program happens in LLVM. What remains here is what   */
+/*   depends on the target: which value lives where, how a condition is      */
+/*   branched on, and how to spell operations Glulx has no opcode for.       */
+/*                                                                           */
+/*   Every SSA value lives in a Glulx local slot, or in an Inform global     */
+/*   which holds the same value anyway. Values which are never needed at the */
+/*   same time can share a slot. A phi and the values flowing into it share  */
+/*   one whenever they can, because then there is nothing to copy.           */
 /*                                                                           */
 /*   Lowering runs in two phases:                                            */
-/*     A. classify + validate + slot assignment;                             */
+/*     A. classify + validate + assign a place to each value;                */
 /*     B. emit into a self-contained product with local labels.              */
 /*   Neither phase changes assembler state. Only a completely built product  */
 /*   is committed to asm.c.                                                  */
@@ -42,32 +43,76 @@
 
 typedef enum valkind_e {
     VK_SLOT,        /* value lives in a Glulx local slot                    */
+    VK_GLOBAL,      /* value is read from an i6 variable at each use        */
     VK_FUSED,       /* icmp folded into its single branch/select user       */
     VK_ALIAS,       /* same runtime representation as another value         */
     VK_SKIP         /* no runtime representation (i6.sym calls, void        */
                     /*   calls, stores, narrow truncs, terminators...)      */
 } valkind;
 
+/* What an instruction may do to memory, as flags. */
+#define FX_READ  1
+#define FX_WRITE 2
+
 typedef struct valinfo_s {
     LLVMValueRef v;
     valkind kind;
     int slot;               /* VK_SLOT */
-    int scratch;            /* phi: parallel-copy staging; udiv/urem and    */
-                            /*   funnel shifts: a temporary                 */
+    int scratch;            /* udiv/urem and funnel shifts: a temporary     */
     int needs_scratch;
+    int early;              /* writes its result before it has read all its */
+                            /*   operands, so cannot share a slot with them */
     LLVMValueRef alias_to;  /* VK_ALIAS */
-    int pos;                /* linear position in layout order              */
+    LLVMValueRef var;       /* load, store: the i6 variable. Otherwise the  */
+                            /*   one the result is put in (VK_GLOBAL)       */
+    int effects;            /* FX_ flags, for calls                         */
+    int omit;               /* emit nothing for this load or store          */
+    int pos;                /* where it is defined (see "Liveness")         */
     int blk;                /* index of containing block                    */
-    int last_use;           /* last position whose emission reads the value */
-    int cross;              /* some read happens outside the def's block    */
+    int first_read;         /* index into reads[], or -1                    */
 } valinfo;
 
 typedef struct blockinfo_s {
     LLVMBasicBlockRef bb;
     int label;              /* -1 for the entry block                       */
-    int hazard;             /* phi copies on some edge need staging         */
-    int end_pos;            /* position of the terminator                   */
+    int ret_only;           /* just returns: done by its predecessors       */
+    int first, last;        /* the instructions, as indexes into vals[]     */
+    int start_pos, end_pos;
+    int first_pred;         /* index into preds[], or -1                    */
 } blockinfo;
+
+/* One place where a value is read. */
+typedef struct readinfo_s {
+    int node;               /* the value: see "Liveness"                    */
+    int at;                 /* the instruction: an index into vals[]        */
+    int on_edge;            /* read by a phi, on leaving at's block         */
+    int next;               /* next read of the same value, or -1           */
+    int next_here;          /* next read by the same instruction, or -1     */
+} readinfo;
+
+typedef struct predinfo_s {
+    int blk;
+    int next;               /* index into preds[], or -1                    */
+} predinfo;
+
+static readinfo *reads;
+static int       n_reads, reads_cap;
+static int      *reads_at;  /* for each of vals[], its reads: next_here     */
+static int      *param_reads;
+static predinfo *preds;
+static int       n_preds, preds_cap;
+
+static void *grow_list(void *list, int *cap, int need, size_t size)
+{
+    if (need > *cap) {
+        *cap = *cap ? *cap * 2 : 64;
+        if (*cap < need) *cap = need;
+        list = realloc(list, (size_t)*cap * size);
+        if (!list)
+            fatalerror("Out of memory lowering routine");
+    }
+    return list;
+}
 
 static valinfo   *vals;
 static int        n_vals;
@@ -77,6 +122,7 @@ static int        n_blocks;
 static LLVMValueRef cur_fn;
 static int   n_params;
 static int   n_homes;        /* locals kept in memory (see home_index)     */
+static int   has_catch;      /* contains a @catch: share no slots           */
 static int   next_slot;      /* next free local slot                        */
 static int   lower_failed;
 static const char *lower_fail_reason;
@@ -172,12 +218,42 @@ static int home_index(LLVMValueRef ptr)
     return name && name_has_prefix(name, "i6.l") ? atoi(name + 4) : 0;
 }
 
+/* Map from instructions to indexes in vals[], and from basic blocks to indexes
+   in blkinfo[]. */
+static struct { const void *key; int index; } *index_table;
+static unsigned index_mask;
+
+static unsigned index_find(const void *key)
+{
+    unsigned h = (unsigned)(((uintptr_t)key >> 4) * 2654435761u);
+    h ^= h >> 15;
+    while (index_table[h & index_mask].key
+        && index_table[h & index_mask].key != key)
+        h++;
+    return h & index_mask;
+}
+
+static void index_init(int count)
+{
+    unsigned size = 16;
+    while (size < (unsigned)count * 2) size *= 2;
+    index_table = calloc(size, sizeof(*index_table));
+    if (!index_table)
+        fatalerror("Out of memory lowering routine");
+    index_mask = size - 1;
+}
+
+static void index_add(const void *key, int index)
+{
+    unsigned h = index_find(key);
+    index_table[h].key = key;
+    index_table[h].index = index;
+}
+
 static valinfo *lookup(LLVMValueRef v)
 {
-    int i;
-    for (i = 0; i < n_vals; i++)
-        if (vals[i].v == v) return &vals[i];
-    return NULL;
+    unsigned h = index_find(v);
+    return index_table[h].key ? &vals[index_table[h].index] : NULL;
 }
 
 /* Chase VK_ALIAS chains down to the underlying representation. */
@@ -187,6 +263,11 @@ static valinfo *underlying(LLVMValueRef v)
     while (vi && vi->kind == VK_ALIAS)
         vi = lookup(vi->alias_to);
     return vi;
+}
+
+/* Does the value have a place of its own at runtime? */
+static int has_place(const valinfo *vi)
+{   return vi->kind == VK_SLOT || vi->kind == VK_GLOBAL;
 }
 
 /* The fused comparison represented by v, or NULL. */
@@ -206,21 +287,7 @@ static int param_index(LLVMValueRef v)
 }
 
 static blockinfo *block_info(LLVMBasicBlockRef bb)
-{
-    int i;
-    for (i = 0; i < n_blocks; i++)
-        if (blkinfo[i].bb == bb) return &blkinfo[i];
-    return NULL;
-}
-
-static int phi_count(LLVMBasicBlockRef bb)
-{
-    LLVMValueRef in;
-    int n = 0;
-    for (in = LLVMGetFirstInstruction(bb); in && LLVMIsAPHINode(in);
-         in = LLVMGetNextInstruction(in))
-        n++;
-    return n;
+{   return &blkinfo[index_table[index_find(bb)].index];
 }
 
 /* The value flowing into a phi along the edge from pred. */
@@ -314,6 +381,27 @@ static int parse_verbatim_name(const char *name, int32 *opnum, int32 *code,
     return TRUE;
 }
 
+/* The effects of calling a function on RAM and the i6 variables, according to
+   its "memory" attribute: a Ref (1) and a Mod (2) bit for each of several
+   kinds of memory. The second kind is memory inaccessible to the program. */
+static int call_effects(LLVMValueRef fn, const char *name)
+{
+    static unsigned kind;
+    LLVMAttributeRef attr;
+    uint64_t bits;
+    int fx = 0;
+    if (name_has_prefix(name, "llvm.")) return 0;
+    if (!kind) kind = LLVMGetEnumAttributeKindForName("memory", 6);
+    attr = LLVMGetEnumAttributeAtIndex(fn, LLVMAttributeFunctionIndex, kind);
+    if (!attr) return FX_READ | FX_WRITE;
+    bits = LLVMGetEnumAttributeValue(attr) & ~(uint64_t)0x0C;
+    for (; bits; bits >>= 2) {
+        if (bits & 1) fx |= FX_READ;
+        if (bits & 2) fx |= FX_WRITE;
+    }
+    return fx;
+}
+
 static void classify(LLVMValueRef in, valinfo *vi)
 {
     LLVMOpcode opc = LLVMGetInstructionOpcode(in);
@@ -324,7 +412,12 @@ static void classify(LLVMValueRef in, valinfo *vi)
     vi->slot = 0;
     vi->scratch = 0;
     vi->needs_scratch = FALSE;
+    vi->early = FALSE;
     vi->alias_to = NULL;
+    vi->var = NULL;
+    vi->effects = 0;
+    vi->omit = FALSE;
+    vi->first_read = -1;
 
     switch (opc) {
     case LLVMRet:
@@ -361,6 +454,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
             c = (uint32_t)LLVMConstIntGetZExtValue(d);
             if (c == 0) { lfail("unsigned division by zero"); return; }
             vi->kind = VK_SLOT;
+            vi->early = TRUE;
             if (c >= 2 && c < 0x80000000u) vi->needs_scratch = TRUE;
         }
         return;
@@ -390,12 +484,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMPHI:
         if (w != 32 && w != 1) { lfail("narrow phi"); return; }
         vi->kind = VK_SLOT;
-        return;
-
-    case LLVMFreeze:
-        /* Our operands are always concrete at runtime; freeze is a no-op. */
-        vi->kind = VK_ALIAS;
-        vi->alias_to = LLVMGetOperand(in, 0);
         return;
 
     case LLVMZExt:
@@ -470,6 +558,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 lfail("memory access to unknown global");
                 return;
             }
+            vi->var = ptr;
             if (opc == LLVMLoad)
                 vi->kind = VK_SLOT;
         }
@@ -478,6 +567,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMCall:
         {   const char *name = called_fn_name(in);
             if (!name) { lfail("indirect call"); return; }
+            vi->effects = call_effects(LLVMGetCalledValue(in), name);
 
             if (strcmp(name, "i6.sym") == 0)
                 return;  /* becomes a marked constant operand at each use */
@@ -506,6 +596,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
                         return;
                     }
                     vi->kind = VK_SLOT;
+                    vi->early = TRUE;
                     if (((uint32_t)LLVMConstIntGetZExtValue(c) & 31) != 0)
                         vi->needs_scratch = TRUE;
                     return;
@@ -546,6 +637,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
             if (strcmp(name, "i6.catchflag") == 0) {
                 valinfo *tok;
                 const char *tokname;
+                has_catch = TRUE;
                 if (LLVMGetNumArgOperands(in) != 1)
                     lfail("catchflag arg count");
                 if (lower_failed) return;
@@ -811,162 +903,499 @@ static void validate(LLVMValueRef in)
     }
 }
 
+static LLVMValueRef edge_return_value(LLVMBasicBlockRef pred,
+    LLVMBasicBlockRef succ);
+
 /* ------------------------------------------------------------------------- */
-/*   Phase A, pass 3: liveness                                               */
+/*   Phase A, pass 3: who reads what                                         */
 /*                                                                           */
-/*   For each value, the last position whose emission reads it (for pool     */
-/*   slot reuse) and whether any read happens outside its block (which       */
-/*   forces a dedicated slot). A fused comparison's operands are read at     */
-/*   the consumer that emits the compare-branch; reads through aliases and   */
-/*   narrow truncs land on the underlying value; a phi reads its incoming    */
-/*   values at the end of each predecessor block.                            */
+/*   A "node" is a value which needs a place: first the parameters, by       */
+/*   number, then the instructions, by index into vals[].                    */
+/*                                                                           */
+/*   A fused comparison's operands are read by the instruction that emits    */
+/*   the compare-branch; reads through aliases and narrow truncs land on the */
+/*   underlying value; a phi's incoming values are read on the edges.        */
 /* ------------------------------------------------------------------------- */
 
-static void note_read(LLVMValueRef v, int pos, int blk)
+static void note_read(LLVMValueRef v, int at, int on_edge)
 {
-    valinfo *vi;
-    if (!v || !LLVMIsAInstruction(v)) return;
-    vi = underlying(v);
-    if (!vi) return;
-    if (vi->kind == VK_FUSED) {
-        note_read(LLVMGetOperand(vi->v, 0), pos, blk);
-        note_read(LLVMGetOperand(vi->v, 1), pos, blk);
-        return;
+    valinfo *vi = NULL;
+    int node, *first;
+
+    while (LLVMIsAInstruction(v)) {
+        vi = lookup(v);
+        if (vi->kind != VK_ALIAS) break;
+        v = vi->alias_to;
     }
-    if (vi->kind == VK_SKIP
-        && LLVMGetInstructionOpcode(vi->v) == LLVMTrunc) {
-        /* Narrow trunc: its extending users read the trunc's input. */
-        note_read(LLVMGetOperand(vi->v, 0), pos, blk);
-        return;
+    if (LLVMIsAArgument(v)) {
+        node = param_index(v);
+        first = &param_reads[node];
     }
-    if (pos > vi->last_use) vi->last_use = pos;
-    if (blk != vi->blk) vi->cross = TRUE;
+    else if (LLVMIsAInstruction(v)) {
+        if (vi->kind == VK_FUSED) {
+            note_read(LLVMGetOperand(v, 0), at, on_edge);
+            note_read(LLVMGetOperand(v, 1), at, on_edge);
+            return;
+        }
+        if (vi->kind == VK_SKIP) {
+            /* Narrow trunc: its extending users read the trunc's input. */
+            if (LLVMGetInstructionOpcode(v) == LLVMTrunc)
+                note_read(LLVMGetOperand(v, 0), at, on_edge);
+            return;
+        }
+        node = n_params + (int)(vi - vals);
+        first = &vi->first_read;
+    }
+    else return;
+
+    reads = grow_list(reads, &reads_cap, n_reads + 1, sizeof(*reads));
+    reads[n_reads].node = node;
+    reads[n_reads].at = at;
+    reads[n_reads].on_edge = on_edge;
+    reads[n_reads].next = *first;
+    reads[n_reads].next_here = reads_at[at];
+    *first = reads_at[at] = n_reads++;
 }
 
-static void liveness_pass(void)
+static void add_pred(int pred, LLVMBasicBlockRef succ)
 {
-    int p;
-    unsigned i, n;
+    blockinfo *b = block_info(succ);
+    int k;
+    for (k = b->first_pred; k >= 0; k = preds[k].next)
+        if (preds[k].blk == pred) return;
+    preds = grow_list(preds, &preds_cap, n_preds + 1, sizeof(*preds));
+    preds[n_preds].blk = pred;
+    preds[n_preds].next = b->first_pred;
+    b->first_pred = n_preds++;
+}
 
-    for (p = 0; p < n_vals; p++) {
-        vals[p].last_use = vals[p].pos;
-        vals[p].cross = FALSE;
+static void flow_pass(void)
+{
+    int b, p, i, k, n;
+
+    n_reads = n_preds = 0;
+    for (b = 0; b < n_blocks; b++) {
+        LLVMValueRef term = LLVMGetBasicBlockTerminator(blkinfo[b].bb);
+        n = (int)LLVMGetNumSuccessors(term);
+        for (i = 0; i < n; i++)
+            add_pred(b, LLVMGetSuccessor(term, (unsigned)i));
+
+        /* Is there anything here but a return? */
+        blkinfo[b].ret_only = b > 0
+            && LLVMGetInstructionOpcode(term) == LLVMRet;
+        for (p = blkinfo[b].first; p < blkinfo[b].last; p++)
+            if (!LLVMIsAPHINode(vals[p].v) && vals[p].kind != VK_ALIAS)
+                blkinfo[b].ret_only = FALSE;
     }
-    for (p = 0; p < n_vals; p++) {
-        LLVMValueRef in = vals[p].v;
-        if (LLVMIsAPHINode(in)) {
-            n = LLVMCountIncoming(in);
-            for (i = 0; i < n; i++) {
-                blockinfo *pb = block_info(LLVMGetIncomingBlock(in, i));
-                if (pb)
-                    note_read(LLVMGetIncomingValue(in, i),
-                        pb->end_pos, (int)(pb - blkinfo));
-            }
+    for (b = 0; b < n_blocks; b++) {
+        if (blkinfo[b].ret_only) {
+            for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next)
+                note_read(edge_return_value(blkinfo[preds[k].blk].bb,
+                    blkinfo[b].bb), blkinfo[preds[k].blk].last, TRUE);
             continue;
         }
-        n = LLVMGetNumOperands(in);
-        for (i = 0; i < n; i++)
-            note_read(LLVMGetOperand(in, i), vals[p].pos, vals[p].blk);
-    }
-}
-
-/* ------------------------------------------------------------------------- */
-/*   Phase A, pass 4: block analysis and slot assignment                     */
-/* ------------------------------------------------------------------------- */
-
-/* Does the edge copy for phi (on the edge from pred) read some *other*
-   phi of the same block? */
-static int edge_source_reads_phi(LLVMValueRef phi, LLVMBasicBlockRef pred,
-    LLVMBasicBlockRef succ)
-{
-    valinfo *ri = underlying(incoming_for(phi, pred));
-    return ri && ri->v != phi && LLVMIsAPHINode(ri->v)
-        && LLVMGetInstructionParent(ri->v) == succ;
-}
-
-/* An edge's phi copies form a parallel assignment; they only need staging
-   through scratch slots if some phi's copy reads another phi of the same
-   block (whose slot a preceding copy might already have overwritten). */
-static int edge_needs_staging(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
-{
-    LLVMValueRef phi;
-    for (phi = LLVMGetFirstInstruction(succ); phi && LLVMIsAPHINode(phi);
-         phi = LLVMGetNextInstruction(phi)) {
-        if (edge_source_reads_phi(phi, pred, succ))
-            return TRUE;
-    }
-    return FALSE;
-}
-
-static void block_analysis(void)
-{
-    int i;
-    for (i = 0; i < n_blocks; i++) {
-        LLVMBasicBlockRef bb = blkinfo[i].bb;
-        LLVMValueRef phi;
-
-        blkinfo[i].hazard = FALSE;
-        for (phi = LLVMGetFirstInstruction(bb); phi && LLVMIsAPHINode(phi);
-             phi = LLVMGetNextInstruction(phi)) {
-            unsigned k, n = LLVMCountIncoming(phi);
-            for (k = 0; k < n; k++)
-                if (edge_source_reads_phi(phi,
-                        LLVMGetIncomingBlock(phi, k), bb))
-                    blkinfo[i].hazard = TRUE;
+        for (p = blkinfo[b].first; p <= blkinfo[b].last; p++) {
+            LLVMValueRef in = vals[p].v;
+            if (LLVMIsAPHINode(in)) {
+                for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next)
+                    note_read(incoming_for(in, blkinfo[preds[k].blk].bb),
+                        blkinfo[preds[k].blk].last, TRUE);
+                continue;
+            }
+            if (vals[p].kind == VK_ALIAS || vals[p].kind == VK_FUSED
+                || (LLVMIsATruncInst(in) && vals[p].kind == VK_SKIP))
+                continue;
+            n = LLVMGetNumOperands(in);
+            for (i = 0; i < n; i++)
+                note_read(LLVMGetOperand(in, (unsigned)i), p, FALSE);
         }
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/*   Phase A, pass 4: values which can live in an Inform global              */
+/*                                                                           */
+/*   A Glulx instruction can read its operands from memory and put its       */
+/*   result there. So a load is not needed if the global still has the same  */
+/*   value wherever the loaded one is read, and a store is not needed if the */
+/*   instruction computing the value can put it there itself.                */
+/* ------------------------------------------------------------------------- */
+
+static int *visited;        /* for each block: the last visit there         */
+static int visit;
+static int *worklist;       /* of blocks                                    */
+
+/* Might instruction p change the variable? */
+static int changes_var(int p, LLVMValueRef var)
+{
+    return (vals[p].effects & FX_WRITE)
+        || (vals[p].var == var
+            && (LLVMIsAStoreInst(vals[p].v) || vals[p].kind == VK_GLOBAL)
+            && !LLVMIsALoadInst(vals[p].v));
+}
+
+/* An instruction which takes its operands in some special way. */
+static int is_verbatim(LLVMValueRef in)
+{
+    const char *name = LLVMIsACallInst(in) ? called_fn_name(in) : NULL;
+    return name && (name_has_prefix(name, "i6.raw.")
+        || name_has_prefix(name, "i6.custom.")
+        || name_has_prefix(name, "i6.catch"));
+}
+
+/* Does the variable have the value of instruction def wherever that is read?
+   It does right after def, or after the store if there is one. Search
+   backwards along every path from each read. */
+static int var_keeps_value(int def, int store, LLVMValueRef var)
+{
+    int r, p, b, k, n;
+
+    visit++;
+    for (r = vals[def].first_read; r >= 0; r = reads[r].next) {
+        if (!reads[r].on_edge && is_verbatim(vals[reads[r].at].v))
+            return FALSE;
+        n = 0;
+        p = reads[r].at - 1;
+        b = vals[reads[r].at].blk;
+        for (;;) {
+            while (p >= blkinfo[b].first && p != def) {
+                if (p != store && changes_var(p, var)) return FALSE;
+                p--;
+            }
+            if (p != def || b != vals[def].blk)
+                for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next)
+                    if (visited[preds[k].blk] != visit) {
+                        visited[preds[k].blk] = visit;
+                        worklist[n++] = preds[k].blk;
+                    }
+            if (n == 0) break;
+            b = worklist[--n];
+            p = blkinfo[b].last;
+        }
+    }
+    return TRUE;
+}
+
+/* Can instruction def put its result in the variable, where the store puts it
+   later? Only if nothing in between can tell the difference. */
+static int can_store_directly(int def, int store, LLVMValueRef var)
+{
+    int p, r;
+    valinfo *vi = &vals[def];
+
+    if (vi->kind != VK_SLOT || vi->early || vi->blk != vals[store].blk
+        || def >= store || LLVMIsAPHINode(vi->v) || LLVMIsALoadInst(vi->v)
+        || is_verbatim(vi->v))
+        return FALSE;
+    for (p = def + 1; p <= store; p++) {
+        if (p < store && (vals[p].effects || vals[p].var == var))
+            return FALSE;
+        for (r = reads_at[p]; r >= 0; r = reads[r].next_here) {
+            int q = reads[r].node - n_params;
+            if (!reads[r].on_edge && q >= 0 && vals[q].kind == VK_GLOBAL
+                && vals[q].var == var)
+                return FALSE;
+        }
+    }
+    return var_keeps_value(def, store, var);
+}
+
+static void global_pass(void)
+{
+    int p;
+    for (p = 0; p < n_vals; p++)
+        if (LLVMIsALoadInst(vals[p].v) && var_keeps_value(p, -1, vals[p].var)) {
+            vals[p].kind = VK_GLOBAL;
+            vals[p].omit = TRUE;
+        }
+    for (p = 0; p < n_vals; p++) {
+        valinfo *vi;
+        if (!LLVMIsAStoreInst(vals[p].v)) continue;
+        vi = underlying(LLVMGetOperand(vals[p].v, 0));
+        if (vi && can_store_directly((int)(vi - vals), p, vals[p].var)) {
+            vi->kind = VK_GLOBAL;
+            vi->var = vals[p].var;
+            vals[p].omit = TRUE;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/*   Phase A, pass 5: liveness and slot assignment                           */
+/*                                                                           */
+/*   Positions count up through the routine in layout order. An instruction  */
+/*   reads its operands at an even position, vals[].pos, and writes its      */
+/*   result at the odd one after it. So the result can go where an operand   */
+/*   was, if that was the last time it was read. Phis are written at the     */
+/*   start of their block, which has a position of its own.                  */
+/*                                                                           */
+/*   A node is live over a set of ranges. Nodes sharing a slot form a class, */
+/*   whose ranges are kept together, sorted.                                 */
+/* ------------------------------------------------------------------------- */
+
+typedef struct liverange_s { int from, to; } liverange;     /* inclusive */
+
+typedef struct nodeinfo_s {
+    liverange *ranges;
+    int n_ranges, ranges_cap;
+    int parent;             /* another node of the class, or itself         */
+    int slot;               /* if already decided, or otherwise 0           */
+} nodeinfo;
+
+static nodeinfo *nodes;     /* parameters, vals[], then scratch slots       */
+static int n_nodes, n_positions;
+
+static void add_range(int node, int from, int to)
+{
+    nodeinfo *n = &nodes[node];
+    n->ranges = grow_list(n->ranges, &n->ranges_cap, n->n_ranges + 1,
+        sizeof(liverange));
+    n->ranges[n->n_ranges].from = from;
+    n->ranges[n->n_ranges++].to = to;
+}
+
+static int compare_ranges(const void *a, const void *b)
+{   return ((const liverange *)a)->from - ((const liverange *)b)->from;
+}
+
+/* Sort the ranges, and join those which touch. */
+static void tidy_ranges(nodeinfo *n)
+{
+    int i, count = 0;
+    if (n->n_ranges < 2) return;
+    qsort(n->ranges, (size_t)n->n_ranges, sizeof(liverange), compare_ranges);
+    for (i = 1; i < n->n_ranges; i++) {
+        if (n->ranges[i].from <= n->ranges[count].to + 1) {
+            if (n->ranges[i].to > n->ranges[count].to)
+                n->ranges[count].to = n->ranges[i].to;
+        }
+        else n->ranges[++count] = n->ranges[i];
+    }
+    n->n_ranges = count + 1;
+}
+
+/* Find where a node is live, given where it is defined and its reads. */
+static void find_live(int node, int def_blk, int def_pos, int first_read)
+{
+    int r, b, k, n = 0;
+
+    visit++;
+    add_range(node, def_pos, def_pos);
+    for (r = first_read; r >= 0; r = reads[r].next) {
+        int pos = vals[reads[r].at].pos;
+        b = vals[reads[r].at].blk;
+        if (b == def_blk) {
+            add_range(node, def_pos, pos);
+            continue;
+        }
+        add_range(node, blkinfo[b].start_pos, pos);
+        for (;;) {
+            /* Live at the start of b, so at the end of each predecessor. */
+            for (k = blkinfo[b].first_pred; k >= 0; k = preds[k].next) {
+                int from = preds[k].blk;
+                if (visited[from] == visit) continue;
+                visited[from] = visit;
+                if (from == def_blk)
+                    add_range(node, def_pos, blkinfo[from].end_pos);
+                else {
+                    add_range(node, blkinfo[from].start_pos,
+                        blkinfo[from].end_pos);
+                    worklist[n++] = from;
+                }
+            }
+            if (n == 0) break;
+            b = worklist[--n];
+        }
+    }
+    tidy_ranges(&nodes[node]);
+}
+
+static int find_class(int node)
+{
+    while (nodes[node].parent != node) {
+        nodes[node].parent = nodes[nodes[node].parent].parent;
+        node = nodes[node].parent;
+    }
+    return node;
+}
+
+/* Put two nodes in one class, unless they are ever live together. */
+static void try_share(int a, int b)
+{
+    nodeinfo *na, *nb;
+    int i, j;
+    a = find_class(a); b = find_class(b);
+    if (a == b) return;
+    na = &nodes[a]; nb = &nodes[b];
+    if (na->slot && nb->slot) return;
+    for (i = j = 0; i < na->n_ranges && j < nb->n_ranges; ) {
+        if (na->ranges[i].to < nb->ranges[j].from) i++;
+        else if (nb->ranges[j].to < na->ranges[i].from) j++;
+        else return;
+    }
+    for (j = 0; j < nb->n_ranges; j++)
+        add_range(a, nb->ranges[j].from, nb->ranges[j].to);
+    tidy_ranges(na);
+    if (nb->slot) na->slot = nb->slot;
+    nb->parent = a;
+}
+
+/* The node behind a value, or -1 if it does not need a slot. */
+static int node_of(LLVMValueRef v)
+{
+    valinfo *vi = NULL;
+    while (LLVMIsAInstruction(v)) {
+        vi = lookup(v);
+        if (vi->kind != VK_ALIAS) break;
+        v = vi->alias_to;
+    }
+    if (LLVMIsAArgument(v)) return param_index(v);
+    return LLVMIsAInstruction(v) && vi->kind == VK_SLOT
+        ? n_params + (int)(vi - vals) : -1;
+}
+
+/* Which slots are taken when, as a set of positions for each slot. */
+static uint64_t **taken;
+static int taken_cap;
+
+static int slot_is_free(int slot, const nodeinfo *n)
+{
+    int i, w;
+    for (i = 0; i < n->n_ranges; i++) {
+        int from = n->ranges[i].from, to = n->ranges[i].to;
+        for (w = from / 64; w <= to / 64; w++) {
+            uint64_t mask = ~(uint64_t)0;
+            if (w == from / 64) mask &= ~(uint64_t)0 << (from % 64);
+            if (w == to / 64) mask &= ~(uint64_t)0 >> (63 - to % 64);
+            if (taken[slot][w] & mask) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static void take_slot(int slot, const nodeinfo *n)
+{
+    int i, p;
+    for (i = 0; i < n->n_ranges; i++)
+        for (p = n->ranges[i].from; p <= n->ranges[i].to; p++)
+            taken[slot][p / 64] |= (uint64_t)1 << (p % 64);
+}
+
+static void new_slot(void)
+{
+    taken = grow_list(taken, &taken_cap, next_slot + 1, sizeof(*taken));
+    taken[next_slot] = calloc((size_t)n_positions / 64 + 1, sizeof(uint64_t));
+    if (!taken[next_slot])
+        fatalerror("Out of memory assigning local slots");
+    next_slot++;
+}
+
+static int compare_nodes(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    int d = nodes[x].ranges[0].from - nodes[y].ranges[0].from;
+    return d ? d : x - y;
 }
 
 static void assign_slots(void)
 {
-    int p, s;
-    int pool_base, n_pool = 0;
-    int *pool_last;
+    int b, p, i, k, pass, n_order = 0, n_scratch = 0;
+    int *order;
 
-    /* The pool never outgrows the value count: each block-local value
-       occupies at most one pool slot. */
-    pool_last = my_calloc(sizeof(int), n_vals ? n_vals : 1,
-        "llvm lower slot pool");
-
-    next_slot = n_params + n_homes + 1;
-
-    /* Dedicated slots: phis (with staging where hazardous), values that
-       cross block boundaries, and multi-instruction scratch temporaries. */
-    for (p = 0; p < n_vals; p++) {
-        valinfo *vi = &vals[p];
-        if (vi->kind == VK_SLOT) {
-            if (LLVMIsAPHINode(vi->v)) {
-                vi->slot = next_slot++;
-                if (blkinfo[vi->blk].hazard) vi->scratch = next_slot++;
-            }
-            else if (vi->cross)
-                vi->slot = next_slot++;
+    n_positions = 0;
+    for (b = 0; b < n_blocks; b++) {
+        blkinfo[b].start_pos = n_positions;
+        n_positions += 2;
+        for (p = blkinfo[b].first; p <= blkinfo[b].last; p++) {
+            vals[p].pos = LLVMIsAPHINode(vals[p].v)
+                ? blkinfo[b].start_pos : n_positions;
+            n_positions += 2;
+            if (vals[p].needs_scratch) n_scratch++;
         }
-        if (vi->needs_scratch)
-            vi->scratch = next_slot++;
+        blkinfo[b].end_pos = n_positions - 1;
     }
 
-    /* Block-local values: linear scan over layout order with slot reuse.
-       Reuse requires the previous occupant's last use to lie strictly
-       before the new def, so a multi-instruction emission that writes its
-       result before reading its operands can never clobber an operand. */
-    pool_base = next_slot;
+    n_nodes = n_params + n_vals + n_scratch;
+    nodes = my_calloc(sizeof(nodeinfo), n_nodes + 1, "llvm lower nodes");
+    order = my_calloc(sizeof(int), n_nodes + 1, "llvm lower node order");
+    for (i = 0; i < n_nodes; i++) nodes[i].parent = i;
+
+    for (i = 0; i < n_params; i++) {
+        nodes[i].slot = i + 1;
+        if (param_reads[i] >= 0) find_live(i, 0, 0, param_reads[i]);
+    }
+    k = n_params + n_vals;
     for (p = 0; p < n_vals; p++) {
         valinfo *vi = &vals[p];
-        if (vi->kind != VK_SLOT || vi->cross || LLVMIsAPHINode(vi->v))
-            continue;
-        for (s = 0; s < n_pool; s++)
-            if (pool_last[s] < vi->pos) break;
-        if (s == n_pool)
-            n_pool++;
-        pool_last[s] = vi->last_use;
-        vi->slot = pool_base + s;
+        if (vi->needs_scratch)
+            add_range(k++, vi->pos, vi->pos + 1);
+        if (vi->kind != VK_SLOT || blkinfo[vi->blk].ret_only) continue;
+        find_live(n_params + p, vi->blk,
+            LLVMIsAPHINode(vi->v) || vi->early ? vi->pos : vi->pos + 1,
+            vi->first_read);
     }
-    my_free(&pool_last, "llvm lower slot pool");
 
-    next_slot += n_pool;
+    /* Save copies by sharing slots. When there is a choice, the edge back to
+       the start of a loop matters most. */
+    for (pass = 0; pass < 2 && !has_catch; pass++)
+        for (p = 0; p < n_vals; p++) {
+            LLVMValueRef in = vals[p].v;
+            if (vals[p].kind != VK_SLOT || blkinfo[vals[p].blk].ret_only)
+                continue;
+            if (LLVMIsAPHINode(in)) {
+                int n = (int)LLVMCountIncoming(in);
+                for (i = 0; i < n; i++) {
+                    int from = (int)(block_info(LLVMGetIncomingBlock(in,
+                        (unsigned)i)) - blkinfo);
+                    int src = node_of(LLVMGetIncomingValue(in, (unsigned)i));
+                    if (src >= 0 && (from >= vals[p].blk) == (pass == 0))
+                        try_share(n_params + p, src);
+                }
+            }
+            else if (LLVMIsASelectInst(in) && pass == 1) {
+                for (i = 1; i <= 2; i++) {
+                    int src = node_of(LLVMGetOperand(in, (unsigned)i));
+                    if (src >= 0) try_share(n_params + p, src);
+                }
+            }
+        }
+
+    /* Parameters keep their slots. The rest get the first which is free. */
+    next_slot = 0;
+    for (i = 0; i <= n_params + n_homes; i++) new_slot();
+    for (i = 0; i < n_nodes; i++) {
+        if (nodes[i].parent != i || nodes[i].n_ranges == 0) continue;
+        if (nodes[i].slot) take_slot(nodes[i].slot, &nodes[i]);
+        else order[n_order++] = i;
+    }
+    qsort(order, (size_t)n_order, sizeof(int), compare_nodes);
+    for (i = 0; i < n_order; i++) {
+        nodeinfo *n = &nodes[order[i]];
+        int slot = 1;
+        if (has_catch) slot = next_slot;
+        for (; slot < next_slot; slot++)
+            if ((slot <= n_params || slot > n_params + n_homes)
+                && slot_is_free(slot, n))
+                break;
+        if (slot == next_slot) new_slot();
+        take_slot(slot, n);
+        n->slot = slot;
+    }
+
+    k = n_params + n_vals;
+    for (p = 0; p < n_vals; p++) {
+        if (vals[p].kind == VK_SLOT)
+            vals[p].slot = nodes[find_class(n_params + p)].slot;
+        if (vals[p].needs_scratch)
+            vals[p].scratch = nodes[find_class(k++)].slot;
+    }
     if (next_slot - 1 > MAX_LOWER_SLOTS)
         lfail("too many local slots");
+
+    for (i = 0; i < next_slot; i++) free(taken[i]);
+    for (i = 0; i < n_nodes; i++) free(nodes[i].ranges);
+    my_free(&nodes, "llvm lower nodes");
+    my_free(&order, "llvm lower node order");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1007,6 +1436,17 @@ static assembly_operand global_op(LLVMValueRef ptr)
     if (home_index(ptr))
         return mkop(LOCALVAR_OT, n_params + home_index(ptr));
     return mkop(GLOBALVAR_OT, MAX_LOCAL_VARIABLES + idx);
+}
+
+/* Where a value lives. */
+static assembly_operand place_op(const valinfo *vi)
+{   return vi->kind == VK_GLOBAL ? global_op(vi->var) : slot_op(vi->slot);
+}
+
+static int same_place(assembly_operand a, assembly_operand b)
+{
+    return a.type == b.type && a.value == b.value
+        && (a.type == LOCALVAR_OT || a.type == GLOBALVAR_OT);
 }
 
 /* Turn an SSA value into an assembly_operand at a use site. */
@@ -1053,11 +1493,20 @@ static assembly_operand resolve(LLVMValueRef v)
         return slot_op(pi + 1);
 
     vi = underlying(v);
-    if (!vi || vi->kind != VK_SLOT) {
+    if (!vi) {
+        /* An alias of a constant. */
+        vi = lookup(v);
+        while (vi && vi->kind == VK_ALIAS) {
+            v = vi->alias_to;
+            vi = lookup(v);
+        }
+        if (!LLVMIsAInstruction(v)) return resolve(v);
+    }
+    if (!vi || !has_place(vi)) {
         lfail("operand with no representation");
         return const_op(0);
     }
-    return slot_op(vi->slot);
+    return place_op(vi);
 }
 
 static void genop_full(int internal_number, int count,
@@ -1142,8 +1591,7 @@ static void gen_label(int n)
 
 static void gen_copy(assembly_operand src, assembly_operand dst)
 {
-    if (src.type == dst.type && src.value == dst.value && src.marker == 0)
-        return;
+    if (same_place(src, dst)) return;
     gen2(copy_gc, src, dst);
 }
 
@@ -1204,65 +1652,145 @@ static void gen_cond_branch(LLVMValueRef cond, int label, int invert)
         gen_branch1(invert ? jz_gc : jnz_gc, resolve(cond), label);
 }
 
-/* Copies for the phis of succ along the edge from pred. Every phi gets
-   its own slot; the copies are a parallel assignment, staged through
-   scratch slots only when a source is another of succ's phis. */
-static void emit_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
+/* What a block which only returns does so with, coming from pred. */
+static LLVMValueRef edge_return_value(LLVMBasicBlockRef pred,
+    LLVMBasicBlockRef succ)
+{
+    LLVMValueRef v = LLVMGetOperand(LLVMGetBasicBlockTerminator(succ), 0);
+    valinfo *vi = lookup(v);
+    while (vi && vi->kind == VK_ALIAS) {
+        v = vi->alias_to;
+        vi = lookup(v);
+    }
+    if (LLVMIsAPHINode(v) && LLVMGetInstructionParent(v) == succ)
+        return incoming_for(v, pred);
+    return v;
+}
+
+/* The copies that give the phis of succ their values, on the edge from pred. */
+typedef struct edge_copy_s { assembly_operand src, dst; } edge_copy;
+static edge_copy *edge_copies;
+static int edge_copies_cap;
+
+static int collect_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
 {
     LLVMValueRef phi;
-    int n = phi_count(succ);
-
-    if (n == 0) return;
-    if (n == 1 || !edge_needs_staging(pred, succ)) {
-        for (phi = LLVMGetFirstInstruction(succ); phi && LLVMIsAPHINode(phi);
-             phi = LLVMGetNextInstruction(phi))
-            gen_copy(resolve(incoming_for(phi, pred)),
-                slot_op(lookup(phi)->slot));
-        return;
+    int n = 0;
+    for (phi = LLVMGetFirstInstruction(succ); phi && LLVMIsAPHINode(phi);
+         phi = LLVMGetNextInstruction(phi)) {
+        valinfo *vi = lookup(phi);
+        assembly_operand src;
+        if (vi->first_read < 0) continue;
+        src = resolve(incoming_for(phi, pred));
+        if (same_place(src, place_op(vi))) continue;
+        edge_copies = grow_list(edge_copies, &edge_copies_cap, n + 1,
+            sizeof(*edge_copies));
+        edge_copies[n].src = src;
+        edge_copies[n++].dst = place_op(vi);
     }
-    for (phi = LLVMGetFirstInstruction(succ); phi && LLVMIsAPHINode(phi);
-         phi = LLVMGetNextInstruction(phi))
-        gen_copy(resolve(incoming_for(phi, pred)),
-            slot_op(lookup(phi)->scratch));
-    for (phi = LLVMGetFirstInstruction(succ); phi && LLVMIsAPHINode(phi);
-         phi = LLVMGetNextInstruction(phi))
-        gen_copy(slot_op(lookup(phi)->scratch),
-            slot_op(lookup(phi)->slot));
+    return n;
+}
+
+/* The copies happen all at once, so each has to wait until no other needs the
+   old value of its destination. If they all wait, they go round in a circle:
+   put one of the old values on the stack to break it. */
+static void emit_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
+{
+    int n = collect_edge_copies(pred, succ);
+    int i, j;
+
+    while (n > 0) {
+        for (i = 0; i < n; i++) {
+            for (j = 0; j < n; j++)
+                if (j != i && same_place(edge_copies[j].src,
+                        edge_copies[i].dst))
+                    break;
+            if (j == n) break;
+        }
+        if (i < n) {
+            gen_copy(edge_copies[i].src, edge_copies[i].dst);
+            n--;
+            memmove(&edge_copies[i], &edge_copies[i + 1],
+                (size_t)(n - i) * sizeof(*edge_copies));
+            continue;
+        }
+        gen_copy(edge_copies[0].dst, stack_op());
+        for (j = 1; j < n; j++)
+            if (same_place(edge_copies[j].src, edge_copies[0].dst))
+                edge_copies[j].src = stack_op();
+    }
 }
 
 /* ---- individual instruction emission ------------------------------------ */
 
+/* Does testing this i1 value read the given place? */
+static int condition_reads(LLVMValueRef cond, assembly_operand place)
+{
+    LLVMValueRef cmp = fused_icmp_for(cond);
+    if (cmp)
+        return same_place(resolve(LLVMGetOperand(cmp, 0)), place)
+            || same_place(resolve(LLVMGetOperand(cmp, 1)), place);
+    return same_place(resolve(cond), place);
+}
+
 static void emit_icmp(LLVMValueRef in, valinfo *vi)
 {
+    int op = pred_branch_opcode(LLVMGetICmpPredicate(in));
+    assembly_operand a = resolve(LLVMGetOperand(in, 0));
+    assembly_operand b = resolve(LLVMGetOperand(in, 1));
+    assembly_operand dst = place_op(vi);
     int done = lower_alloc_label();
-    gen_copy(const_op(1), slot_op(vi->slot));
-    gen_branch2(pred_branch_opcode(LLVMGetICmpPredicate(in)),
-        resolve(LLVMGetOperand(in, 0)), resolve(LLVMGetOperand(in, 1)),
-        done);
-    gen_copy(const_op(0), slot_op(vi->slot));
+
+    if (same_place(a, dst) || same_place(b, dst)) {
+        int holds = lower_alloc_label();
+        gen_branch2(op, a, b, holds);
+        gen_copy(const_op(0), dst);
+        gen_jump(done);
+        gen_label(holds);
+        gen_copy(const_op(1), dst);
+    }
+    else {
+        gen_copy(const_op(1), dst);
+        gen_branch2(op, a, b, done);
+        gen_copy(const_op(0), dst);
+    }
     gen_label(done);
 }
 
 static void emit_select(LLVMValueRef in, valinfo *vi)
 {
     LLVMValueRef cond = LLVMGetOperand(in, 0);
-    assembly_operand dst = slot_op(vi->slot);
+    assembly_operand x = resolve(LLVMGetOperand(in, 1));
+    assembly_operand y = resolve(LLVMGetOperand(in, 2));
+    assembly_operand dst = place_op(vi);
     int done;
 
     if (LLVMIsAConstantInt(cond)) {
-        gen_copy(resolve((const_int_value(cond) & 1)
-                ? LLVMGetOperand(in, 1) : LLVMGetOperand(in, 2)),
-            dst);
+        gen_copy((const_int_value(cond) & 1) ? x : y, dst);
         return;
     }
     if (LLVMIsUndef(cond) || LLVMIsPoison(cond)) {
-        gen_copy(resolve(LLVMGetOperand(in, 2)), dst);
+        gen_copy(y, dst);
         return;
     }
     done = lower_alloc_label();
-    gen_copy(resolve(LLVMGetOperand(in, 1)), dst);
-    gen_cond_branch(cond, done, FALSE);
-    gen_copy(resolve(LLVMGetOperand(in, 2)), dst);
+    if (same_place(y, dst)) {
+        gen_cond_branch(cond, done, TRUE);
+        gen_copy(x, dst);
+    }
+    else if (same_place(x, dst) || !condition_reads(cond, dst)) {
+        gen_copy(x, dst);
+        gen_cond_branch(cond, done, FALSE);
+        gen_copy(y, dst);
+    }
+    else {
+        int holds = lower_alloc_label();
+        gen_cond_branch(cond, holds, FALSE);
+        gen_copy(y, dst);
+        gen_jump(done);
+        gen_label(holds);
+        gen_copy(x, dst);
+    }
     gen_label(done);
 }
 
@@ -1276,7 +1804,7 @@ static void emit_udiv_urem(LLVMValueRef in, valinfo *vi)
     assembly_operand x = resolve(LLVMGetOperand(in, 0));
     uint32_t c = (uint32_t)LLVMConstIntGetZExtValue(LLVMGetOperand(in, 1));
     assembly_operand cop = const_op((int32)c);
-    assembly_operand D = slot_op(vi->slot);
+    assembly_operand D = place_op(vi);
     int done;
 
     if (c == 1) {
@@ -1342,17 +1870,22 @@ static void emit_minmax(LLVMValueRef in, valinfo *vi, const char *name)
 {
     assembly_operand a = resolve(LLVMGetOperand(in, 0));
     assembly_operand b = resolve(LLVMGetOperand(in, 1));
+    assembly_operand dst = place_op(vi);
     int done = lower_alloc_label();
-    int keep_a_op;
+    int keep_op;
 
-    if (name_has_prefix(name, "llvm.smax.")) keep_a_op = jge_gc;
-    else if (name_has_prefix(name, "llvm.smin.")) keep_a_op = jle_gc;
-    else if (name_has_prefix(name, "llvm.umax.")) keep_a_op = jgeu_gc;
-    else keep_a_op = jleu_gc;
+    if (same_place(b, dst)) {
+        assembly_operand t = a;
+        a = b; b = t;
+    }
+    if (name_has_prefix(name, "llvm.smax.")) keep_op = jge_gc;
+    else if (name_has_prefix(name, "llvm.smin.")) keep_op = jle_gc;
+    else if (name_has_prefix(name, "llvm.umax.")) keep_op = jgeu_gc;
+    else keep_op = jleu_gc;
 
-    gen_copy(a, slot_op(vi->slot));
-    gen_branch2(keep_a_op, a, b, done);
-    gen_copy(b, slot_op(vi->slot));
+    gen_copy(a, dst);
+    gen_branch2(keep_op, a, b, done);
+    gen_copy(b, dst);
     gen_label(done);
 }
 
@@ -1364,7 +1897,7 @@ static void emit_fsh(LLVMValueRef in, valinfo *vi, int left)
     assembly_operand b = resolve(LLVMGetOperand(in, 1));
     int32 c = (int32)((uint32_t)LLVMConstIntGetZExtValue(
         LLVMGetOperand(in, 2)) & 31);
-    assembly_operand D = slot_op(vi->slot);
+    assembly_operand D = place_op(vi);
 
     if (c == 0) {
         gen_copy(left ? a : b, D);
@@ -1387,9 +1920,9 @@ static void emit_abs(LLVMValueRef in, valinfo *vi)
 {
     assembly_operand x = resolve(LLVMGetOperand(in, 0));
     int done = lower_alloc_label();
-    gen_copy(x, slot_op(vi->slot));
+    gen_copy(x, place_op(vi));
     gen_branch2(jge_gc, x, const_op(0), done);
-    gen2(neg_gc, x, slot_op(vi->slot));
+    gen2(neg_gc, x, place_op(vi));
     gen_label(done);
 }
 
@@ -1448,12 +1981,12 @@ static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
         int taken = lower_alloc_label();
         ops[n_src] = branch_op(taken);
         genop(opnum, opct, ops);
-        if (vi->kind == VK_SLOT) {
+        if (has_place(vi)) {
             int done = lower_alloc_label();
-            gen_copy(const_op(0), slot_op(vi->slot));
+            gen_copy(const_op(0), place_op(vi));
             gen_jump(done);
             gen_label(taken);
-            gen_copy(const_op(1), slot_op(vi->slot));
+            gen_copy(const_op(1), place_op(vi));
             gen_label(done);
         }
         else
@@ -1461,8 +1994,8 @@ static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
         return;
     }
     if (flags & OPFLAG_STORE)
-        ops[n_src] = (vi->kind == VK_SLOT)
-            ? slot_op(vi->slot)
+        ops[n_src] = (has_place(vi))
+            ? place_op(vi)
             : mkop(ZEROCONSTANT_OT, 0);   /* discard */
     genop(opnum, opct, ops);
 }
@@ -1491,7 +2024,7 @@ static void emit_instruction(LLVMValueRef in)
         return;
 
     case LLVMICmp:
-        if (vi->kind == VK_SLOT)
+        if (has_place(vi))
             emit_icmp(in, vi);
         return;  /* VK_FUSED: emitted by the user */
 
@@ -1502,16 +2035,13 @@ static void emit_instruction(LLVMValueRef in)
     case LLVMPHI:
         return;  /* filled by edge copies */
 
-    case LLVMFreeze:
-        return;  /* alias */
-
     case LLVMZExt:
-        if (vi->kind == VK_SLOT) {
+        if (has_place(vi)) {
             /* zext(trunc x): mask x down. */
             LLVMValueRef trunc = LLVMGetOperand(in, 0);
             int sw = int_width(trunc);
             gen3(bitand_gc, resolve(LLVMGetOperand(trunc, 0)),
-                const_op(sw == 8 ? 0xff : 0xffff), slot_op(vi->slot));
+                const_op(sw == 8 ? 0xff : 0xffff), place_op(vi));
         }
         return;  /* i1: alias */
 
@@ -1520,24 +2050,26 @@ static void emit_instruction(LLVMValueRef in)
             int sw = int_width(src);
             if (sw == 1)
                 /* 0/1 -> 0/-1 */
-                gen2(neg_gc, resolve(src), slot_op(vi->slot));
+                gen2(neg_gc, resolve(src), place_op(vi));
             else
                 /* sext(trunc x): native sign-extend of x's low bits. */
                 gen2(sw == 8 ? sexb_gc : sexs_gc,
-                    resolve(LLVMGetOperand(src, 0)), slot_op(vi->slot));
+                    resolve(LLVMGetOperand(src, 0)), place_op(vi));
         }
         return;
 
     case LLVMTrunc:
         if (int_width(in) == 1)
             gen3(bitand_gc, resolve(LLVMGetOperand(in, 0)), const_op(1),
-                slot_op(vi->slot));
+                place_op(vi));
         return;  /* i8/i16: handled by extending users */
 
     case LLVMLoad:
-        gen_copy(global_op(LLVMGetOperand(in, 0)), slot_op(vi->slot));
+        if (vi->omit) return;
+        gen_copy(global_op(LLVMGetOperand(in, 0)), place_op(vi));
         return;
     case LLVMStore:
+        if (vi->omit) return;
         gen_copy(resolve(LLVMGetOperand(in, 0)),
             global_op(LLVMGetOperand(in, 1)));
         return;
@@ -1566,7 +2098,7 @@ static void emit_instruction(LLVMValueRef in)
             }
             if (strcmp(name, "i6.deref") == 0) {
                 gen_copy(deref_op(LLVMGetOperand(in, 0)),
-                    slot_op(vi->slot));
+                    place_op(vi));
                 return;
             }
             if (strcmp(name, "i6.deref.store") == 0) {
@@ -1579,8 +2111,8 @@ static void emit_instruction(LLVMValueRef in)
                 return;
             }
             if (strcmp(name, "i6.stkpop") == 0) {
-                gen_copy(stack_op(), (vi->kind == VK_SLOT)
-                    ? slot_op(vi->slot) : zero_operand);
+                gen_copy(stack_op(), (has_place(vi))
+                    ? place_op(vi) : zero_operand);
                 return;
             }
             {   int32 vopnum, vcode;
@@ -1603,8 +2135,8 @@ static void emit_instruction(LLVMValueRef in)
                             ops[j] = stack_op();
                             break;
                         case 'r':
-                            ops[j] = (vi->kind == VK_SLOT)
-                                ? slot_op(vi->slot)
+                            ops[j] = (has_place(vi))
+                                ? place_op(vi)
                                 : mkop(ZEROCONSTANT_OT, 0);
                             break;
                         }
@@ -1616,12 +2148,12 @@ static void emit_instruction(LLVMValueRef in)
                             genop_custom(count, ops, vcode, vflags);
                         else
                             genop(vopnum, count, ops);
-                        if (vi->kind == VK_SLOT) {
+                        if (has_place(vi)) {
                             int done = lower_alloc_label();
-                            gen_copy(const_op(0), slot_op(vi->slot));
+                            gen_copy(const_op(0), place_op(vi));
                             gen_jump(done);
                             gen_label(taken);
-                            gen_copy(const_op(1), slot_op(vi->slot));
+                            gen_copy(const_op(1), place_op(vi));
                             gen_label(done);
                         }
                         else
@@ -1658,12 +2190,12 @@ static void emit_instruction(LLVMValueRef in)
                 ops[0] = slot_op(tok->slot);
                 ops[1] = branch_op(taken);
                 genop(catch_gc, 2, ops);
-                if (vi->kind == VK_SLOT) {
+                if (has_place(vi)) {
                     int done = lower_alloc_label();
-                    gen_copy(const_op(0), slot_op(vi->slot));
+                    gen_copy(const_op(0), place_op(vi));
                     gen_jump(done);
                     gen_label(taken);
-                    gen_copy(const_op(1), slot_op(vi->slot));
+                    gen_copy(const_op(1), place_op(vi));
                     gen_label(done);
                 }
                 else
@@ -1679,20 +2211,91 @@ static void emit_instruction(LLVMValueRef in)
         return;
     }
     gen3(op, resolve(LLVMGetOperand(in, 0)), resolve(LLVMGetOperand(in, 1)),
-        slot_op(vi->slot));
+        place_op(vi));
 }
 
 /* ---- terminator emission ------------------------------------------------ */
 
-/* Emit the phi copies for an edge and transfer control to succ, falling
-   through when succ is the next block in layout and nothing (such as a
-   pending stub) sits in between. */
-static void emit_goto_edge(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ,
-    LLVMBasicBlockRef next_bb, int force_jump)
+/* Code for an edge which could not be put in line, to follow the routine. */
+typedef struct stub_s {
+    int label;
+    LLVMBasicBlockRef pred, succ;
+    int source_point;
+} stub;
+static stub *stubs;
+static int n_stubs, stubs_cap;
+
+static int stub_label(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
 {
+    int i;
+    for (i = n_stubs - 1; i >= 0 && stubs[i].pred == pred; i--)
+        if (stubs[i].succ == succ) return stubs[i].label;
+    stubs = grow_list(stubs, &stubs_cap, n_stubs + 1, sizeof(*stubs));
+    stubs[n_stubs].label = lower_alloc_label();
+    stubs[n_stubs].pred = pred;
+    stubs[n_stubs].succ = succ;
+    stubs[n_stubs].source_point = cur_source_point;
+    return stubs[n_stubs++].label;
+}
+
+/* Take an edge: make the copies for the phis and go to succ, falling through
+   if it comes next. If all that succ does is return, do that instead. */
+static void emit_goto_edge(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ,
+    LLVMBasicBlockRef next_bb)
+{
+    if (block_info(succ)->ret_only) {
+        gen1(return_gc, resolve(edge_return_value(pred, succ)));
+        return;
+    }
     emit_edge_copies(pred, succ);
-    if (force_jump || succ != next_bb)
+    if (succ != next_bb)
         gen_jump(block_info(succ)->label);
+}
+
+/* If a branch instruction can take this edge by itself, find its target: the
+   block, or one of the special targets which return 0 or 1. */
+static int edge_branch_target(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ,
+    int *target)
+{
+    if (block_info(succ)->ret_only) {
+        assembly_operand v = resolve(edge_return_value(pred, succ));
+        if (v.marker || (v.type != ZEROCONSTANT_OT
+                && v.type != BYTECONSTANT_OT) || (v.value != 0 && v.value != 1))
+            return FALSE;
+        *target = v.value ? -4 : -3;
+        return TRUE;
+    }
+    *target = block_info(succ)->label;
+    return collect_edge_copies(pred, succ) == 0;
+}
+
+/* A two-way branch. One edge has to be taken by the branch instruction, going
+   through a stub if it has work to do. The other follows in line. */
+static void emit_two_way(LLVMValueRef cond, LLVMBasicBlockRef bb,
+    LLVMBasicBlockRef then_bb, LLVMBasicBlockRef else_bb,
+    LLVMBasicBlockRef next_bb)
+{
+    int then_target, else_target, take_then;
+    int then_ok = edge_branch_target(bb, then_bb, &then_target);
+    int else_ok = edge_branch_target(bb, else_bb, &else_target);
+
+    if (then_ok != else_ok)
+        take_then = then_ok;
+    else if (then_bb == next_bb || else_bb == next_bb)
+        take_then = else_bb == next_bb;
+    else
+        /* Neither falls through, so one needs a jump after the branch.
+           Returning does not. */
+        take_then = then_ok ? then_target < 0 || else_target >= 0
+            : !block_info(else_bb)->ret_only;
+
+    if (take_then)
+        gen_cond_branch(cond, then_ok ? then_target : stub_label(bb, then_bb),
+            FALSE);
+    else
+        gen_cond_branch(cond, else_ok ? else_target : stub_label(bb, else_bb),
+            TRUE);
+    emit_goto_edge(bb, take_then ? else_bb : then_bb, next_bb);
 }
 
 static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
@@ -1714,14 +2317,12 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
 
     case LLVMBr:
         if (!LLVMIsConditional(term)) {
-            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb, FALSE);
+            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb);
             return;
         }
         {   LLVMValueRef cond = LLVMGetCondition(term);
             LLVMBasicBlockRef then_bb = LLVMGetSuccessor(term, 0);
             LLVMBasicBlockRef else_bb = LLVMGetSuccessor(term, 1);
-            LLVMBasicBlockRef btarget, gtarget;
-            int invert, stub, blabel;
 
             if (then_bb == else_bb || LLVMIsAConstantInt(cond)
                 || LLVMIsUndef(cond) || LLVMIsPoison(cond)) {
@@ -1733,26 +2334,10 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
                 if (then_bb != else_bb
                     && (LLVMIsUndef(cond) || LLVMIsPoison(cond)))
                     chosen = else_bb;
-                emit_goto_edge(bb, chosen, next_bb, FALSE);
+                emit_goto_edge(bb, chosen, next_bb);
                 return;
             }
-            /* Branch on the true edge; fall through / jump on the false
-               edge — inverted when the true edge is the natural
-               fallthrough. A branch target with phis needs a stub for
-               its copies. */
-            btarget = then_bb; gtarget = else_bb; invert = FALSE;
-            if (then_bb == next_bb && else_bb != next_bb) {
-                btarget = else_bb; gtarget = then_bb; invert = TRUE;
-            }
-            stub = phi_count(btarget) != 0;
-            blabel = stub ? lower_alloc_label() : block_info(btarget)->label;
-            gen_cond_branch(cond, blabel, invert);
-            emit_goto_edge(bb, gtarget, next_bb, stub);
-            if (stub) {
-                gen_label(blabel);
-                emit_edge_copies(bb, btarget);
-                gen_jump(block_info(btarget)->label);
-            }
+            emit_two_way(cond, bb, then_bb, else_bb, next_bb);
         }
         return;
 
@@ -1760,37 +2345,16 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
         {   assembly_operand cond = resolve(LLVMGetOperand(term, 0));
             int nops = LLVMGetNumOperands(term);
             int n_cases = (nops - 2) / 2;
-            int *stub_label = NULL;
-            int c, n_stubs = 0;
+            int c, target;
 
-            if (n_cases > 0) {
-                stub_label = my_calloc(sizeof(int), n_cases,
-                    "llvm lower switch stubs");
-            }
             for (c = 0; c < n_cases; c++) {
                 LLVMBasicBlockRef dest = LLVMGetSuccessor(term, c + 1);
-                int target;
-                stub_label[c] = -1;
-                if (phi_count(dest) != 0) {
-                    stub_label[c] = lower_alloc_label();
-                    target = stub_label[c];
-                    n_stubs++;
-                }
-                else
-                    target = block_info(dest)->label;
+                if (!edge_branch_target(bb, dest, &target))
+                    target = stub_label(bb, dest);
                 gen_branch2(jeq_gc, cond,
                     resolve(LLVMGetOperand(term, 2 + 2 * c)), target);
             }
-            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb,
-                n_stubs > 0);
-            for (c = 0; c < n_cases; c++) {
-                if (stub_label[c] < 0) continue;
-                gen_label(stub_label[c]);
-                emit_edge_copies(bb, LLVMGetSuccessor(term, c + 1));
-                gen_jump(block_info(LLVMGetSuccessor(term, c + 1))->label);
-            }
-            if (stub_label)
-                my_free(&stub_label, "llvm lower switch stubs");
+            emit_goto_edge(bb, LLVMGetSuccessor(term, 0), next_bb);
         }
         return;
 
@@ -1804,21 +2368,93 @@ static void emit_terminator(LLVMValueRef term, LLVMBasicBlockRef bb,
 /*   Driver                                                                  */
 /* ------------------------------------------------------------------------- */
 
-extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
-    const char **fail_reason, int *insts_out)
+static void lower_free(void)
+{
+    free(index_table); index_table = NULL;
+    free(reads); reads = NULL; reads_cap = 0;
+    free(preds); preds = NULL; preds_cap = 0;
+    free(taken); taken = NULL; taken_cap = 0;
+    free(edge_copies); edge_copies = NULL; edge_copies_cap = 0;
+    free(stubs); stubs = NULL; stubs_cap = 0;
+    my_free(&reads_at, "llvm lower reads");
+    my_free(&param_reads, "llvm lower parameter reads");
+    my_free(&visited, "llvm lower visited blocks");
+    my_free(&worklist, "llvm lower block worklist");
+    my_free(&vals, "llvm lower values");
+    my_free(&blkinfo, "llvm lower blocks");
+    lowered_dispose();
+}
+
+/* Phase A. */
+static void plan_routine(void)
+{
+    LLVMValueRef in;
+    int b, p;
+
+    for (p = 0; p < n_vals && !lower_failed; p++)
+        classify(vals[p].v, &vals[p]);
+    for (p = 0; p < n_vals && !lower_failed; p++)
+        validate(vals[p].v);
+    if (lower_failed) return;
+    for (b = 0; b < n_blocks; b++) {
+        in = LLVMGetBasicBlockTerminator(blkinfo[b].bb);
+        if (!in || in != vals[blkinfo[b].last].v) {
+            lfail("block without a terminator");
+            return;
+        }
+    }
+    flow_pass();
+    global_pass();
+    assign_slots();
+}
+
+/* Phase B: build a self-contained product, changing no assembler state. */
+static void emit_routine(void)
+{
+    int b, next, p, i;
+
+    lowered_reset(next_slot - 1);
+    for (b = 1; b < n_blocks; b++)
+        blkinfo[b].label = lower_alloc_label();
+
+    for (b = 0; b < n_blocks; b++) {
+        if (blkinfo[b].ret_only) continue;
+        for (next = b + 1; next < n_blocks && blkinfo[next].ret_only; next++) ;
+        if (b > 0)
+            gen_label(blkinfo[b].label);
+        for (p = blkinfo[b].first; p <= blkinfo[b].last && !lower_failed; p++) {
+            cur_source_point = debugfile_switch
+                ? (int)LLVMGetDebugLocLine(vals[p].v) : 0;
+            if (p == blkinfo[b].last)
+                emit_terminator(vals[p].v, blkinfo[b].bb,
+                    next < n_blocks ? blkinfo[next].bb : NULL);
+            else
+                emit_instruction(vals[p].v);
+        }
+    }
+    for (i = 0; i < n_stubs; i++) {
+        gen_label(stubs[i].label);
+        cur_source_point = stubs[i].source_point;
+        emit_goto_edge(stubs[i].pred, stubs[i].succ, NULL);
+    }
+}
+
+extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
+    int *insts_out)
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in;
-    int i, total_slots, n_insts;
+    int i, ok;
 
-    (void)m;
     cur_fn = fn;
     lower_failed = FALSE;
     lower_fail_reason = NULL;
     *insts_out = 0;
+    n_emitted = n_stubs = 0;
     last_emit_noreturn = FALSE;
     n_params = (int)LLVMCountParams(fn);
     n_homes = 0;
+    has_catch = FALSE;
 
     if (n_params != no_locals) {
         /* Direct codegen defines params = locals; disagreement means a bug. */
@@ -1829,108 +2465,58 @@ extern int llvm_lower_routine(LLVMModuleRef m, LLVMValueRef fn,
 
     /* Count and table up blocks and instructions. */
     n_blocks = 0;
-    n_insts = 0;
+    n_vals = 0;
     for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
         n_blocks++;
         for (in = LLVMGetFirstInstruction(bb); in;
              in = LLVMGetNextInstruction(in))
-            n_insts++;
+            n_vals++;
     }
     if (n_blocks == 0) {
         *fail_reason = "empty function";
         return FALSE;
     }
 
-    vals = my_calloc(sizeof(valinfo), n_insts ? n_insts : 1,
-        "llvm lower values");
+    vals = my_calloc(sizeof(valinfo), n_vals + 1, "llvm lower values");
     blkinfo = my_calloc(sizeof(blockinfo), n_blocks, "llvm lower blocks");
+    reads_at = my_calloc(sizeof(int), n_vals + 1, "llvm lower reads");
+    param_reads = my_calloc(sizeof(int), n_params + 1,
+        "llvm lower parameter reads");
+    visited = my_calloc(sizeof(int), n_blocks, "llvm lower visited blocks");
+    worklist = my_calloc(sizeof(int), n_blocks, "llvm lower block worklist");
+    visit = 0;
+    index_init(n_vals + n_blocks);
+    for (i = 0; i < n_params; i++) param_reads[i] = -1;
+
+    n_blocks = 0;
     n_vals = 0;
-
-    i = 0;
     for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
-        blkinfo[i].bb = bb;
-        blkinfo[i].label = -1;
-        i++;
-    }
-
-    /* Phase A. */
-    {   int bi = 0;
-        for (bb = LLVMGetFirstBasicBlock(fn); bb && !lower_failed;
-             bb = LLVMGetNextBasicBlock(bb), bi++) {
-            for (in = LLVMGetFirstInstruction(bb); in && !lower_failed;
-                 in = LLVMGetNextInstruction(in)) {
-                classify(in, &vals[n_vals]);
-                vals[n_vals].pos = n_vals;
-                vals[n_vals].blk = bi;
-                blkinfo[bi].end_pos = n_vals;
-                n_vals++;
-            }
-        }
-    }
-    if (!lower_failed) {
-        for (bb = LLVMGetFirstBasicBlock(fn); bb && !lower_failed;
-             bb = LLVMGetNextBasicBlock(bb))
-            for (in = LLVMGetFirstInstruction(bb); in && !lower_failed;
-                 in = LLVMGetNextInstruction(in))
-                validate(in);
-    }
-    if (!lower_failed) liveness_pass();
-    if (!lower_failed) block_analysis();
-    if (!lower_failed) assign_slots();
-
-    if (lower_failed) {
-        *fail_reason = lower_fail_reason;
-        my_free(&vals, "llvm lower values");
-        my_free(&blkinfo, "llvm lower blocks");
-        return FALSE;
-    }
-
-    /* Phase B builds a self-contained product. No assembler state changes
-       until the complete product is committed below. */
-    total_slots = next_slot - 1;
-    if (total_slots < no_locals) total_slots = no_locals;
-    n_emitted = 0;
-    lowered_reset(total_slots);
-    for (i = 1; i < n_blocks; i++)
-        blkinfo[i].label = lower_alloc_label();
-
-    for (i = 0; i < n_blocks && !lower_failed; i++) {
-        LLVMBasicBlockRef next_bb =
-            (i + 1 < n_blocks) ? blkinfo[i + 1].bb : NULL;
-        bb = blkinfo[i].bb;
-        if (i > 0)
-            gen_label(blkinfo[i].label);
-        for (in = LLVMGetFirstInstruction(bb); in && !lower_failed;
+        blkinfo[n_blocks].bb = bb;
+        blkinfo[n_blocks].label = -1;
+        blkinfo[n_blocks].first = n_vals;
+        blkinfo[n_blocks].first_pred = -1;
+        index_add(bb, n_blocks);
+        for (in = LLVMGetFirstInstruction(bb); in;
              in = LLVMGetNextInstruction(in)) {
-            cur_source_point = debugfile_switch
-                ? (int)LLVMGetDebugLocLine(in) : 0;
-            if (in == LLVMGetBasicBlockTerminator(bb))
-                emit_terminator(in, bb, next_bb);
-            else
-                emit_instruction(in);
+            vals[n_vals].v = in;
+            vals[n_vals].blk = n_blocks;
+            reads_at[n_vals] = -1;
+            index_add(in, n_vals++);
         }
+        blkinfo[n_blocks++].last = n_vals - 1;
     }
 
-    if (lower_failed) {
+    plan_routine();
+    if (!lower_failed) emit_routine();
+    ok = !lower_failed;
+    if (!ok)
         *fail_reason = lower_fail_reason;
-        lowered_dispose();
-        my_free(&vals, "llvm lower values");
-        my_free(&blkinfo, "llvm lower blocks");
-        return FALSE;
-    }
-
-    if (!llvm_commit_lowered_routine(&lowered)) {
+    else if (!llvm_commit_lowered_routine(&lowered)) {
         *fail_reason = "lowered routine commit failed";
-        lowered_dispose();
-        my_free(&vals, "llvm lower values");
-        my_free(&blkinfo, "llvm lower blocks");
-        return FALSE;
+        ok = FALSE;
     }
-
-    *insts_out = n_emitted;
-    lowered_dispose();
-
-    my_free(&vals, "llvm lower values");
-    my_free(&blkinfo, "llvm lower blocks");
-    return TRUE;
+    else
+        *insts_out = n_emitted;
+    lower_free();
+    return ok;
 }
