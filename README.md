@@ -138,6 +138,9 @@ Two compliance stories exercise the API surface beyond ordinary game code:
   the classic build must pass every check and the direct build may fail only
   the layout-sensitive checks pinned in `tests/complianceTest.nix`.
 
+The `i7-*` stories are one-room games as Inform 7 writes them out, nearly all
+Inform 7 runtime code. They come from the `inform6-testing` flake input.
+
 `cloak.inf` needs the Inform 6 standard library, which comes from the
 `inform6lib` flake input. The devshell exports its path as `INFORM6_LIB`. When
 compiling by hand, pass `+language_name=english`: the compiler's default is

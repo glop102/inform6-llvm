@@ -6,12 +6,21 @@ let
     "metaclass-region-regression"
     "veneer-compliance"
     "cloak"
+    "i7-6G60"
+    "i7-6M62"
+    "i7-10"
   ];
+  inputs = {
+    cloak = ./cloak.walk;
+    i7-6G60 = ./i7.walk;
+    i7-6M62 = ./i7.walk;
+    i7-10 = ./i7.walk;
+  };
   stories = map (name: {
     inherit name;
     classic = compiledStories.classic.${name};
     direct = compiledStories.direct.${name};
-    input = if name == "cloak" then ./cloak.walk else "/dev/null";
+    input = inputs.${name} or "/dev/null";
   }) names;
   glulxercise = {
     classic = compiledStories.classic.glulxercise;

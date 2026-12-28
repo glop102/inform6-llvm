@@ -98,7 +98,7 @@ in {
   };
 
   compiledStories = final.callPackage ./stories {
-    inform6lib = flakeInputs.inform6lib;
+    inherit (flakeInputs) inform6lib inform6-testing;
   };
 
   inherit testApps;
