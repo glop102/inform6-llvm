@@ -32,7 +32,7 @@ Applies to every item below.
 - Neither existing static diagnostic is a target cost: `input=` is the
   pre-optimization IR instruction count (a measure of the builder's
   verbosity), and `emitted=` counts buffered lowerer events, not final
-  encoded opcodes. See item 4.
+  encoded opcodes. See item 3.
 
 ## Invariants any change must preserve
 
@@ -87,25 +87,7 @@ work, which is neither safe nor measurable until they exist.
 
 ---
 
-## 1. Upstream's regression suite
-
-[erkyrath/Inform6-Testing](https://github.com/erkyrath/Inform6-Testing) is
-already a flake input. Compile its programs with both compilers and compare. This
-goes in this repository's tests, and checks correctness only.
-
-- Take the list of programs, options, include paths, defines and memory settings
-  from the suite's own `runtest.py`, so that updating the input updates the test.
-- Compare the exit status and every error and warning. Leave out only what must
-  differ: code sizes, addresses, counts of instructions, and version banners.
-- Run each story which compiles and compare transcripts. Give those which wait
-  for input a script, and those which never end a time limit.
-- Cover the option sets which change code generation or parsing: debugging files,
-  omitting unused routines, and strict mode off.
-- Expected differences go in one short list in the test, with a reason for each.
-- It is the independent check on parser-visible state. Once it runs, see whether
-  the bespoke `cloak.inf` setup still earns its place.
-
-## 2. A verified LLVM dialect
+## 1. A verified LLVM dialect
 
 The optimizer consumes a private dialect (`i6.g<n>` globals, `i6.sym`, opaque
 `i6.<opcode>` calls with `.s`/`.br`/`.ss2` protocol suffixes, `i6.custom.*` and
@@ -139,7 +121,7 @@ Direction:
   assemble correctly while being misgraded for LLVM, rejected by the lowerer,
   or reconstructed with the wrong protocol.
 
-## 3. A definedness policy for poison and undef
+## 2. A definedness policy for poison and undef
 
 The builder correctly avoids native LLVM operations where Glulx-defined
 behavior would be LLVM UB (division, oversized shifts). That policy is sound
@@ -156,7 +138,7 @@ it before either.
 - `freeze` is legalized according to that policy rather than assumed free in
   all contexts.
 
-## 4. Pre/post target-cost measurement
+## 3. Pre/post target-cost measurement
 
 No cost model can be built on lowerer event counts. The encoder can
 delete an unconditional jump and change branch widths after the fact; opaque
@@ -224,7 +206,7 @@ Profile-weighted acceptance is a separate, explicit policy.
 Also track compiler peak RSS and compile time on the largest corpus game as
 first-class benchmark outputs — all IR lives to end of pass.
 
-## 5. Better target shapes
+## 4. Better target shapes
 
 Rank by measuring executed instructions of each kind, not by reading listings.
 
@@ -249,9 +231,9 @@ Rank by measuring executed instructions of each kind, not by reading listings.
 Policy: generic algebraic and CFG optimization belongs in LLVM or in
 legalization. Where values live, copies, and block layout depend on the target
 and belong in the lowerer. Branch frequency is unknown, so weigh
-paths by nothing but loop nesting, or use the cost model from item 4.
+paths by nothing but loop nesting, or use the cost model from item 3.
 
-## 6. Effect-ladder refinement
+## 5. Effect-ladder refinement
 
 Only with proof. Start with focused contracts; never mark an operation more
 freely because of likely program behavior.
@@ -268,10 +250,10 @@ freely because of likely program behavior.
   does not narrow its behavior enough to buy the optimization. A useful
   refinement needs a narrower modeled VM memory class, or another sound
   no-callback distinction.
-- Most of this limit dissolves via items 7–9 instead: a visible callee's
+- Most of this limit dissolves via items 6–8 instead: a visible callee's
   effects can be inferred rather than assumed.
 
-## 7. Real IR calls, without inlining
+## 6. Real IR calls, without inlining
 
 Devirtualize `i6.callf*(i6.sym)` sites whose callee is a known routine marker
 into real IR calls between module functions. Do this as its own step, with
@@ -299,7 +281,7 @@ routine being address-taken elsewhere does not make an independently resolved
 direct call site indirect. `Replace` and C0 are the stronger initial
 exclusions.
 
-## 8. A deliberate module pipeline with effect inference
+## 7. A deliberate module pipeline with effect inference
 
 Real IR calls do **not** by themselves gain inferred effects — the current
 pipeline is per-function and textual, with no inference mechanism. Add module
@@ -307,7 +289,7 @@ passes with the inliner still disabled, include an appropriate effect
 inference, and verify and legalize every function before any output. Bottom-up
 inference shrinks barriers even at call sites that are never inlined.
 
-## 9. Controlled inlining
+## 8. Controlled inlining
 
 Only now. Inlining a callee dissolves its barrier as a side effect — LLVM sees
 the actual global accesses instead of assuming a full clobber — so limits 1 and
@@ -315,13 +297,13 @@ the actual global accesses instead of assuming a full clobber — so limits 1 an
 
 - Gate on a cost model in Glulx terms, **not** LLVM's native-target heuristics:
   final opcode classes, call/frame savings, code growth, slot pressure, and
-  operand-width changes, i.e. the post-encoder costs from item 4.
+  operand-width changes, i.e. the post-encoder costs from item 3.
 - Rank candidates by measured dynamic attribution — calls times per-call
   overhead — starting with the small hot veneer helpers the benchmarks already
   attribute.
 - Do not hand-roll profitability rules without a measured cost model.
 
-## 10. A frontend semantic boundary
+## 9. A frontend semantic boundary
 
 Long-term, and the reason several items above are expensive. The streaming
 parser is not itself a defect and rewriting the frontend into an AST compiler
@@ -347,7 +329,7 @@ whole-routine AST:
 - Expression-tree consumption is explicit in the API.
 - LLVM generation consumes those decisions without driving the parser.
 
-## 11. Corpus and benchmark expansion
+## 10. Corpus and benchmark expansion
 
 New benchmarks belong in the `if6-bench` repository.
 
@@ -400,9 +382,9 @@ coverage, story size, static instructions, and dynamic instructions.
 **Consider typed memory and fuller Glk modeling only after** corpus validation
 shows the additional optimization scope is worthwhile.
 
-## 12. Infrastructure and smaller items
+## 11. Infrastructure and smaller items
 
-- **Linux CI that requires the real LLVM pipeline** and `glulxe`, instead of permitting local dependency skips.
+- **Linux CI** which builds the compiler and runs all the tests.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
   string, memory effects use private numeric masks with version conditionals,
   and attribute-kind lookup is unchecked. A pass-name or optimized-shape change

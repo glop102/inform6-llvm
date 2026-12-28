@@ -12,6 +12,9 @@ let
     lowerer = final.callPackage ./tests/lowererTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
     recursion = final.callPackage ./tests/recursionTest.nix { };
+    upstreamSuite = final.callPackage ./tests/upstreamSuiteTest.nix {
+      inherit (flakeInputs) inform6-testing;
+    };
   };
 in {
   cheapglk = final.stdenv.mkDerivation {

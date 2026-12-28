@@ -115,6 +115,11 @@ static int *labeluse;     /* Counters indicating how many times a given label
 static memory_list labeluse_memlist;
 static int labeluse_size; /* Entries up to here are initialized */
 
+static int *source_branches; /* The label each branch in the source goes to,
+                                for the routine being parsed. */
+static memory_list source_branches_memlist;
+static int no_source_branches;
+
 static sequencepointinfo *sequence_points; /* Allocated to next_sequence_point.
                                               Only used when debugfile_switch
                                               is set.                        */
@@ -318,6 +323,9 @@ extern void asm_parser_note_opcode(int terminates_flow)
 extern void asm_parser_note_branch(int32 label)
 {
     mark_label_used(label);
+    ensure_memory_list_available(&source_branches_memlist,
+        no_source_branches+1);
+    source_branches[no_source_branches++] = label;
 }
 
 extern void asm_parser_note_label(void)
@@ -357,6 +365,13 @@ extern void asm_parser_warn_unreachable(void)
 extern int asm_parser_label_is_used(int n)
 {
     return n >= 0 && n < labeluse_size && labeluse[n];
+}
+
+/* The label has a position, though not known yet: see assemble_routine_end. */
+extern void asm_parser_bind_label(int n)
+{
+    if (n >= 0 && n < next_label)
+        labels[n].offset = 0;
 }
 
 /* Is a label set at this position unreachable? Normally every label is assumed
@@ -1879,14 +1894,17 @@ void assemble_routine_end(int embedded_flag, debug_locations locations)
 {   int32 i;
     deferred_routine *stashed;
 
-    /* A jump to a label dropped as unreachable. */
-    for (i = 0; i < labeluse_size && i < next_label; i++)
-        if (labeluse[i] && labels[i].never_reaches) {
+    /* Branches to a label dropped as unreachable, or never set. */
+    for (i = 0; i < no_source_branches; i++) {
+        int label = source_branches[i];
+        if (label < next_label && labels[label].offset < 0) {
             char *lname = "(anon)";
-            if (labels[i].symbol >= 0 && labels[i].symbol < no_symbols)
-                lname = symbols[labels[i].symbol].name;
+            if (labels[label].symbol >= 0 && labels[label].symbol < no_symbols)
+                lname = symbols[labels[label].symbol].name;
             error_named("Attempt to jump to an unreachable label", lname);
         }
+    }
+    no_source_branches = 0;
 
     /* No marker is made in the code area to indicate the end of a routine.
        Instead, this returns if need be (it won't be if the last instruction
@@ -2433,6 +2451,7 @@ extern void asm_begin_pass(void)
     no_sequence_points = 0;
     next_label = 0;
     labeluse_size = 0;
+    no_source_branches = 0;
     next_sequence_point = 0;
     holding_area_size = 0;
     execution_never_reaches_here = EXECSTATE_REACHABLE;
@@ -2450,6 +2469,9 @@ extern void asm_allocate_arrays(void)
     initialise_memory_list(&labeluse_memlist,
         sizeof(int), 1000, (void**)&labeluse,
         "labeluse");
+    initialise_memory_list(&source_branches_memlist,
+        sizeof(int), 1000, (void**)&source_branches,
+        "source branches");
     if (debugfile_switch)
     {
         initialise_memory_list(&sequence_points_memlist,
@@ -2490,6 +2512,8 @@ extern void asm_free_arrays(void)
     deallocate_memory_list(&variables_memlist);
 
     deallocate_memory_list(&labels_memlist);
+    deallocate_memory_list(&labeluse_memlist);
+    deallocate_memory_list(&source_branches_memlist);
     if (debugfile_switch)
     {
         deallocate_memory_list(&sequence_points_memlist);

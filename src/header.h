@@ -2128,6 +2128,7 @@ extern void asm_parser_warn_unreachable(void);
 extern int  asm_parser_label_is_used(int n);
 extern int  asm_parser_label_is_dead(int n);
 extern void asm_parser_drop_label(int n);
+extern void asm_parser_bind_label(int n);
 
 extern void print_operand(const assembly_operand *o, int annotate);
 extern char *variable_name(int32 i);

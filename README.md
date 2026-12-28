@@ -134,6 +134,9 @@ The tests:
 - `tests/recursionTest.nix` — routines can call themselves as deep as when
   compiled by upstream before a stack of upstream's default size is full. Those
   which cannot yet are listed in `tests/recursion.py`.
+- `tests/upstreamSuiteTest.nix` — the programs of upstream's own regression suite,
+  with its options, get the same errors and warnings and do the same as with
+  upstream. What may differ is listed in `tests/upstreamSuite.py`.
 - `tests/commandLineTest.nix` — debugging files agree with upstream's as
   far as optimization allows, unused routines are stripped as in upstream, and
   target switches behave as described above.

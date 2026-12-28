@@ -1883,6 +1883,7 @@ extern void llvm_direct_jump(int label)
 extern void llvm_direct_bind_label(int label)
 {
     LLVMBasicBlockRef current, target;
+    asm_parser_bind_label(label);
     if (direct_ru.state != DIRECT_BUILDING)
         return;
     if (!direct_symstack_spill()) return;

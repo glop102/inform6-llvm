@@ -8,4 +8,9 @@
 ];
 [ BadName; undefined_thing(3); undeclared = 4; ];
 [ AfterError; font on; return 1; return 2; ];
-[ Main; BadJump(); BadName(); AfterError(); ];
+[ NoLabel x;
+    if (x) jump missing; if (x == 2) jump missing; jump gone;
+    while (x) { x--; if (x == 3) jump other; } @jz x ?other; @jnz x ?missing;
+];
+[ LateLabel x; if (x) jump late; return x; .late; print "late"; ];
+[ Main; NoLabel(); LateLabel(); BadJump(); BadName(); AfterError(); ];
