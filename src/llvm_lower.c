@@ -447,6 +447,13 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMSDiv: case LLVMSRem:
     case LLVMShl: case LLVMLShr: case LLVMAShr:
         if (w != 32) { lfail("narrow arithmetic"); return; }
+        if (opc == LLVMSDiv || opc == LLVMSRem) {
+            LLVMValueRef d = LLVMGetOperand(in, 1);
+            if (LLVMIsAConstantInt(d) && const_int_value(d) == 0) {
+                lfail("signed division by zero");
+                return;
+            }
+        }
         vi->kind = VK_SLOT;
         return;
 
@@ -646,7 +653,6 @@ static int operand_ok(LLVMValueRef v)
 {
     valinfo *vi;
     if (LLVMIsAConstantInt(v)) return int_width(v) <= 32;
-    if (LLVMIsUndef(v) || LLVMIsPoison(v)) return TRUE;
     if (is_sym_call(v)) return TRUE;
     if (LLVMIsAGlobalVariable(v))
         /* A verbatim-form call passing an Inform global by reference. */
@@ -665,7 +671,14 @@ static void check_operand(LLVMValueRef v, const char *what)
 static void validate(LLVMValueRef in)
 {
     LLVMOpcode opc = LLVMGetInstructionOpcode(in);
-    unsigned i, n;
+    unsigned i, n = (unsigned)LLVMGetNumOperands(in);
+
+    /* What to do about these is decided before (llvm_defined.c). */
+    for (i = 0; i < n; i++)
+        if (llvm_is_undefined(LLVMGetOperand(in, i))) {
+            lfail("undefined operand");
+            return;
+        }
 
     switch (opc) {
     case LLVMAdd: case LLVMSub: case LLVMMul:
@@ -680,8 +693,7 @@ static void validate(LLVMValueRef in)
 
     case LLVMSelect:
         {   LLVMValueRef cond = LLVMGetOperand(in, 0);
-            if (!LLVMIsAConstantInt(cond)
-                && !LLVMIsUndef(cond) && !LLVMIsPoison(cond))
+            if (!LLVMIsAConstantInt(cond))
                 check_operand(cond, "unlowerable select condition");
             check_operand(LLVMGetOperand(in, 1), "unlowerable operand");
             check_operand(LLVMGetOperand(in, 2), "unlowerable operand");
@@ -750,8 +762,7 @@ static void validate(LLVMValueRef in)
     case LLVMBr:
         if (LLVMIsConditional(in)) {
             LLVMValueRef cond = LLVMGetCondition(in);
-            if (!LLVMIsAConstantInt(cond)
-                && !LLVMIsUndef(cond) && !LLVMIsPoison(cond))
+            if (!LLVMIsAConstantInt(cond))
                 check_operand(cond, "unlowerable branch condition");
         }
         return;
@@ -1540,8 +1551,6 @@ static assembly_operand resolve(LLVMValueRef v)
         if (w == 1) val &= 1;
         return const_op(val);
     }
-    if (LLVMIsUndef(v) || LLVMIsPoison(v))
-        return const_op(0);
     if (LLVMIsAGlobalVariable(v))
         return global_op(v);
     if (llvm_dialect_symbol(v, &marker, &value, &symindex)) {
@@ -1903,10 +1912,6 @@ static void emit_select(LLVMValueRef in, valinfo *vi)
         gen_copy((const_int_value(cond) & 1) ? x : y, dst);
         return;
     }
-    if (LLVMIsUndef(cond) || LLVMIsPoison(cond)) {
-        gen_copy(y, dst);
-        return;
-    }
     done = lower_alloc_label();
     if (same_place(y, dst)) {
         gen_cond_branch(cond, done, TRUE, 0);
@@ -1996,8 +2001,6 @@ static assembly_operand deref_op(LLVMValueRef addr)
         o.symindex = symindex;
         return o;
     }
-    if (LLVMIsUndef(addr) || LLVMIsPoison(addr))
-        return mkop(DEREFERENCE_OT, 0);
     return mkop(DEREFERENCE_OT, const_int_value(addr));
 }
 
@@ -2385,8 +2388,7 @@ static int is_two_way(LLVMValueRef term, LLVMBasicBlockRef *then_bb,
     cond = LLVMGetCondition(term);
     *then_bb = LLVMGetSuccessor(term, 0);
     *else_bb = LLVMGetSuccessor(term, 1);
-    return *then_bb != *else_bb && !LLVMIsAConstantInt(cond)
-        && !LLVMIsUndef(cond) && !LLVMIsPoison(cond);
+    return *then_bb != *else_bb && !LLVMIsAConstantInt(cond);
 }
 
 /* Where any other terminator goes in the end: the default, for a switch.

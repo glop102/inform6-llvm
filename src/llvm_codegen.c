@@ -798,7 +798,6 @@ static LLVMValueRef wide_of(LLVMBuilderRef b, LLVMValueRef v)
 
     if (LLVMIsAConstantInt(v))
         return LLVMConstInt(i32t, LLVMConstIntGetZExtValue(v), FALSE);
-    if (LLVMIsUndef(v) || LLVMIsPoison(v)) return LLVMConstNull(i32t);
     if (!LLVMIsAInstruction(v)) return NULL;
     for (i = 0; i < wide_count; i++)
         if (wide_map[i].narrow == v) return wide_map[i].wide;
@@ -891,12 +890,6 @@ static int widen_narrow_integers(LLVMValueRef f)
             LLVMOpcode op = LLVMGetInstructionOpcode(in);
             unsigned w;
             next = LLVMGetNextInstruction(in);
-            if (op == LLVMFreeze) {
-                /* The lowerer gives undefined values a fixed value anyway. */
-                LLVMReplaceAllUsesWith(in, LLVMGetOperand(in, 0));
-                LLVMInstructionEraseFromParent(in);
-                continue;
-            }
             if (narrow_width(in)
                 || (op != LLVMZExt && op != LLVMSExt && op != LLVMTrunc
                     && op != LLVMICmp && op != LLVMSwitch))
@@ -2528,9 +2521,10 @@ static void direct_failed(const char *stage, const char *detail)
 #ifdef LOWERER_TEST
 /* For tests/lowerer.py only, and not part of a normal build. The routines
    defined in the IR file which $LOWERER_TEST_IR names replace those of the same
-   name in the program, and go to the lowerer as they are. Any global in the
-   file whose name could be an Inform one means the program's variable of that
-   name. */
+   name in the program, and go to the lowerer as they are, but legalized first if
+   the name starts with "Legalized", and checked like what the builder makes if
+   it starts with "Built". Any global in the file whose name could be an Inform
+   one means the program's variable of that name. */
 static LLVMModuleRef test_module;
 
 static LLVMValueRef test_routine(const char *routine_name)
@@ -2595,8 +2589,31 @@ static int optimize_routine(int handle)
     return TRUE;
 }
 
-/* Legalize the optimized function into shapes the lowerer accepts, and lower it
-   into the encoder. Returns FALSE on any failure, having reported the error. */
+/* Bring the optimized function into shapes the lowerer accepts. Returns NULL,
+   or the stage which failed. */
+static const char *legalize_routine(LLVMValueRef fn, const char **why)
+{
+    /* This goes first. The others may use a value more than once, or compute
+       with a constant, which is not right for an undefined one. */
+    *why = llvm_settle_undefined(fn);
+    if (*why) return "direct-undefined";
+    unmerge_pointer_selects(fn);
+    expand_intrinsics(fn);
+    split_pair_tests(fn);
+    sink_comparisons(fn);
+    if (!widen_narrow_integers(fn)) {
+        *why = "unsupported integer width";
+        return "direct-legalize";
+    }
+    if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
+        *why = "post-optimization verification failed";
+        return "direct-post-verify";
+    }
+    return NULL;
+}
+
+/* Legalize the optimized function and lower it into the encoder. Returns FALSE
+   on any failure, having reported the error. */
 static int process_direct_routine(void)
 {
     const char *stage = direct_ru.failed_stage, *why = direct_ru.reason;
@@ -2611,22 +2628,17 @@ static int process_direct_routine(void)
             stage = "direct-verify";
             why = "verification failed";
         }
+        /* The name says what else is to be done with it. */
+        else if (strncmp(llvm_current_routine_name(), "Built", 5) == 0) {
+            why = llvm_check_built(fn);
+            if (why) stage = "direct-built";
+        }
+        else if (strncmp(llvm_current_routine_name(), "Legalized", 9) == 0)
+            stage = legalize_routine(fn, &why);
     }
 #endif
-    if (!stage && !given) {
-        unmerge_pointer_selects(fn);
-        expand_intrinsics(fn);
-        split_pair_tests(fn);
-        sink_comparisons(fn);
-        if (!widen_narrow_integers(fn)) {
-            stage = "direct-legalize";
-            why = "unsupported integer width";
-        }
-        else if (LLVMVerifyFunction(fn, LLVMReturnStatusAction)) {
-            stage = "direct-post-verify";
-            why = "post-optimization verification failed";
-        }
-    }
+    if (!stage && !given)
+        stage = legalize_routine(fn, &why);
     if (!stage) {
         dump_fn(fn, "direct-post-opt");
         if (!llvm_lower_routine(fn, &why, &insts_out)) {
@@ -2699,10 +2711,15 @@ extern void llvm_optimize_retained_routines(const int *symbol_map)
     int i;
     for (i = 0; i < retained_unit_count; i++) {
         /* Nothing reads a routine, to optimize it or another, before the IR
-           is known to be what the dialect says. */
+           is known to be what the dialect says, and defined. */
         const char *why = llvm_dialect_check_function(retained_units[i].fn);
-        if (why) {
+        if (why)
             retained_units[i].failed_stage = "direct-dialect";
+        else {
+            why = llvm_check_built(retained_units[i].fn);
+            if (why) retained_units[i].failed_stage = "direct-built";
+        }
+        if (why) {
             retained_units[i].reason = why;
             continue;
         }

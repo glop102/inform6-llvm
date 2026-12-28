@@ -70,7 +70,8 @@ Glulx instructions are selected. Then:
    simplification). `simplifycfg` is restricted so that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
    Legalization in `src/llvm_codegen.c` then removes what Glulx has no form for:
-   pointers chosen between globals, narrow integers, and intrinsics.
+   undefined values, pointers chosen between globals, narrow integers, and
+   intrinsics.
 3. `src/llvm_lower.c` validates the optimized shape, decides where each value
    lives, and builds a complete lowered routine product. Values never needed at
    the same time share a frame slot, above all a phi and its incoming values,
@@ -104,6 +105,12 @@ is lowered, so IR which does not mean what its names say is a compile error
 and never wrong code. Native LLVM operations
 are used only where LLVM and Glulx semantics agree — division and shifts are
 represented natively only under the conditions that make them match.
+
+Nothing a Glulx program does is undefined, so the IR built for a routine must not
+be either. `src/llvm_defined.c` checks that before optimization. Afterwards it
+gives a fixed value to any undefined one which LLVM has left where it makes no
+difference. If something depends on one, such as a branch or a stored value,
+that is a compile error.
 
 A routine containing `@catch` keeps its locals in memory (`i6.l<n>`), because
 `@throw` returns to it with whatever values they have by then.
@@ -144,8 +151,9 @@ The tests:
   others, give a first seed and a count: `nix run .#testApps.fuzz -- 5000 2000`.
 - `tests/lowererTest.nix` — hand-written and random IR given directly to the
   lowerer, in a build made for this test, does the same as an equivalent routine
-  in Inform compiled by upstream; and IR which it cannot handle is refused. Like
-  the fuzzer it takes a first seed and a count for the random part.
+  in Inform compiled by upstream; and IR which it cannot handle, or which is
+  undefined, is refused. Like the fuzzer it takes a first seed and a count for
+  the random part.
 - `tests/recursionTest.nix` — routines can call themselves as deep as when
   compiled by upstream before a stack of upstream's default size is full. Those
   which cannot yet are listed in `tests/recursion.py`.

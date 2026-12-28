@@ -682,7 +682,7 @@ extern int llvm_call_uses_stack(LLVMValueRef call)
    be backpatched. */
 static int is_fixed_address(LLVMValueRef v)
 {
-    return LLVMIsAConstantInt(v) || LLVMIsUndef(v) || LLVMIsPoison(v)
+    return LLVMIsAConstantInt(v)
         || llvm_dialect_symbol(v, NULL, NULL, NULL);
 }
 

@@ -8,7 +8,11 @@ This only looks at the result, never at which instructions were chosen.
 
 Besides the shapes below there are generated ones: every way to write a condition
 in every place which tests one, and random routines without branches. The
-last part is IR which the lowerer has to refuse, with the reason it should give.
+last part is IR which has to be refused, with the reason that should be given.
+
+A routine whose name starts with "Legalized" is given to the legalization which
+comes after the optimizer, and only then to the lowerer. One whose name starts
+with "Built" is first checked like the IR which the parser makes.
 
 usage: lowerer.py UPSTREAM LOWERER_TEST_BUILD GLULXE [first seed] [count]
 """
@@ -606,6 +610,100 @@ out:
   %s = add i32 %v1, %b
   ret i32 %s""", "Note,4,2", "Note,4,3")
 
+# ---- undefined values which make no difference, and freeze ----
+
+# The phi is only looked at when control came the other way.
+shape("LegalizedUnusedPhi", "a b x", """
+    if (a > 0) x = b*3; if (a > 0) return x+1; return b;""", """
+entry:
+  %c = icmp sgt i32 %a, 0
+  br i1 %c, label %set, label %join
+set:
+  %m = mul i32 %b, 3
+  br label %join
+join:
+  %p = phi i32 [ %m, %set ], [ undef, %entry ]
+  %q = phi i1 [ true, %set ], [ false, %entry ]
+  br i1 %q, label %use, label %out
+use:
+  %r = add i32 %p, 1
+  ret i32 %r
+out:
+  ret i32 %b""", "1,2", "0,2", "-1,7")
+
+shape("LegalizedUnusedArm", "a b", """
+    if (a > 0) return b*2; return 5;""", """
+  %c = icmp sgt i32 %a, 0
+  %m = select i1 %c, i32 %b, i32 poison
+  %n = mul i32 %m, 2
+  %r = select i1 %c, i32 %n, i32 5
+  ret i32 %r""", "1,2", "0,2")
+
+# Whatever a freeze of nothing is, it is that wherever it is used.
+shape("LegalizedFreezeNothing", "a", "return a+111;", """
+  %f = freeze i32 undef
+  %d = sub i32 %f, %f
+  %x = add i32 %f, 3
+  %y = sub i32 %x, %f
+  %c = icmp eq i32 %f, 0
+  %e = icmp ne i32 %f, 0
+  %n = xor i1 %c, %e
+  %t = select i1 %n, i32 108, i32 0
+  %r1 = add i32 %a, %d
+  %r2 = add i32 %r1, %y
+  %r = add i32 %r2, %t
+  ret i32 %r""", "0", "5")
+
+shape("LegalizedFreezeNarrow", "a", "return a+11;", """
+  %f = freeze i8 poison
+  %w = zext i8 %f to i32
+  %s = sext i8 %f to i32
+  %u = trunc i32 %s to i8
+  %same = icmp eq i8 %u, %f
+  %x = add i8 %f, 1
+  %other = icmp ne i8 %x, %f
+  %l = and i32 %w, 255
+  %z = sub i32 %l, %w
+  %both = and i1 %same, %other
+  %t = select i1 %both, i32 11, i32 %z
+  %r = add i32 %a, %t
+  ret i32 %r""", "0", "5")
+
+# An undefined value from one side only, and arithmetic which must not overflow
+# but does: after the freeze, each is one definite value.
+shape("LegalizedFreezeSome", "f a b", "f(a); return a+b*2;", """
+entry:
+  %c = icmp sgt i32 %a, 0
+  br i1 %c, label %set, label %join
+set:
+  br label %join
+join:
+  %p = phi i32 [ %b, %set ], [ poison, %entry ]
+  %q = add nsw i32 %p, 2147483647
+  %g = freeze i32 %q
+  %x = call i32 @i6.callfi(i32 %f, i32 %a)
+  %d = sub i32 %g, %g
+  %e = icmp slt i32 %g, 100
+  %e1 = zext i1 %e to i32
+  %h = icmp sge i32 %g, 100
+  %h1 = zext i1 %h to i32
+  %one = add i32 %e1, %h1
+  %bb = mul i32 %b, %one
+  %b2 = add i32 %bb, %b
+  %r1 = add i32 %a, %b2
+  %r = add i32 %r1, %d
+  ret i32 %r""", "Note,1,2", "Note,0,2", "Note,-1,50")
+
+# The address is one of the two whatever the condition is.
+shape("LegalizedFreezeCondition", "a b", "g = a; h = a; return a+b;", """
+  store i32 %a, ptr @g
+  store i32 %a, ptr @h
+  %c = freeze i1 undef
+  %p = select i1 %c, ptr @g, ptr @h
+  %x = load i32, ptr %p
+  %r = add i32 %x, %b
+  ret i32 %r""", "3,4")
+
 # ---- values passed on the VM stack ----
 
 for op, inform in (("sub", "x-y"), ("sdiv", "x/y"), ("srem", "x%y"), ("add", "x+y"),
@@ -1064,13 +1162,69 @@ REFUSED = {
     "LocalOfNoArgument": ("%r = load i32, ptr @i6.l3\n  ret i32 %r", "unknown global variable"),
     "CodeWithoutNumber": ("call void @i6.codebytes.x()\n  ret i32 %a",
                           "malformed codebytes call"),
+    # Undefined values. The lowerer wants none; before it, those are refused
+    # which something depends on.
+    "Undefined": ("%r = add i32 %a, undef\n  ret i32 %r", "undefined operand"),
+    "UndefinedReturn": ("ret i32 poison", "undefined operand"),
+    "UndefinedPhi": ("br label %x\nx:\n  %r = phi i32 [ undef, %0 ]\n  ret i32 %r",
+                     "undefined operand"),
+    "DivisionByZero": ("%r = sdiv i32 %a, 0\n  ret i32 %r", "signed division by zero"),
+    "LegalizedAccepted": ("%x = add i32 %a, undef\n  ret i32 %b", None),
+    "LegalizedPure": ("%x = call i32 @i6.fadd(i32 %a, i32 undef)\n  ret i32 %b", None),
+    "LegalizedReturn": ("ret i32 undef", "undefined value returned"),
+    "LegalizedBranch": ("br i1 poison, label %x, label %y\nx:\n  ret i32 1\ny:\n  ret i32 2",
+                        "undefined condition"),
+    "LegalizedSwitch": ("switch i32 undef, label %x [ i32 1, label %y ]\nx:\n  ret i32 1\n"
+                        "y:\n  ret i32 2", "undefined condition"),
+    "LegalizedStore": ("store i32 undef, ptr @g\n  ret i32 %a", "undefined value stored"),
+    "LegalizedAddress": ("%c = icmp eq i32 %a, 0\n  %p = select i1 %c, ptr @g, ptr poison\n"
+                         "  %r = load i32, ptr %p\n  ret i32 %r", "undefined address"),
+    "LegalizedDivisor": ("%r = srem i32 %a, undef\n  ret i32 %r", "undefined divisor"),
+    "LegalizedCall": ("%r = call i32 @i6.callfi(i32 %a, i32 undef)\n  ret i32 %r",
+                      "undefined operand"),
+    "LegalizedRead": ("%r = call i32 @i6.aload(i32 %a, i32 poison)\n  ret i32 %r",
+                      "undefined operand"),
+    # What the parser must not make, as LLVM may take it to never happen.
+    # The first has nothing wrong with it, and only the lowerer objects.
+    "BuiltAccepted": ("%p = alloca i32\n  store i32 %a, ptr %p\n  %x = load i32, ptr %p\n"
+                      "  %y = sdiv i32 %x, 7\n  %z = shl i32 %y, 31\n  br i1 true, label %x1, "
+                      "label %y1\nx1:\n  call void @i6.quit()\n  unreachable\ny1:\n"
+                      "  br label %z1\nz1:\n  unreachable", "alloca survived optimization"),
+    "BuiltUndefined": ("ret i32 undef", "undefined value built"),
+    "BuiltFreeze": ("%r = freeze i32 %a\n  ret i32 %r",
+                    "instruction built which may be undefined"),
+    "BuiltNoOverflow": ("%r = add nsw i32 %a, 1\n  ret i32 %r",
+                        "arithmetic built which must not overflow"),
+    "BuiltDisjoint": ("%r = or disjoint i32 %a, 1\n  ret i32 %r",
+                      "arithmetic built which must not overflow"),
+    "BuiltExactShift": ("%r = lshr exact i32 %a, 1\n  ret i32 %r",
+                        "shift built which must not lose bits"),
+    "BuiltShift": ("%r = shl i32 %a, %b\n  ret i32 %r", "shift built by an unsafe amount"),
+    "BuiltFarShift": ("%r = ashr i32 %a, 32\n  ret i32 %r", "shift built by an unsafe amount"),
+    "BuiltDivision": ("%r = sdiv i32 %a, %b\n  ret i32 %r", "division built by an unsafe divisor"),
+    "BuiltDivisionByZero": ("%r = srem i32 %a, 0\n  ret i32 %r",
+                            "division built by an unsafe divisor"),
+    "BuiltDivisionOverflow": ("%r = sdiv i32 %a, -1\n  ret i32 %r",
+                              "division built by an unsafe divisor"),
+    "BuiltUnsignedDivision": ("%r = udiv i32 %a, 3\n  ret i32 %r",
+                              "instruction built which may be undefined"),
+    "BuiltSameSign": ("%c = icmp samesign ult i32 %a, 3\n  %r = zext i1 %c to i32\n  ret i32 %r",
+                      "comparison built for one sign only"),
+    "BuiltIntrinsic": ("%r = call i32 @llvm.smax.i32(i32 %a, i32 %b)\n  ret i32 %r",
+                       "call built of something unknown"),
+    "BuiltEmptyLocal": ("%p = alloca i32\n  %r = load i32, ptr %p\n  ret i32 %r",
+                        "local built without a value"),
+    "BuiltEnd": ("unreachable", "end of code built where control can get to"),
+    "BuiltLaterEnd": ("%c = icmp eq i32 %a, 0\n  br i1 %c, label %x, label %y\nx:\n"
+                      "  ret i32 1\ny:\n  br label %z\nz:\n  unreachable",
+                      "end of code built where control can get to"),
     "TooFree": ("call void @i6.mzero(i32 4, i32 %a)\n  ret i32 %a",
                 "dialect function declared with too few effects"),
 }
 
 # What a function is declared to do to memory, if not anything. That of the
 # last is wrong: it is there to be refused.
-DECLARED = {"i6.aload": " memory(read)", "i6.mzero": " memory(read)"}
+DECLARED = {"i6.aload": " memory(read)", "i6.fadd": " memory(none)", "i6.mzero": " memory(read)"}
 
 
 def write_ir(path, routines):
@@ -1156,7 +1310,7 @@ def check_refused(ours, folder, name, body, reason):
     write_ir(f"{base}.ll", [(name, ["a", "b"], "  " + body)])
     build = run([ours, "-G", "-w", f"{base}.inf", f"{base}.ulx"],
                 env={**os.environ, "LOWERER_TEST_IR": f"{base}.ll"})
-    given = re.search(r'Routine "(\w+)" cannot be compiled for Glulx \(direct-lower: (.*?)\)',
+    given = re.search(r'Routine "(\w+)" cannot be compiled for Glulx \([\w-]+: (.*?)\)',
                       build.stdout)
     given = given[2] if given else None
     if given != reason:

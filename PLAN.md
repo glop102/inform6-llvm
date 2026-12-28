@@ -32,7 +32,7 @@ Applies to every item below.
 - Neither existing static diagnostic is a target cost: `input=` is the
   pre-optimization IR instruction count (a measure of the builder's
   verbosity), and `emitted=` counts buffered lowerer events, not final
-  encoded opcodes. See item 2.
+  encoded opcodes. See item 1.
 
 ## Invariants any change must preserve
 
@@ -44,6 +44,12 @@ Applies to every item below.
 3. Source evaluation order is preserved even when leaf reads and subtree
    effects have different timing.
 4. Native LLVM operations are used only when LLVM and Glulx semantics agree.
+   **The IR built for a routine has nothing undefined in it for any execution**,
+   and no operand is undefined by the time it reaches the lowerer. Both are
+   checked (`src/llvm_defined.c`). A new kind of instruction from the builder
+   has to be allowed there, with a case in `tests/lowerer.py` for the form of it
+   which is not. No LLVM pass may run after `llvm_settle_undefined`, which
+   removes each `freeze`.
 5. Backpatchable values remain symbolic until final layout, and branch targets
    remain symbolic until the encoder's transfer pass.
 6. Opaque effect attributes conservatively include faults and callbacks. An
@@ -78,24 +84,7 @@ Applies to every item below.
 
 ---
 
-## 1. A definedness policy for poison and undef
-
-The builder correctly avoids native LLVM operations where Glulx-defined
-behavior would be LLVM UB (division, oversized shifts). That policy is sound
-but incomplete as a contract: the lowerer accepts `undef` and `poison` as zero and
-picks a fixed edge for poison conditions, and legalization drops `freeze`. That
-is safe only if no optimized poison can represent behavior Glulx defines.
-Inlining makes the assumption harder to audit, as a value can now come from
-another routine.
-
-- Direct IR construction must avoid introducing UB for all defined Glulx
-  executions.
-- Post-pass verification/legalization rejects poison-dependent control or
-  observable values unless the chosen value is proven semantically free.
-- `freeze` is legalized according to that policy rather than assumed free in
-  all contexts.
-
-## 2. Pre/post target-cost measurement
+## 1. Pre/post target-cost measurement
 
 No cost model can be built on lowerer event counts. The encoder can
 delete an unconditional jump and change branch widths after the fact; opaque
@@ -163,7 +152,7 @@ Profile-weighted acceptance is a separate, explicit policy.
 Also track compiler peak RSS and compile time on the largest corpus game as
 first-class benchmark outputs — all IR lives to end of pass.
 
-## 3. Better target shapes
+## 2. Better target shapes
 
 Rank by measuring executed instructions of each kind, not by reading listings.
 
@@ -188,9 +177,9 @@ Rank by measuring executed instructions of each kind, not by reading listings.
 Policy: generic algebraic and CFG optimization belongs in LLVM or in
 legalization. Where values live, copies, and block layout depend on the target
 and belong in the lowerer. Branch frequency is unknown, so weigh
-paths by nothing but loop nesting, or use the cost model from item 2.
+paths by nothing but loop nesting, or use the cost model from item 1.
 
-## 4. What still makes a call a barrier
+## 3. What still makes a call a barrier
 
 A call is marked with the effects of everything below it (`src/llvm_calls.c`),
 so one operation without a rule makes every routine above it opaque. GVN and
@@ -221,7 +210,7 @@ The same grading within a routine: pure covers float math; readonly covers
 `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers the RNG;
 everything else is a full barrier, stack ops and verbatims included.
 
-## 5. More from calls
+## 4. More from calls
 
 `src/llvm_calls.c` puts small routines in place of calls to them, and marks other
 calls with their effects.
@@ -241,12 +230,12 @@ What it does not do yet:
 - **Pass on constant arguments** when all calls to a routine give the same.
 - **Routines which call themselves** get nothing put into them. That could be
   allowed where the frame does not get larger, which only the lowerer can tell.
-- **Use a cost model** (item 2) rather than a limit on the number of instructions:
+- **Use a cost model** (item 1) rather than a limit on the number of instructions:
   call and frame savings against code growth and slot pressure. The present
   count takes a loop for as small as its body.
 - **Which globals a routine touches**, not just that it touches memory. Do not
   start here, for three reasons. It changes nothing for a routine which is
-  opaque for one of the reasons in item 4, so it comes after them. No attribute
+  opaque for one of the reasons in item 3, so it comes after them. No attribute
   of a call can name globals: LLVM works this out only for real calls to
   routines it can see (its `globals-aa` analysis, over the module), so resolved
   calls would have to stay real ones through optimization and be lowered as
@@ -258,7 +247,7 @@ What it does not do yet:
 A routine which the interpreter may be told to do itself (`@accelfunc`) must stay
 a call. So must one with arguments on the VM stack, or which uses its own frame.
 
-## 6. A frontend semantic boundary
+## 5. A frontend semantic boundary
 
 Long-term, and the reason several items above are expensive. The streaming
 parser is not itself a defect and rewriting the frontend into an AST compiler
@@ -284,7 +273,7 @@ whole-routine AST:
 - Expression-tree consumption is explicit in the API.
 - LLVM generation consumes those decisions without driving the parser.
 
-## 7. Corpus and benchmark expansion
+## 6. Corpus and benchmark expansion
 
 New benchmarks belong in the `if6-bench` repository.
 
@@ -325,7 +314,7 @@ coverage, story size, static instructions, and dynamic instructions.
 **Consider typed memory and fuller Glk modeling only after** corpus validation
 shows the additional optimization scope is worthwhile.
 
-## 8. Infrastructure and smaller items
+## 7. Infrastructure and smaller items
 
 - **Linux CI** which builds the compiler and runs all the tests.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual

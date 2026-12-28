@@ -1,9 +1,10 @@
 /* ------------------------------------------------------------------------- */
 /*   "llvm_codegen.h" : interface between the LLVM modules: code generation  */
-/*   (llvm_codegen.c), the dialect it writes (llvm_dialect.c), optimization  */
-/*   across calls (llvm_calls.c) and the lowerer (llvm_lower.c). Only these  */
-/*   include this file;                                                      */
-/*   everything the rest of the compiler needs is declared in header.h.      */
+/*   (llvm_codegen.c), the dialect it writes (llvm_dialect.c), what of the   */
+/*   IR is defined (llvm_defined.c), optimization across calls               */
+/*   (llvm_calls.c) and the lowerer (llvm_lower.c). Only these include this  */
+/*   file; everything the rest of the compiler needs is declared in          */
+/*   header.h.                                                               */
 /* ------------------------------------------------------------------------- */
 
 #ifndef LLVM_CODEGEN_H
@@ -133,6 +134,22 @@ extern int  llvm_call_effects(LLVMValueRef call);
 extern void llvm_set_call_effects(LLVMValueRef call, int effects);
 
 extern void llvm_dialect_free(void);
+
+/* ------------------------------------------------------------------------- */
+/*   Undefined values (llvm_defined.c)                                       */
+/* ------------------------------------------------------------------------- */
+
+extern int  llvm_is_undefined(LLVMValueRef v);      /* undef or poison       */
+
+/* Check that a routine, as it was built, does nothing which LLVM leaves
+   undefined, whatever the program does. Gives NULL, or what might be. It has
+   to pass llvm_dialect_check_function() first. */
+extern const char *llvm_check_built(LLVMValueRef fn);
+
+/* After the last of LLVM's passes: give any undefined value which makes no
+   difference a fixed one, and remove each "freeze". Gives NULL, or what
+   depends on an undefined value. */
+extern const char *llvm_settle_undefined(LLVMValueRef fn);
 
 /* One routine to optimize. */
 typedef struct llvm_routine_s {
