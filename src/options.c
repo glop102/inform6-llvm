@@ -260,22 +260,6 @@ static optiont alloptions[] = {
         { OPTLIM_TOMAX, 999999 },
         0,
     },
-    {
-        "LLVM",
-        "\
-  LLVM routes routine code generation through LLVM IR so that LLVM's \n\
-  optimization passes can be applied before bytecode is emitted (Glulx \n\
-  only). Zero compiles classically; one (the default) generates LLVM IR \n\
-  directly from expression and statement parsing, optimizes it, and \n\
-  lowers it to Glulx bytecode. Higher historical values clamp to one. \n\
-  Ignored when a debug file is being generated. Set \n\
-  I6_LLVM_DIAGNOSTICS=1 for IR dumps and per-routine machine-readable \n\
-  backend records.\n",
-        OPTUSE_LIVE,
-        { OPTLIM_TOMAX, 1 },
-        1,
-    },
-
     /* Options past OPT_OPTIONS_COUNT are recognized but have no effect. */
     {
         "ZCODE_HEADER_EXT_WORDS",
@@ -717,7 +701,6 @@ extern void apply_compiler_options(void)
     DICT_IMPLICIT_SINGULAR = OPTVAL(OPT_DICT_IMPLICIT_SINGULAR);
     DICT_TRUNCATE_FLAG = OPTVAL(OPT_DICT_TRUNCATE_FLAG);
     LONG_DICT_FLAG_BUG = OPTVAL(OPT_LONG_DICT_FLAG_BUG);
-    LLVM_CODEGEN = OPTVAL(OPT_LLVM);
 
     /* Grammar version: this will be handled later, in verbs_begin_pass(). */
 

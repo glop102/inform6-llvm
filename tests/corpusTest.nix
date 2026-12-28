@@ -9,27 +9,27 @@ let
   cloakArgs = "+include_path=${inform6lib} +language_name=english";
   cloakDirect = runCommand "corpus-cloak-direct" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${cloakArgs} ${../stories/cloak.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
   glulxerciseDirect = runCommand "corpus-glulxercise-direct" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/glulxercise.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
   debugDirect = runCommand "corpus-debug-direct" { } ''
     mkdir "$out"
     cd "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G -k '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G -k \
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
-  debugClassic = runCommand "corpus-debug-classic" { } ''
+  debugUpstream = runCommand "corpus-debug-upstream" { } ''
     mkdir "$out"
     cd "$out"
-    ${lib.getExe inform6-llvm} -G -k '$LLVM=0' \
+    ${lib.getExe inform6-upstream} -G -k \
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
@@ -40,7 +40,7 @@ let
   '';
   tracedDirect = runCommand "corpus-traced-direct" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${tracedSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   tracedUpstream = runCommand "corpus-traced-upstream.ulx" { } ''
@@ -66,13 +66,13 @@ writeShellApplication {
     check_coverage glulxercise ${glulxerciseDirect}
 
     # Debug-file builds bypass LLVM entirely (sequence points don't
-    # survive reordering): no pipeline output, byte-identical to classic.
+    # survive reordering): no pipeline output, byte-identical to upstream.
     if grep -aq 'LLVM' ${debugDirect}/compile.log; then
         echo "FAIL  corpus (debug build engaged the LLVM pipeline)"
         fail=1
     fi
-    if ! cmp -s ${debugDirect}/story.ulx ${debugClassic}/story.ulx; then
-        echo "FAIL  corpus (debug build is not byte-identical to classic)"
+    if ! cmp -s ${debugDirect}/story.ulx ${debugUpstream}/story.ulx; then
+        echo "FAIL  corpus (debug build is not byte-identical to upstream)"
         fail=1
     fi
 

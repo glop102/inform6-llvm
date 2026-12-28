@@ -774,7 +774,7 @@ static void make_opcode_syntax(opcodeg opco)
 }
 
 /* ------------------------------------------------------------------------- */
-/*   LLVM seam (Glulx only).                                                  */
+/*   LLVM seam.                                                               */
 /*                                                                            */
 /*   While a routine is parsed, llvm_codegen.c builds IR for it and nothing   */
 /*   is encoded: the assembler calls made alongside only issue diagnostics.   */
@@ -1812,9 +1812,7 @@ static int deferred_lowering_latch = -1;    /* -1 until latched by the pass */
 
 static int deferred_lowering_wanted(void)
 {
-    return LLVM_CODEGEN && llvm_codegen_available()
-        && !debugfile_switch
-        && !track_unused_routines;
+    return !debugfile_switch && !track_unused_routines;
 }
 
 extern int deferred_lowering_active(void)
@@ -2077,7 +2075,7 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
        Stack-argument routines build direct IR in real-stack mode.
        Debug builds are excluded: sequence points don't survive
        reordering. */
-    if (LLVM_CODEGEN && llvm_codegen_available() && !debugfile_switch) {
+    if (!debugfile_switch) {
         cur_emit.capturing = TRUE;
         cur_emit.event_count = 0;
         cur_emit.header_ha_end = holding_area_size;
@@ -2090,7 +2088,7 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
         }
     }
 
-    if ((routine_asterisked)) {
+    if (routine_asterisked) {
         int ix;
         char fnt[256];
         assembly_operand AO, AO2;

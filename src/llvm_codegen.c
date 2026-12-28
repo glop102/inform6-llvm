@@ -574,11 +574,6 @@ static void unmerge_pointer_selects(LLVMValueRef f)
 /*   Entry points (called from asm.c)                                        */
 /* ------------------------------------------------------------------------- */
 
-extern int llvm_codegen_available(void)
-{
-    return TRUE;
-}
-
 /* Discard the routine being built (or just lowered): its function is
    deleted from the shared module. Routines never reference each other's
    functions directly (calls are opaque i6.callf* operations), so a
@@ -631,8 +626,6 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
        sp operands run in real-stack mode; see the symbolic-stack note. */
     direct_ru.stack_entry = stack_arguments;
     llvm_direct_expression_reset();
-    if (!LLVM_CODEGEN)
-        return;
 
     if (!llctx) {
         llctx = LLVMContextCreate();
@@ -717,7 +710,7 @@ extern void llvm_direct_routine_finish(int embedded_flag,
 
 extern void llvm_direct_routine_abandon(void)
 {
-    if (LLVM_CODEGEN && direct_ru.state != DIRECT_INACTIVE) {
+    if (direct_ru.state != DIRECT_INACTIVE) {
         if (llvm_diagnostics_enabled())
             printf("LLVM-BACKEND\tname=%s\tbackend=none"
                    "\tstage=direct-abandon\tinput=-1\temitted=-1"

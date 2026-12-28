@@ -89,19 +89,13 @@ let
   '';
   direct = runCommand "direct-ir-build" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
   quietDirect = runCommand "direct-ir-quiet-build" { } ''
     mkdir "$out"
-    ${lib.getExe inform6-llvm} -G '$LLVM=1' \
-      ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
-      >"$out/compile.log" 2>&1
-  '';
-  defaultMode = runCommand "direct-ir-default-mode" { } ''
-    mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
+    ${lib.getExe inform6-llvm} -G \
       ${../stories/direct-ir-phase1.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
@@ -112,7 +106,7 @@ let
   compileError = runCommand "direct-ir-error.compile.log" { } ''
     work=$(mktemp -d)
     set +e
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/direct-ir-error.inf} "$work/error.ulx" >"$out" 2>&1
     status=$?
     set -e
@@ -121,7 +115,7 @@ let
   '';
   divisionOverflowDirect = runCommand "direct-ir-division-overflow" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${divisionOverflowSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   divisionOverflowUpstream = runCommand "direct-ir-division-overflow-upstream.ulx" { } ''
@@ -129,7 +123,7 @@ let
   '';
   remainderOverflowDirect = runCommand "direct-ir-remainder-overflow" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${remainderOverflowSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   remainderOverflowUpstream = runCommand "direct-ir-remainder-overflow-upstream.ulx" { } ''
@@ -137,7 +131,7 @@ let
   '';
   uncheckedDivisionDirect = runCommand "direct-ir-unchecked-division" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G \
       ${uncheckedDivisionSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   uncheckedDivisionUpstream = runCommand "direct-ir-unchecked-division-upstream.ulx" { } ''
@@ -145,7 +139,7 @@ let
   '';
   uncheckedRemainderDirect = runCommand "direct-ir-unchecked-remainder" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G \
       ${uncheckedRemainderSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   uncheckedRemainderUpstream = runCommand "direct-ir-unchecked-remainder-upstream.ulx" { } ''
@@ -153,7 +147,7 @@ let
   '';
   deferredTimingDirect = runCommand "direct-ir-deferred-timing" { } ''
     mkdir "$out"
-    ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    ${lib.getExe inform6-llvm} -G \
       ${deferredTimingSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   deferredTimingUpstream = runCommand "direct-ir-deferred-timing-upstream.ulx" { } ''
@@ -161,7 +155,7 @@ let
   '';
   autogenCollisionDirect = runCommand "direct-ir-autogen-collision" { } ''
     mkdir "$out"
-    ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    ${lib.getExe inform6-llvm} -G \
       ${autogenCollisionSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
   autogenCollisionUpstream = runCommand "direct-ir-autogen-collision-upstream.ulx" { } ''
@@ -169,7 +163,7 @@ let
   '';
   memoryStrictDirect = runCommand "direct-ir-memory-strict" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/direct-ir-memory.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
@@ -179,7 +173,7 @@ let
   '';
   memoryLooseDirect = runCommand "direct-ir-memory-loose" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -~S -G \
       ${../stories/direct-ir-memory.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
@@ -221,15 +215,15 @@ let
   # Former fixed limits of the direct path, now dynamic: the fixture
   # exceeds every old cap (symbolic-stack depth, call arity, switch
   # nesting, lowered frame slots) and must still build all-direct and
-  # match the classic backend's transcript. See the story's header.
+  # match upstream's transcript. See the story's header.
   limitsDirect = runCommand "direct-ir-limits" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/direct-ir-limits.inf} "$out/story.ulx" \
       >"$out/compile.log" 2>&1
   '';
   # Raw code-byte arrays carry through the IR as verbatim blob anchors:
-  # hand-encoded instructions must execute identically to classic and
+  # hand-encoded instructions must execute identically to upstream and
   # build all-direct. $31 $01 $01 encodes "@return 1"; $31 $01 $2A
   # "@return 42" mid-routine with live code on both sides.
   rawBytesSource = writeText "direct-ir-raw-bytes.inf" ''
@@ -253,11 +247,11 @@ let
   '';
   rawBytesDirect = runCommand "direct-ir-raw-bytes" { } ''
     mkdir "$out"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${rawBytesSource} "$out/story.ulx" >"$out/compile.log" 2>&1
   '';
-  rawBytesClassic = runCommand "direct-ir-raw-bytes-classic.ulx" { } ''
-    ${lib.getExe inform6-llvm} -G '$LLVM=0' ${rawBytesSource} "$out"
+  rawBytesUpstream = runCommand "direct-ir-raw-bytes-upstream.ulx" { } ''
+    ${lib.getExe inform6-upstream} -G ${rawBytesSource} "$out"
   '';
   # Bare code blocks: their statements parse through the normal
   # dispatch, so they build direct IR like any other statement --
@@ -305,8 +299,8 @@ let
   codeBlockUpstream = runCommand "direct-ir-code-blocks-upstream.ulx" { } ''
     ${lib.getExe inform6-upstream} -G ${codeBlockSource} "$out"
   '';
-  limitsClassic = runCommand "direct-ir-limits-classic.ulx" { } ''
-    ${lib.getExe inform6-llvm} -G '$LLVM=0' \
+  limitsUpstream = runCommand "direct-ir-limits-upstream.ulx" { } ''
+    ${lib.getExe inform6-upstream} -G \
       ${../stories/direct-ir-limits.inf} "$out"
   '';
 in
@@ -330,18 +324,6 @@ writeShellApplication {
     if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${direct}/compile.log)" -ne 1 ]; then
         echo "FAIL  direct-ir (aggregate backend totals are incorrect)"
-        fail=1
-    fi
-
-    # Phase 5: a plain compile (no $LLVM setting) selects the direct
-    # backend and produces the same bytes as an explicit $LLVM=1 compile.
-    if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
-        ${defaultMode}/compile.log)" -ne 1 ]; then
-        echo "FAIL  direct-ir (default mode did not select the direct backend)"
-        fail=1
-    fi
-    if ! cmp -s ${defaultMode}/story.ulx ${direct}/story.ulx; then
-        echo "FAIL  direct-ir (default mode output differs from explicit direct mode)"
         fail=1
     fi
 
@@ -527,7 +509,7 @@ writeShellApplication {
         fail=1
     fi
     # Former fixed limits are dynamic: every old cap exceeded, no
-    # rejects, classic-identical behavior, and the >250-slot routine
+    # rejects, upstream-identical behavior, and the >250-slot routine
     # carries a multi-pair locals format (C1 04 FF 04 ...).
     if [ "$(grep -acE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${limitsDirect}/compile.log)" -ne 1 ]; then
@@ -536,9 +518,9 @@ writeShellApplication {
     fi
     timeout 30 glulxe ${limitsDirect}/story.ulx </dev/null \
         >"$work/limits-direct.log" 2>&1 || fail=1
-    timeout 30 glulxe ${limitsClassic} </dev/null \
-        >"$work/limits-classic.log" 2>&1 || fail=1
-    if ! cmp -s "$work/limits-direct.log" "$work/limits-classic.log"; then
+    timeout 30 glulxe ${limitsUpstream} </dev/null \
+        >"$work/limits-upstream.log" 2>&1 || fail=1
+    if ! cmp -s "$work/limits-direct.log" "$work/limits-upstream.log"; then
         echo "FAIL  direct-ir (limits story transcripts differ)"
         fail=1
     fi
@@ -571,7 +553,7 @@ writeShellApplication {
         fail=1
     fi
 
-    # Raw code bytes: all-direct, classic-identical execution.
+    # Raw code bytes: all-direct, upstream-identical execution.
     if ! grep -aqE '^LLVM: backends direct=[0-9]+ rejected=0$' \
         ${rawBytesDirect}/compile.log; then
         echo "FAIL  direct-ir (raw-bytes story backend totals are incorrect)"
@@ -579,9 +561,9 @@ writeShellApplication {
     fi
     timeout 30 glulxe ${rawBytesDirect}/story.ulx </dev/null \
         >"$work/rawbytes-direct.log" 2>&1 || fail=1
-    timeout 30 glulxe ${rawBytesClassic} </dev/null \
-        >"$work/rawbytes-classic.log" 2>&1 || fail=1
-    if ! cmp -s "$work/rawbytes-direct.log" "$work/rawbytes-classic.log"; then
+    timeout 30 glulxe ${rawBytesUpstream} </dev/null \
+        >"$work/rawbytes-upstream.log" 2>&1 || fail=1
+    if ! cmp -s "$work/rawbytes-direct.log" "$work/rawbytes-upstream.log"; then
         echo "FAIL  direct-ir (raw-bytes transcripts differ)"
         fail=1
     fi

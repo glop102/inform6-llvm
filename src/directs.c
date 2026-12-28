@@ -911,8 +911,7 @@ extern int parse_given_directive(int internal_flag)
                stashed routines. */
             if (deferred_lowering_latch_conflict())
                 fatalerror("A 'Switches' directive cannot change this "
-                    "compilation mode under LLVM code generation; give the "
-                    "switch on the command line or in a header comment");
+                    "compilation mode; give the switch on the command line or in a header comment");
         }
         break;
 

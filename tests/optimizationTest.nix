@@ -5,19 +5,19 @@ let
   compileLog = runCommand "optimization-llvm.compile.log" { } ''
     work=$(mktemp -d)
     cd "$work"
-    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    I6_LLVM_DIAGNOSTICS=1 ${lib.getExe inform6-llvm} -G \
       ${../stories/optimization-regressions.inf} opt.ulx >"$out" 2>&1
   '';
   jumpabsLlvmLog = runCommand "jumpabs-warning-llvm.compile.log" { } ''
     work=$(mktemp -d)
     cd "$work"
-    ${lib.getExe inform6-llvm} -G '$LLVM=1' \
+    ${lib.getExe inform6-llvm} -G \
       ${../stories/jumpabs-warning.inf} jumpabs.ulx >"$out" 2>&1
   '';
-  jumpabsClassicLog = runCommand "jumpabs-warning-classic.compile.log" { } ''
+  jumpabsDebugFileLog = runCommand "jumpabs-warning-debug-file.compile.log" { } ''
     work=$(mktemp -d)
     cd "$work"
-    ${lib.getExe inform6-llvm} -G '$LLVM=0' \
+    ${lib.getExe inform6-llvm} -G -k \
       ${../stories/jumpabs-warning.inf} jumpabs.ulx >"$out" 2>&1
   '';
   classic = compiledStories.classic.optimization-regressions;
@@ -38,7 +38,7 @@ writeShellApplication {
         echo "FAIL  optimization (missing or duplicate jumpabs warning)"
         fail=1
     fi
-    if grep -aqF "$jumpabs_warning" ${jumpabsClassicLog}; then
+    if grep -aqF "$jumpabs_warning" ${jumpabsDebugFileLog}; then
         echo "FAIL  optimization (jumpabs warning emitted without optimization)"
         fail=1
     fi

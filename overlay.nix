@@ -87,7 +87,6 @@ in {
     makeFlags = [
       "CC=${final.llvmPackages_21.clang}/bin/clang"
       "LLVM_CONFIG=${final.llvmPackages_21.llvm.dev}/bin/llvm-config"
-      "WITH_LLVM=1"
     ];
     installPhase = ''
       runHook preInstall

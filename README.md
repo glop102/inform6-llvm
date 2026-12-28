@@ -1,9 +1,9 @@
 # inform6-llvm
 
-An Inform 6 compiler for Glulx with an LLVM-based code generator. It builds LLVM IR while parsing routines, runs LLVM's
-optimization passes, and lowers the result to Glulx bytecode. LLVM is used as
-a mid-level optimizer only; the output remains a normal Glulx story file
-interpreted by existing VMs.
+An Inform 6 compiler for Glulx with an LLVM-based code generator. It builds
+LLVM IR while parsing routines, runs LLVM's optimization passes, and lowers the
+result to Glulx bytecode. LLVM is used as a mid-level optimizer only; the
+output remains a normal Glulx story file interpreted by existing VMs.
 
 A fork of the upstream
 [Inform 6 compiler](https://github.com/DavidKinder/Inform6), with the
@@ -30,29 +30,17 @@ make
 
 The devshell also provides `glulxe` for behavioral tests.
 
-LLVM is optional at build time: the Makefile detects it via `llvm-config`
-and, when it isn't found (or with `make WITH_LLVM=0`), builds
-`src/llvm_stub.c` in place of the pipeline. A stub build compiles
-everything classically — output is byte-identical to `$LLVM=0` — and prints
-a note when optimization is requested. The Visual Studio project
-(`visual_studio/inform6.vcxproj`, built by the Windows CI workflow) always
-uses the stub.
+LLVM 21 is required: the Makefile finds it through `llvm-config`.
 
 ## Usage
 
 Same as upstream Inform 6, except that Glulx is the only target. `-G` is
 accepted but not needed. Z-machine versions (`-v3` to `-v8`) are errors, while
-settings and switches that only affect the Z-machine are ignored. The LLVM pipeline is controlled by the `$LLVM`
-option and is **on by default**:
+settings and switches that only affect the Z-machine are ignored.
 
 ```
-./inform6-llvm game.inf game.ulx              # direct-IR pipeline (default)
-./inform6-llvm '$LLVM=0' game.inf game.ulx    # classic upstream codegen
+./inform6-llvm game.inf game.ulx
 ```
-
-`$LLVM=1` builds LLVM IR directly from expression and statement parsing,
-optimizes it, and lowers it to Glulx bytecode. Zero selects classic
-generation; any nonzero value selects direct IR.
 
 Setting `I6_LLVM_DIAGNOSTICS=1` in the environment prints per-routine backend
 records and dumps the IR.
@@ -61,13 +49,13 @@ There is no per-routine fallback: a routine that cannot be represented in IR is
 a compile error naming the routine. The known unsupported construct is a custom
 `@"..."` opcode with two store operands.
 
-Debug-file (`-k`) builds compile classically: sequence points do not survive
-instruction reordering.
+Debug-file (`-k`) builds bypass LLVM and use the generator inherited from
+upstream: sequence points do not survive instruction reordering.
 
 ## Architecture
 
-The default path builds LLVM IR directly while expressions and
-statements are parsed, before Glulx instructions are selected. At routine end:
+LLVM IR is built directly while expressions and statements are parsed, before
+Glulx instructions are selected. At routine end:
 
 1. `src/llvm_codegen.c` finalizes the directly built LLVM `i32` function.
 2. LLVM runs a fixed per-function pass pipeline (`mem2reg`, `instcombine`,
@@ -179,9 +167,7 @@ first.
   permits `jumpabs` to branch to an arbitrary absolute code address,
   including code in another function. Inform does not guarantee the
   generated instruction layout that arithmetic on routine addresses depends
-  on, and LLVM optimization does not preserve it. The compiler warns when
-  optimization is requested for code using `jumpabs`; such programs are
-  unsupported under optimization.
+  on, and LLVM optimization does not preserve it. The compiler warns about code using `jumpabs`.
 - **Frame layout is out of contract.** Catch tokens and raw code-byte blobs
   that hardcode frame slot offsets observe a layout that lowering
   legitimately changes.

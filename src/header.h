@@ -596,8 +596,7 @@ typedef enum optionindex {
     OPT_DICT_TRUNCATE_FLAG        = 18,
     OPT_LONG_DICT_FLAG_BUG        = 19,
     OPT_SERIAL                    = 20,
-    OPT_LLVM                      = 21,
-    OPT_OPTIONS_COUNT             = 22, /* terminator */
+    OPT_OPTIONS_COUNT             = 21, /* terminator */
 } optionindex_e;
 
 /* ------------------------------------------------------------------------- */
@@ -2046,7 +2045,6 @@ extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);
 extern int32 glulx_opcode_code(int32 internal_number);
 extern char *llvm_current_routine_name(void);
-extern int   llvm_codegen_available(void);
 extern int   llvm_pipeline_routine(void);
 /* Deferred lowering: at routine end the finished direct IR is retained
    (returning a handle >= 0, or -1 if there is no direct IR to retain);
@@ -2510,7 +2508,6 @@ extern int DICT_IMPLICIT_SINGULAR;
 extern int DICT_TRUNCATE_FLAG;
 extern int LONG_DICT_FLAG_BUG;
 extern int TRANSCRIPT_FORMAT;
-extern int LLVM_CODEGEN;
 
 /* These macros define offsets that depend on the value of NUM_ATTR_BYTES.
    (Meaningful only for Glulx.) */
