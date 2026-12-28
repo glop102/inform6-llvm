@@ -909,9 +909,8 @@ typedef struct assembly_instruction_t
     assembly_operand operand[8];
 } assembly_instruction;
 
-/* Transactional output of the LLVM-to-Glulx lowerer. Labels in these events
-   are product-local indexes; asm.c allocates and remaps real assembler labels
-   only when the complete product is committed. */
+/* Output of the LLVM-to-Glulx lowerer for one routine: a stream of
+   instructions, labels (numbered from 0) and raw code bytes. */
 #define LLVM_LOWER_EVENT_INSTRUCTION 0
 #define LLVM_LOWER_EVENT_LABEL       1
 #define LLVM_LOWER_EVENT_BYTES       2
@@ -950,16 +949,6 @@ typedef struct expression_tree_node_s
     int up, down, right;
     int operator_number;         /* Only meaningful for non-leaves           */
     assembly_operand value;      /* Only meaningful for leaves               */
-
-    /*  Attributes synthesised during code generation                        */
-
-    int must_produce_value;      /* e.g. FALSE in a void context             */
-
-    int label_after;             /* -1, or "put this label after code"       */
-    int to_expression;           /* TRUE if a condition used as numeric val  */
-    int true_label;              /* On condition "true", jump to this (or keep
-                                    going if -1)                             */
-    int false_label;             /* Likewise if the condition is "false".    */
 
 } expression_tree_node;
 
@@ -2036,17 +2025,14 @@ extern int   execution_never_reaches_here;
 extern variableinfo *variables;
 extern memory_list variables_memlist;
 extern int   no_sequence_points;
-extern assembly_instruction AI;
 extern int32 *named_routine_symbols;
 
-/* The LLVM seam (asm.c) and pipeline (llvm_codegen.c). The event
-   buffer itself is private to asm.c. */
+/* The LLVM seam (asm.c) and pipeline (llvm_codegen.c). */
 extern const char *glulx_opcode_name(int32 internal_number);
 extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);
 extern int32 glulx_opcode_code(int32 internal_number);
 extern char *llvm_current_routine_name(void);
-extern int   llvm_pipeline_routine(void);
 /* Deferred lowering: at routine end the finished direct IR is retained
    (returning a handle >= 0, or -1 if there is no direct IR to retain);
    at end of pass the retained function for a handle is lowered through
@@ -2062,7 +2048,6 @@ extern void  llvm_direct_reject(const char *reason);
 extern int   llvm_direct_can_generate(void);
 extern void  llvm_direct_note_statement(int statement_code);
 extern void  llvm_direct_code_bytes(int32 index);
-extern int   llvm_direct_is_parser_writer(void);
 typedef void *llvm_direct_value;
 typedef void *llvm_direct_block;
 extern llvm_direct_value llvm_direct_constant(int32 value, int marker,
@@ -2095,7 +2080,7 @@ extern void  llvm_direct_return_value(llvm_direct_value value);
 extern void  llvm_direct_return_constant(int32 value);
 extern void  llvm_direct_jump(int label);
 extern void  llvm_direct_bind_label(int label);
-extern void  llvm_direct_resolve_label(int label, int used);
+extern int   llvm_direct_resolve_label(int label);
 extern llvm_direct_block llvm_direct_new_block(void);
 extern llvm_direct_block llvm_direct_source_block(int label);
 extern void  llvm_direct_bind_block(llvm_direct_block block);
@@ -2140,7 +2125,9 @@ extern void  asm_parser_note_label(void);
 extern void asm_parser_statement_boundary(void);
 extern void asm_parser_note_flow_end(void);
 extern void asm_parser_warn_unreachable(void);
+extern int  asm_parser_label_is_used(int n);
 extern int  asm_parser_label_is_dead(int n);
+extern void asm_parser_drop_label(int n);
 
 extern void print_operand(const assembly_operand *o, int annotate);
 extern char *variable_name(int32 i);
@@ -2149,10 +2136,6 @@ extern void set_constant_ot(assembly_operand *AO);
 extern int  is_constant_ot(int otval);
 extern int  is_variable_ot(int otval);
 extern int  operands_identical(const assembly_operand *AO1, const assembly_operand *AO2);
-extern void assembleg_instruction(const assembly_instruction *a);
-extern void assemble_label_no(int n);
-extern int assemble_forward_label_no(int n);
-extern void assemble_jump(int n);
 extern void define_symbol_label(int symbol);
 extern int alloc_label(void);
 extern int32 assemble_routine_header(int debug_flag,
@@ -2160,36 +2143,6 @@ extern int32 assemble_routine_header(int debug_flag,
 extern void assemble_routine_end(int embedded_flag, debug_locations locations);
 extern void defer_replace_original(int rep_symbol);
 extern void emit_deferred_routines(void);
-
-
-extern void assembleg_0(int internal_number);
-extern void assembleg_1(int internal_number, assembly_operand o1);
-extern void assembleg_2(int internal_number, assembly_operand o1,
-    assembly_operand o2);
-extern void assembleg_3(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3);
-extern void assembleg_4(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3, assembly_operand o4);
-extern void assembleg_5(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3, assembly_operand o4,
-    assembly_operand o5);
-extern void assembleg_0_branch(int internal_number,
-    int label);
-extern void assembleg_1_branch(int internal_number,
-    assembly_operand o1, int label);
-extern void assembleg_2_branch(int internal_number,
-    assembly_operand o1, assembly_operand o2, int label);
-extern void assembleg_call_1(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand odest);
-extern void assembleg_call_2(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand o2, assembly_operand odest);
-extern void assembleg_call_3(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand o2, assembly_operand o3, assembly_operand odest);
-extern void assembleg_inc(assembly_operand o1);
-extern void assembleg_dec(assembly_operand o1);
-extern void assembleg_store(assembly_operand o1, assembly_operand o2);
-extern void assembleg_jump(int n);
-
 extern void parse_assembly(void);
 
 /* ------------------------------------------------------------------------- */
@@ -2304,8 +2257,6 @@ extern assembly_operand stack_pointer, temp_var1, temp_var2, temp_var3,
     four_operand, valueless_operand;
 
 assembly_operand code_generate(assembly_operand AO, int context, int label);
-assembly_operand check_nonzero_at_runtime(assembly_operand AO1, int label,
-    int rte_number);
 
 /* ------------------------------------------------------------------------- */
 /*   Extern definitions for "expressp"                                       */

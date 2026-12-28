@@ -48,7 +48,9 @@ extern void match_close_bracket(void)
 
 static void parse_action(void)
 {   int level = 1, args = 0, codegen_action;
-    assembly_operand AO, AO2, AO3, AO4, AO5;
+    int i;
+    assembly_operand arg_AOs[4];
+    llvm_direct_value direct_args[4];
 
     /* An action statement has the form <ACTION NOUN SECOND, ACTOR>
        or <<ACTION NOUN SECOND, ACTOR>>. It simply compiles into a call
@@ -84,7 +86,7 @@ static void parse_action(void)
     /* Peek at the next token; see if it's an open-paren. */
     if ((token_type==SEP_TT) && (token_value==OPENB_SEP))
     {   put_token_back();
-        AO2 = parse_expression(ACTION_Q_CONTEXT);
+        arg_AOs[0] = parse_expression(ACTION_Q_CONTEXT);
         codegen_action = TRUE;
     }
     else
@@ -93,24 +95,24 @@ static void parse_action(void)
             ebf_curtoken_error("name of action");
         }
         codegen_action = FALSE;
-        AO2 = action_of_name(token_text);
+        arg_AOs[0] = action_of_name(token_text);
     }
 
     get_next_token();
-    AO3 = zero_operand;
-    AO4 = zero_operand;
-    AO5 = zero_operand;
+    arg_AOs[1] = zero_operand;
+    arg_AOs[2] = zero_operand;
+    arg_AOs[3] = zero_operand;
     if (!((token_type == SEP_TT) && (token_value == GREATER_SEP || token_value == COMMA_SEP)))
     {   put_token_back();
         args = 1;
-        AO3 = parse_expression(ACTION_Q_CONTEXT);
+        arg_AOs[1] = parse_expression(ACTION_Q_CONTEXT);
 
         get_next_token();
     }
     if (!((token_type == SEP_TT) && (token_value == GREATER_SEP || token_value == COMMA_SEP)))
     {   put_token_back();
         args = 2;
-        AO4 = parse_expression(QUANTITY_CONTEXT);
+        arg_AOs[2] = parse_expression(QUANTITY_CONTEXT);
         get_next_token();
     }
     if (!((token_type == SEP_TT) && (token_value == GREATER_SEP || token_value == COMMA_SEP)))
@@ -121,7 +123,7 @@ static void parse_action(void)
     if ((token_type == SEP_TT) && (token_value == COMMA_SEP))
     {
         args = 3;
-        AO5 = parse_expression(QUANTITY_CONTEXT);
+        arg_AOs[3] = parse_expression(QUANTITY_CONTEXT);
         get_next_token();
         if (!((token_type == SEP_TT) && (token_value == GREATER_SEP)))
         {
@@ -137,67 +139,17 @@ static void parse_action(void)
         }
     }
 
-    llvm_direct_value direct_args[4];
-
-    AO = veneer_routine(R_Process_VR);
-
-    switch (args) {
-
-    case 0:
-        direct_args[0] = llvm_direct_quantity(AO2);
-        if (codegen_action)
-            AO2 = code_generate(AO2, QUANTITY_CONTEXT, -1);
-        assembleg_call_1(AO, AO2, zero_operand);
-        break;
-
-    case 1:
-        direct_args[1] = llvm_direct_quantity(AO3);
-        AO3 = code_generate(AO3, QUANTITY_CONTEXT, -1);
-        direct_args[0] = llvm_direct_quantity(AO2);
-        if (codegen_action)
-            AO2 = code_generate(AO2, QUANTITY_CONTEXT, -1);
-        assembleg_call_2(AO, AO2, AO3, zero_operand);
-        break;
-
-    case 2:
-        direct_args[2] = llvm_direct_quantity(AO4);
-        AO4 = code_generate(AO4, QUANTITY_CONTEXT, -1);
-        direct_args[1] = llvm_direct_quantity(AO3);
-        AO3 = code_generate(AO3, QUANTITY_CONTEXT, -1);
-        direct_args[0] = llvm_direct_quantity(AO2);
-        if (codegen_action) 
-            AO2 = code_generate(AO2, QUANTITY_CONTEXT, -1);
-        assembleg_call_3(AO, AO2, AO3, AO4, zero_operand);
-        break;
-
-    case 3:
-        direct_args[3] = llvm_direct_quantity(AO5);
-        AO5 = code_generate(AO5, QUANTITY_CONTEXT, -1);
-        if (!((AO5.type == LOCALVAR_OT) && (AO5.value == 0)))
-            assembleg_store(stack_pointer, AO5);
-        direct_args[2] = llvm_direct_quantity(AO4);
-        AO4 = code_generate(AO4, QUANTITY_CONTEXT, -1);
-        if (!((AO4.type == LOCALVAR_OT) && (AO4.value == 0)))
-            assembleg_store(stack_pointer, AO4);
-        direct_args[1] = llvm_direct_quantity(AO3);
-        AO3 = code_generate(AO3, QUANTITY_CONTEXT, -1);
-        if (!((AO3.type == LOCALVAR_OT) && (AO3.value == 0)))
-            assembleg_store(stack_pointer, AO3);
-        direct_args[0] = llvm_direct_quantity(AO2);
-        if (codegen_action) 
-            AO2 = code_generate(AO2, QUANTITY_CONTEXT, -1);
-        if (!((AO2.type == LOCALVAR_OT) && (AO2.value == 0)))
-            assembleg_store(stack_pointer, AO2);
-        assembleg_3(call_gc, AO, four_operand, zero_operand);
-        break;
+    /* Evaluate the arguments last to first. */
+    for (i = args; i >= 0; i--) {
+        direct_args[i] = llvm_direct_quantity(arg_AOs[i]);
+        if (i > 0 || codegen_action)
+            code_generate(arg_AOs[i], QUANTITY_CONTEXT, -1);
     }
+    asm_parser_warn_unreachable();
+    direct_operand_call(veneer_routine(R_Process_VR), direct_args, args + 1);
 
-    direct_operand_call(AO, direct_args, args + 1);
-
-    if (level == 2) {
+    if (level == 2)
         llvm_direct_return_constant(1);
-        assembleg_1(return_gc, one_operand);
-    }
 }
 
 extern int parse_label(void)
@@ -252,7 +204,7 @@ static void direct_variable_store(assembly_operand AO, llvm_direct_value v)
         (void)llvm_direct_store_global_value(AO.value, v);
 }
 
-/* aload of an object field, the classic object-tree access. */
+/* aload of an object field, the usual object-tree access. */
 static llvm_direct_value direct_object_field(llvm_direct_value obj,
     int32 field)
 {
@@ -277,7 +229,7 @@ static void direct_operand_call(assembly_operand fn,
 }
 
 static void parse_print(int finally_return)
-{   int count = 0; assembly_operand AO, AO2;
+{   int count = 0; assembly_operand AO;
 
     /*  print <printlist> -------------------------------------------------- */
     /*  print_ret <printlist> ---------------------------------------------- */
@@ -308,9 +260,8 @@ static void parse_print(int finally_return)
         {   case DQ_TT:
               if (token_text[0] == '^' && token_text[1] == '\0') {
                   /* The string "^" is always a simple newline. */
-                  INITAOTV(&AO, BYTECONSTANT_OT, 0x0A);
+                  asm_parser_warn_unreachable();
                   direct_stream_char(0x0A);
-                  assembleg_1(streamchar_gc, AO);
                   break;
               }
               /* We can't compile a string into the instruction,
@@ -318,19 +269,15 @@ static void parse_print(int finally_return)
               {   INITAOT(&AO, CONSTANT_OT);
                   AO.marker = STRING_MV;
                   AO.value  = compile_string(token_text, STRCTX_GAME);
+                  asm_parser_warn_unreachable();
                   direct_stream_op("streamstr",
                       llvm_direct_constant(AO.value, AO.marker, AO.symindex));
-                  assembleg_1(streamstr_gc, AO);
                   if (finally_return)
                   {   get_next_token();
                       if ((token_type == SEP_TT)
                           && (token_value == SEMICOLON_SEP))
-                      {   INITAOTV(&AO, BYTECONSTANT_OT, 0x0A);
-                          direct_stream_char(0x0A);
+                      {   direct_stream_char(0x0A);
                           llvm_direct_return_constant(1);
-                          assembleg_1(streamchar_gc, AO);
-                          INITAOTV(&AO, BYTECONSTANT_OT, 1);
-                          assembleg_1(return_gc, AO);
                           return;
                       }
                       put_token_back();
@@ -384,15 +331,7 @@ static void parse_print(int finally_return)
                                           direct_stream_op("streamunichar",
                                               dv);
                                   }
-                                  if (is_constant_ot(AO1.type) && AO1.marker == 0) {
-                                      if (AO1.value >= 0 && AO1.value < 0x100)
-                                          assembleg_1(streamchar_gc, AO1);
-                                      else
-                                          assembleg_1(streamunichar_gc, AO1);
-                                  }
-                                  else {
-                                      assembleg_1(streamunichar_gc, AO1);
-                                  }
+                                  asm_parser_warn_unreachable();
                                   goto PrintTermDone;
                               case ADDRESS_MK:
                                   if (runtime_error_checking_switch)
@@ -410,10 +349,9 @@ static void parse_print(int finally_return)
                                           parse_expression(QUANTITY_CONTEXT);
                                       direct_stream_op("streamstr",
                                           llvm_direct_quantity(tree));
-                                      AO1 = code_generate(tree,
-                                          QUANTITY_CONTEXT, -1);
+                                      code_generate(tree, QUANTITY_CONTEXT, -1);
                                   }
-                                  assembleg_1(streamstr_gc, AO1);
+                                  asm_parser_warn_unreachable();
                                   goto PrintTermDone;
                               case OBJECT_MK:
                                   if (runtime_error_checking_switch)
@@ -431,14 +369,9 @@ static void parse_print(int finally_return)
                                           direct_stream_op("streamstr",
                                               llvm_direct_glulx_op("aload",
                                                   args, 2));
-                                      AO1 = code_generate(tree,
-                                          QUANTITY_CONTEXT, -1);
+                                      code_generate(tree, QUANTITY_CONTEXT, -1);
                                   }
-                                  INITAOT(&AO2, BYTECONSTANT_OT);
-                                  AO2.value = GOBJFIELD_NAME();
-                                  assembleg_3(aload_gc, AO1, AO2,
-                                    stack_pointer);
-                                  assembleg_1(streamstr_gc, stack_pointer);
+                                  asm_parser_warn_unreachable();
                                   goto PrintTermDone;
                               case THE_MK:
                                   AO = veneer_routine(DefArt_VR);
@@ -491,15 +424,13 @@ static void parse_print(int finally_return)
                           PrintByRoutine:
 
                           get_next_token();
-                          INITAOT(&AO2, ZEROCONSTANT_OT);
                           {   assembly_operand tree =
                                   parse_expression(QUANTITY_CONTEXT);
                               llvm_direct_value dv =
                                   llvm_direct_quantity(tree);
                               direct_operand_call(AO, &dv, 1);
-                              assembleg_call_1(AO,
-                                code_generate(tree, QUANTITY_CONTEXT, -1),
-                                AO2);
+                              code_generate(tree, QUANTITY_CONTEXT, -1);
+                              asm_parser_warn_unreachable();
                           }
                           goto PrintTermDone;
 
@@ -509,8 +440,8 @@ static void parse_print(int finally_return)
                                   parse_expression(QUANTITY_CONTEXT);
                               direct_stream_op("streamnum",
                                   llvm_direct_quantity(tree));
-                              assembleg_1(streamnum_gc,
-                                  code_generate(tree, QUANTITY_CONTEXT, -1));
+                              code_generate(tree, QUANTITY_CONTEXT, -1);
+                              asm_parser_warn_unreachable();
                           }
                           goto PrintTermDone;
                       }
@@ -521,8 +452,8 @@ static void parse_print(int finally_return)
                           parse_expression(QUANTITY_CONTEXT);
                       direct_stream_op("streamnum",
                           llvm_direct_quantity(tree));
-                      assembleg_1(streamnum_gc,
-                          code_generate(tree, QUANTITY_CONTEXT, -1));
+                      code_generate(tree, QUANTITY_CONTEXT, -1);
+                      asm_parser_warn_unreachable();
                   }
                   break;
               }
@@ -532,8 +463,8 @@ static void parse_print(int finally_return)
               put_token_back(); misc_keywords.enabled = FALSE;
               {   assembly_operand tree = parse_expression(QUANTITY_CONTEXT);
                   direct_stream_op("streamnum", llvm_direct_quantity(tree));
-                  assembleg_1(streamnum_gc,
-                      code_generate(tree, QUANTITY_CONTEXT, -1));
+                  code_generate(tree, QUANTITY_CONTEXT, -1);
+                  asm_parser_warn_unreachable();
               }
               break;
         }
@@ -555,10 +486,6 @@ static void parse_print(int finally_return)
     {
         direct_stream_char(0x0A);
         llvm_direct_return_constant(1);
-        INITAOTV(&AO, BYTECONSTANT_OT, 0x0A);
-        assembleg_1(streamchar_gc, AO);
-        INITAOTV(&AO, BYTECONSTANT_OT, 1);
-        assembleg_1(return_gc, AO);
     }
 }
 
@@ -580,9 +507,8 @@ static int parse_named_label_statements()
         {   int label = alloc_label();
             assign_symbol(token_value, label, LABEL_T);
             symbols[token_value].flags |= USED_SFLAG;
-            assemble_label_no(label);
-            define_symbol_label(token_value);
             llvm_direct_bind_label(label);
+            define_symbol_label(token_value);
         }
         else
         {   if (symbols[token_value].type != LABEL_T) {
@@ -591,9 +517,8 @@ static int parse_named_label_statements()
             }
             if (symbols[token_value].flags & CHANGE_SFLAG)
             {   symbols[token_value].flags &= (~(CHANGE_SFLAG));
-                assemble_label_no(symbols[token_value].value);
-                define_symbol_label(token_value);
                 llvm_direct_bind_label(symbols[token_value].value);
+                define_symbol_label(token_value);
             }
             else error_named("Duplicate definition of label:", token_text);
         }
@@ -624,7 +549,7 @@ static int parse_named_label_statements()
 }
 
 static void parse_statement_g(int break_label, int continue_label)
-{   int ln, ln2, ln3, ln4, flag, onstack;
+{   int ln, ln2, ln3, ln4, flag;
     int pre_unreach, labelexists;
     assembly_operand AO, AO2, AO3, AO4;
     llvm_direct_value direct_qv1 = NULL, direct_qv2 = NULL;
@@ -732,8 +657,7 @@ static void parse_statement_g(int break_label, int continue_label)
                      if (fn && dargs[0] && dargs[1])
                          (void)llvm_direct_call(fn, dargs, 2);
                  }
-                 assembleg_call_2(veneer_routine(Box__Routine_VR),
-                     AO2, AO3, zero_operand);
+                 asm_parser_warn_unreachable();
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -744,8 +668,8 @@ static void parse_statement_g(int break_label, int continue_label)
                  if (break_label == -1)
                  error("'break' can only be used in a loop or 'switch' block");
                  else {
+                     asm_parser_warn_unreachable();
                      llvm_direct_jump(break_label);
-                     assembleg_jump(break_label);
                  }
                  break;
 
@@ -757,8 +681,8 @@ static void parse_statement_g(int break_label, int continue_label)
                  if (continue_label == -1)
                  error("'continue' can only be used in a loop block");
                  else {
+                     asm_parser_warn_unreachable();
                      llvm_direct_jump(continue_label);
-                     assembleg_jump(continue_label);
                  }
                  break;
 
@@ -769,15 +693,13 @@ static void parse_statement_g(int break_label, int continue_label)
         case DO_CODE:
                  ln = alloc_label();
                  llvm_direct_bind_label(ln);
-                 assemble_label_no(ln);
                  ln2 = alloc_label(); ln3 = alloc_label();
                  parse_code_block(ln3, ln2, 0);
                  statements.enabled = TRUE;
                  get_next_token();
                  if ((token_type == STATEMENT_TT)
                      && (token_value == UNTIL_CODE))
-                 {   labelexists = assemble_forward_label_no(ln2);
-                     llvm_direct_resolve_label(ln2, labelexists);
+                 {   labelexists = llvm_direct_resolve_label(ln2);
                      match_open_bracket();
                      AO = parse_expression(CONDITION_CONTEXT);
                      match_close_bracket();
@@ -785,8 +707,7 @@ static void parse_statement_g(int break_label, int continue_label)
                  }
                  else error("'do' without matching 'until'");
 
-                 labelexists = assemble_forward_label_no(ln3);
-                 llvm_direct_resolve_label(ln3, labelexists);
+                 labelexists = llvm_direct_resolve_label(ln3);
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -819,8 +740,7 @@ static void parse_statement_g(int break_label, int continue_label)
                      direct_operand_call(veneer_routine(Glk__Wrap_VR),
                          fargs, 2);
                  }
-                 assembleg_call_2(veneer_routine(Glk__Wrap_VR),
-                   AO, AO2, zero_operand);
+                 asm_parser_warn_unreachable();
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -859,16 +779,13 @@ static void parse_statement_g(int break_label, int continue_label)
                          if ((token_type==SEP_TT)&&(token_value == CLOSEB_SEP))
                          {   ln = alloc_label();
                              llvm_direct_bind_label(ln);
-                             assemble_label_no(ln);
                              ln2 = alloc_label();
                              parse_code_block(ln2, ln, 0);
                              sequence_point_follows = FALSE;
                              if (!execution_never_reaches_here) {
                                  llvm_direct_jump(ln);
-                                 assembleg_jump(ln);
                              }
-                             labelexists = assemble_forward_label_no(ln2);
-                             llvm_direct_resolve_label(ln2, labelexists);
+                             labelexists = llvm_direct_resolve_label(ln2);
                              return;
                          }
                          goto ParseUpdate;
@@ -902,10 +819,8 @@ static void parse_statement_g(int break_label, int continue_label)
                   if ((AO2.type == OMITTED_OT) || (flag != 0))
                   {
                       llvm_direct_bind_label(ln);
-                      assemble_label_no(ln);
                       if (flag==0) {
                           llvm_direct_bind_label(ln2);
-                          assemble_label_no(ln2);
                       }
 
                      /*  The "finished yet?" condition  */
@@ -923,20 +838,18 @@ static void parse_statement_g(int break_label, int continue_label)
                          of long-term expression storage  */
 
                       sequence_point_follows = FALSE;
+                      asm_parser_warn_unreachable();
                       llvm_direct_jump(ln2);
-                      assembleg_jump(ln2);
 
                      /*  The "update" part  */
 
                       llvm_direct_bind_label(ln);
-                      assemble_label_no(ln);
                       sequence_point_follows = TRUE;
                       statement_debug_location = spare_debug_location2;
                       llvm_direct_expression_statement(AO2);
                       code_generate(AO2, VOID_CONTEXT, -1);
 
                       llvm_direct_bind_label(ln2);
-                      assemble_label_no(ln2);
 
                      /*  The "finished yet?" condition  */
 
@@ -954,32 +867,14 @@ static void parse_statement_g(int break_label, int continue_label)
 
                       parse_code_block(ln3, ln2, 0);
                       llvm_direct_bind_label(ln2);
-                      assemble_label_no(ln2);
 
                      sequence_point_follows = TRUE;
                      statement_debug_location = spare_debug_location2;
-                      if (flag > 0)
-                     {   INITAO(&AO3);
-                         AO3.value = flag;
-                         if (AO3.value >= MAX_LOCAL_VARIABLES)
-                           AO3.type = GLOBALVAR_OT;
-                         else
-                           AO3.type = LOCALVAR_OT;
-                         assembleg_3(add_gc, AO3, one_operand, AO3);
-                     }
-                     else
-                     {   INITAO(&AO3);
-                         AO3.value = -flag;
-                         if (AO3.value >= MAX_LOCAL_VARIABLES)
-                           AO3.type = GLOBALVAR_OT;
-                         else
-                           AO3.type = LOCALVAR_OT;
-                         assembleg_3(sub_gc, AO3, one_operand, AO3);
-                      }
+                      asm_parser_warn_unreachable();
                       llvm_direct_adjust_variable(flag > 0 ? flag : -flag,
                           flag > 0 ? 1 : -1);
+                      asm_parser_warn_unreachable();
                       llvm_direct_jump(ln);
-                      assembleg_jump(ln);
                  }
                  else
                  {
@@ -990,12 +885,10 @@ static void parse_statement_g(int break_label, int continue_label)
                       if (!execution_never_reaches_here)
                       {   sequence_point_follows = FALSE;
                           llvm_direct_jump(ln);
-                          assembleg_jump(ln);
                       }
                   }
 
-                  labelexists = assemble_forward_label_no(ln3);
-                  llvm_direct_resolve_label(ln3, labelexists);
+                  labelexists = llvm_direct_resolve_label(ln3);
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -1009,20 +902,11 @@ static void parse_statement_g(int break_label, int continue_label)
                      AO = code_generate(gtree, QUANTITY_CONTEXT, -1);
                  }
                  check_warn_symbol_type(&AO, OBJECT_T, 0, "\"give\" statement");
-                 if ((AO.type == LOCALVAR_OT) && (AO.value == 0))
-                     onstack = TRUE;
-                 else
-                     onstack = FALSE;
-
                  do
                  {   get_next_token();
                      if ((token_type == SEP_TT) 
-                       && (token_value == SEMICOLON_SEP)) {
-                         if (onstack) {
-                           assembleg_2(copy_gc, stack_pointer, zero_operand);
-                         }
+                       && (token_value == SEMICOLON_SEP))
                          return;
-                     }
                      if ((token_type == SEP_TT)&&(token_value == ARTNOT_SEP))
                          ln = 0;
                      else
@@ -1035,24 +919,13 @@ static void parse_statement_g(int break_label, int continue_label)
                          AO2 = code_generate(atree, QUANTITY_CONTEXT, -1);
                      }
                      check_warn_symbol_type(&AO2, ATTRIBUTE_T, 0, "\"give\" statement");
+                     asm_parser_warn_unreachable();
                      if (runtime_error_checking_switch && (!veneer_mode))
                      {   llvm_direct_value gargs[2];
                          gargs[0] = direct_qv1;
                          gargs[1] = direct_qv2;
                          ln2 = (ln ? RT__ChG_VR : RT__ChGt_VR);
                          direct_operand_call(veneer_routine(ln2), gargs, 2);
-                         if ((AO2.type == LOCALVAR_OT) && (AO2.value == 0)) {
-                           /* already on stack */
-                         }
-                         else {
-                           assembleg_store(stack_pointer, AO2);
-                         }
-                         if (onstack)
-                           assembleg_2(stkpeek_gc, one_operand, stack_pointer);
-                         else
-                           assembleg_store(stack_pointer, AO);
-                         assembleg_3(call_gc, veneer_routine(ln2), two_operand,
-                           zero_operand);
                      }
                      else {
                          {   llvm_direct_value bargs[3];
@@ -1069,28 +942,6 @@ static void parse_statement_g(int break_label, int continue_label)
                                  (void)llvm_direct_glulx_op("astorebit",
                                      bargs, 3);
                          }
-                         if (is_constant_ot(AO2.type) && AO2.marker == 0) {
-                           AO2.value += 8;
-                           set_constant_ot(&AO2);
-                         }
-                         else {
-                           INITAOTV(&AO3, BYTECONSTANT_OT, 8);
-                           assembleg_3(add_gc, AO2, AO3, stack_pointer);
-                           AO2 = stack_pointer;
-                         }
-                         if (onstack) {
-                           if ((AO2.type == LOCALVAR_OT) && (AO2.value == 0))
-                             assembleg_2(stkpeek_gc, one_operand, 
-                               stack_pointer);
-                           else
-                             assembleg_2(stkpeek_gc, zero_operand, 
-                               stack_pointer);
-                         }
-                         if (ln) 
-                           AO3 = one_operand;
-                         else
-                           AO3 = zero_operand;
-                         assembleg_3(astorebit_gc, AO, AO2, AO3);
                      }
                  } while(TRUE);
 
@@ -1157,7 +1008,6 @@ static void parse_statement_g(int break_label, int continue_label)
                           if (!execution_never_reaches_here)
                           {   sequence_point_follows = FALSE;
                               llvm_direct_jump(ln2);
-                              assembleg_jump(ln2);
                           }
                      }
                  }
@@ -1166,8 +1016,7 @@ static void parse_statement_g(int break_label, int continue_label)
                  /* The "else" label (or end of statement, if there is no "else") */
                    labelexists = FALSE;
                    if (ln >= 0) {
-                       labelexists = assemble_forward_label_no(ln);
-                       llvm_direct_resolve_label(ln, labelexists);
+                       labelexists = llvm_direct_resolve_label(ln);
                   }
 
                  if (flag)
@@ -1195,8 +1044,7 @@ static void parse_statement_g(int break_label, int continue_label)
 
                      /* The post-"else" label */
                        if (ln >= 0) {
-                           labelexists = assemble_forward_label_no(ln2);
-                           llvm_direct_resolve_label(ln2, labelexists);
+                           labelexists = llvm_direct_resolve_label(ln2);
                       }
                  }
                  else
@@ -1216,8 +1064,8 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case INVERSION_CODE:
-                 /* Direct form: read and stream the four version bytes
-                    from the header, as classic's copyb pairs do. */
+                 /* Read and stream the four version bytes from the header. */
+                 asm_parser_warn_unreachable();
                  if (llvm_direct_can_generate()) {
                      int k;
                      for (k = 8; k <= 11; k++) {
@@ -1231,47 +1079,6 @@ static void parse_statement_g(int break_label, int continue_label)
                                  &byte, 1);
                      }
                  }
-                 INITAOTV(&AO2, DEREFERENCE_OT, GLULX_HEADER_SIZE+8);
-                 assembleg_2(copyb_gc, AO2, stack_pointer);
-                 assembleg_1(streamchar_gc, stack_pointer);
-                 AO2.value  = GLULX_HEADER_SIZE+9; 
-                 assembleg_2(copyb_gc, AO2, stack_pointer);
-                 assembleg_1(streamchar_gc, stack_pointer);
-                 AO2.value  = GLULX_HEADER_SIZE+10; 
-                 assembleg_2(copyb_gc, AO2, stack_pointer);
-                 assembleg_1(streamchar_gc, stack_pointer);
-                 AO2.value  = GLULX_HEADER_SIZE+11; 
-                 assembleg_2(copyb_gc, AO2, stack_pointer);
-                 assembleg_1(streamchar_gc, stack_pointer);
-
-                 if (/* DISABLES CODE */ (0)) {
-                     INITAO(&AO);
-                     AO.value = '(';
-                     set_constant_ot(&AO);
-                     assembleg_1(streamchar_gc, AO);
-                     AO.value = 'G';
-                     set_constant_ot(&AO);
-                     assembleg_1(streamchar_gc, AO);
-
-                     AO2.value  = GLULX_HEADER_SIZE+12; 
-                     assembleg_2(copyb_gc, AO2, stack_pointer);
-                     assembleg_1(streamchar_gc, stack_pointer);
-                     AO2.value  = GLULX_HEADER_SIZE+13; 
-                     assembleg_2(copyb_gc, AO2, stack_pointer);
-                     assembleg_1(streamchar_gc, stack_pointer);
-                     AO2.value  = GLULX_HEADER_SIZE+14; 
-                     assembleg_2(copyb_gc, AO2, stack_pointer);
-                     assembleg_1(streamchar_gc, stack_pointer);
-                     AO2.value  = GLULX_HEADER_SIZE+15; 
-                     assembleg_2(copyb_gc, AO2, stack_pointer);
-                     assembleg_1(streamchar_gc, stack_pointer);
-
-                     AO.marker = 0;
-                     AO.value = ')';
-                     set_constant_ot(&AO);
-                     assembleg_1(streamchar_gc, AO);
-                 }
-
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1280,8 +1087,8 @@ static void parse_statement_g(int break_label, int continue_label)
 
         case JUMP_CODE:
                  ln = parse_label();
+                 asm_parser_warn_unreachable();
                  llvm_direct_jump(ln);
-                 assembleg_jump(ln);
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1316,12 +1123,7 @@ static void parse_statement_g(int break_label, int continue_label)
                  }
                  check_warn_symbol_type(&AO, OBJECT_T, 0, "\"move\" statement");
                  check_warn_symbol_type(&AO2, OBJECT_T, CLASS_T, "\"move\" statement");
-                 if ((runtime_error_checking_switch) && (veneer_mode == FALSE))
-                     assembleg_call_2(veneer_routine(RT__ChT_VR), AO, AO2,
-                         zero_operand);
-                 else
-                     assembleg_call_2(veneer_routine(OB__Move_VR), AO, AO2,
-                         zero_operand);
+                 asm_parser_warn_unreachable();
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1329,9 +1131,8 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case NEW_LINE_CODE:
-              INITAOTV(&AO, BYTECONSTANT_OT, 0x0A);
+              asm_parser_warn_unreachable();
               direct_stream_char(0x0A);
-              assembleg_1(streamchar_gc, AO);
               break;
 
     /*  -------------------------------------------------------------------- */
@@ -1380,7 +1181,7 @@ static void parse_statement_g(int break_label, int continue_label)
                        this runs through objects in a different order from
                        the new way, and there may be existing Inform code
                        relying on this.                                    */
-                     assembly_operand AO4, AO5, domain_tree;
+                     assembly_operand AO5, domain_tree;
                      llvm_direct_value dv, cursor;
                      INITAO(&AO5);
 
@@ -1389,40 +1190,27 @@ static void parse_statement_g(int break_label, int continue_label)
                      dv = llvm_direct_quantity(domain_tree);
                      AO2 = code_generate(domain_tree,
                          QUANTITY_CONTEXT, -1);
+                     asm_parser_warn_unreachable();
                      match_close_bracket();
                      if (ln == 1) {
-                         if (runtime_error_checking_switch) {
+                         if (runtime_error_checking_switch)
                              dv = llvm_direct_check_object_operand(dv,
                                  domain_tree, OBJECTLOOP_RTE);
-                             AO2 = check_nonzero_at_runtime(AO2, -1,
-                                 OBJECTLOOP_RTE);
-                         }
                          dv = direct_object_field(dv, GOBJFIELD_PARENT());
                          dv = direct_object_field(dv, GOBJFIELD_CHILD());
-                         INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_PARENT());
-                         assembleg_3(aload_gc, AO2, AO4, stack_pointer);
-                         INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_CHILD());
-                         assembleg_3(aload_gc, stack_pointer, AO4, stack_pointer);
-                         AO2 = stack_pointer;
                      }
                      else if (ln == 3) {
                          if (runtime_error_checking_switch) {
                              AO5 = AO2;
                              dv = llvm_direct_check_object_operand(dv,
                                  domain_tree, CHILD_RTE);
-                             AO2 = check_nonzero_at_runtime(AO2, -1,
-                                 CHILD_RTE);
                          }
                          dv = direct_object_field(dv, GOBJFIELD_CHILD());
-                         INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_CHILD());
-                         assembleg_3(aload_gc, AO2, AO4, stack_pointer);
-                         AO2 = stack_pointer;
                      }
                      else {
                          /* do nothing */
                      }
                      direct_variable_store(AO, dv);
-                     assembleg_store(AO, AO2);
                      ln2 = alloc_label();
                      if (dv) {
                          llvm_direct_block enter = llvm_direct_new_block();
@@ -1430,31 +1218,20 @@ static void parse_statement_g(int break_label, int continue_label)
                              llvm_direct_source_block(ln2));
                          llvm_direct_bind_block(enter);
                      }
-                     assembleg_1_branch(jz_gc, AO, ln2);
                      ln4 = alloc_label();
                      llvm_direct_bind_label(ln4);
-                     assemble_label_no(ln4);
                      parse_code_block(ln2, ln3 = alloc_label(), 0);
                      sequence_point_follows = FALSE;
                      llvm_direct_bind_label(ln3);
-                     assemble_label_no(ln3);
                      cursor = direct_variable_value(AO);
                      if (runtime_error_checking_switch) {
                          llvm_direct_check_object_branch(cursor,
                              OBJECTLOOP2_RTE, ln2);
-                         AO2 = check_nonzero_at_runtime(AO, ln2,
-                              OBJECTLOOP2_RTE);
                          if ((ln == 3)
                              && ((AO5.type != LOCALVAR_OT)||(AO5.value != 0))
                              && ((AO5.type != LOCALVAR_OT)||(AO5.value != AO.value)))
-                         {   int label = alloc_label();
-                             assembly_operand en_ao;
-                             INITAO(&en_ao);
-                             en_ao.value = OBJECTLOOP_BROKEN_RTE;
-                             set_constant_ot(&en_ao);
-                             if (llvm_direct_can_generate()) {
-                                 /* AO5 is re-read each iteration, exactly
-                                    as classic's jeq does. */
+                         {   if (llvm_direct_can_generate()) {
+                                 /* AO5 is re-read each iteration. */
                                  llvm_direct_value par, cmp, eargs[2];
                                  llvm_direct_block intact =
                                      llvm_direct_new_block();
@@ -1474,18 +1251,7 @@ static void parse_statement_g(int break_label, int continue_label)
                                  llvm_direct_jump(ln2);
                                  llvm_direct_bind_block(intact);
                              }
-                             INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_PARENT());
-                             assembleg_3(aload_gc, AO, AO4, stack_pointer);
-                             assembleg_2_branch(jeq_gc, stack_pointer, AO5,
-                                 label);
-                             assembleg_call_2(veneer_routine(RT__Err_VR),
-                                 en_ao, AO, zero_operand);
-                             assembleg_jump(ln2);
-                             assemble_label_no(label);
                          }
-                     }
-                     else {
-                         AO2 = AO;
                      }
                      cursor = direct_object_field(cursor,
                          GOBJFIELD_SIBLING());
@@ -1494,11 +1260,7 @@ static void parse_statement_g(int break_label, int continue_label)
                          llvm_direct_branch(cursor,
                              llvm_direct_source_block(ln4),
                              llvm_direct_source_block(ln2));
-                     INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_SIBLING());
-                     assembleg_3(aload_gc, AO2, AO4, AO);
-                     assembleg_1_branch(jnz_gc, AO, ln4);
                      llvm_direct_bind_label(ln2);
-                     assemble_label_no(ln2);
                      return;
                  }
 
@@ -1513,13 +1275,12 @@ static void parse_statement_g(int break_label, int continue_label)
                      AO2.value = symbols[ln].value;
                      AO2.marker = OBJECT_MV;
                  }
+                 asm_parser_warn_unreachable();
                  direct_variable_store(AO, llvm_direct_constant(AO2.value,
                      AO2.marker, AO2.symindex));
-                 assembleg_store(AO, AO2);
 
                  ln = alloc_label();
                  llvm_direct_bind_label(ln);
-                 assemble_label_no(ln);
                  ln2 = alloc_label();
                  ln3 = alloc_label();
                  if (flag)
@@ -1534,7 +1295,6 @@ static void parse_statement_g(int break_label, int continue_label)
 
                  sequence_point_follows = FALSE;
                  llvm_direct_bind_label(ln3);
-                 assemble_label_no(ln3);
                  {   llvm_direct_value next_obj = direct_object_field(
                          direct_variable_value(AO), GOBJFIELD_CHAIN());
                      direct_variable_store(AO, next_obj);
@@ -1543,11 +1303,7 @@ static void parse_statement_g(int break_label, int continue_label)
                              llvm_direct_source_block(ln),
                              llvm_direct_source_block(ln2));
                  }
-                 INITAOTV(&AO4, BYTECONSTANT_OT, GOBJFIELD_CHAIN());
-                 assembleg_3(aload_gc, AO, AO4, AO);
-                 assembleg_1_branch(jnz_gc, AO, ln);
                  llvm_direct_bind_label(ln2);
-                 assemble_label_no(ln2);
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -1566,8 +1322,9 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case QUIT_CODE:
+                 asm_parser_warn_unreachable();
                  (void)llvm_direct_glulx_op("quit", NULL, 0);
-                 assembleg_0(quit_gc); break;
+                 break;
 
     /*  -------------------------------------------------------------------- */
     /*  remove <expression> ------------------------------------------------ */
@@ -1582,12 +1339,7 @@ static void parse_statement_g(int break_label, int continue_label)
                         ? RT__ChR_VR : OB__Remove_VR), &direct_qv1, 1);
             }
             check_warn_symbol_type(&AO, OBJECT_T, 0, "\"remove\" statement");
-            if ((runtime_error_checking_switch) && (veneer_mode == FALSE))
-                assembleg_call_1(veneer_routine(RT__ChR_VR), AO,
-                    zero_operand);
-            else
-                assembleg_call_1(veneer_routine(OB__Remove_VR), AO,
-                    zero_operand);
+            asm_parser_warn_unreachable();
             break;
 
     /*  -------------------------------------------------------------------- */
@@ -1597,15 +1349,15 @@ static void parse_statement_g(int break_label, int continue_label)
         case RETURN_CODE:
             get_next_token();
             if ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP)) {
+                asm_parser_warn_unreachable();
                 llvm_direct_return_constant(1);
-                assembleg_1(return_gc, one_operand); 
                 return; 
             }
             put_token_back();
             AO = parse_expression(RETURN_Q_CONTEXT);
             llvm_direct_return_expression(AO);
-            AO = code_generate(AO, QUANTITY_CONTEXT, -1);
-            assembleg_1(return_gc, AO);
+            code_generate(AO, QUANTITY_CONTEXT, -1);
+            asm_parser_warn_unreachable();
             break;
             
     /*  -------------------------------------------------------------------- */
@@ -1613,8 +1365,8 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case RFALSE_CODE:   
+            asm_parser_warn_unreachable();
             llvm_direct_return_constant(0);
-            assembleg_1(return_gc, zero_operand); 
             break;
 
     /*  -------------------------------------------------------------------- */
@@ -1622,8 +1374,8 @@ static void parse_statement_g(int break_label, int continue_label)
     /*  -------------------------------------------------------------------- */
 
         case RTRUE_CODE:   
+            asm_parser_warn_unreachable();
             llvm_direct_return_constant(1);
-            assembleg_1(return_gc, one_operand); 
             break;
 
     /*  -------------------------------------------------------------------- */
@@ -1634,10 +1386,11 @@ static void parse_statement_g(int break_label, int continue_label)
                  {   assembly_operand stree =
                          parse_expression(QUANTITY_CONTEXT);
                      direct_qv1 = llvm_direct_quantity(stree);
-                     AO = code_generate(stree, QUANTITY_CONTEXT, -1);
+                     code_generate(stree, QUANTITY_CONTEXT, -1);
                  }
+                 asm_parser_warn_unreachable();
 
-                 /* Direct form: a countdown phi loop printing spaces. */
+                 /* A countdown phi loop printing spaces. */
                  if (direct_qv1) {
                      llvm_direct_value counter, space, decremented;
                      llvm_direct_block entry_from, loop, loop_from, done;
@@ -1660,18 +1413,6 @@ static void parse_statement_g(int break_label, int continue_label)
                      llvm_direct_bind_block(done);
                  }
 
-                 assembleg_store(temp_var1, AO);
-
-                 INITAO(&AO);
-                 AO.value = 32; set_constant_ot(&AO);
-
-                 assembleg_2_branch(jlt_gc, temp_var1, one_operand,
-                     ln = alloc_label());
-                 assemble_label_no(ln2 = alloc_label());
-                 assembleg_1(streamchar_gc, AO);
-                 assembleg_dec(temp_var1);
-                 assembleg_1_branch(jnz_gc, temp_var1, ln2);
-                 assemble_label_no(ln);
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1710,8 +1451,7 @@ static void parse_statement_g(int break_label, int continue_label)
                      direct_operand_call(veneer_routine(Dynam__String_VR),
                          dsargs, 2);
                  }
-                 assembleg_call_2(veneer_routine(Dynam__String_VR),
-                   AO2, AO4, zero_operand);
+                 asm_parser_warn_unreachable();
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1767,8 +1507,7 @@ static void parse_statement_g(int break_label, int continue_label)
                      direct_operand_call(veneer_routine(Glk__Wrap_VR),
                          sargs, 2);
                  }
-                 assembleg_call_2(veneer_routine(Glk__Wrap_VR),
-                   AO, AO2, zero_operand);
+                 asm_parser_warn_unreachable();
                  break;
 
     /*  -------------------------------------------------------------------- */
@@ -1779,15 +1518,13 @@ static void parse_statement_g(int break_label, int continue_label)
                  match_open_bracket();
                  AO = parse_expression(QUANTITY_CONTEXT);
                  llvm_direct_switch_begin(AO);
-                 AO = code_generate(AO, QUANTITY_CONTEXT, -1);
+                 code_generate(AO, QUANTITY_CONTEXT, -1);
                  match_close_bracket();
-
-                 assembleg_store(temp_var1, AO); 
+                 asm_parser_warn_unreachable();
 
                  parse_code_block(ln = alloc_label(), continue_label, 1);
                  llvm_direct_switch_end();
-                 labelexists = assemble_forward_label_no(ln);
-                 llvm_direct_resolve_label(ln, labelexists);
+                 labelexists = llvm_direct_resolve_label(ln);
                  return;
 
     /*  -------------------------------------------------------------------- */
@@ -1797,7 +1534,6 @@ static void parse_statement_g(int break_label, int continue_label)
         case WHILE_CODE:
                  ln = alloc_label();
                  llvm_direct_bind_label(ln);
-                 assemble_label_no(ln);
                  match_open_bracket();
 
                  code_generate(parse_expression(CONDITION_CONTEXT),
@@ -1808,10 +1544,8 @@ static void parse_statement_g(int break_label, int continue_label)
                  sequence_point_follows = FALSE;
                  if (!execution_never_reaches_here) {
                      llvm_direct_jump(ln);
-                     assembleg_jump(ln);
                  }
-                 labelexists = assemble_forward_label_no(ln2);
-                 llvm_direct_resolve_label(ln2, labelexists);
+                 labelexists = llvm_direct_resolve_label(ln2);
                  return;
 
     /*  -------------------------------------------------------------------- */

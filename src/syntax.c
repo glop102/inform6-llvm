@@ -273,27 +273,11 @@ static assembly_operand spec_stack[MAX_SPEC_STACK];
 static int spec_type[MAX_SPEC_STACK];
 static int direct_switch_spec_reversed;
 
-static void compile_alternatives(assembly_operand switch_value, int n,
-    int stack_level, int label, int flag)
-{   
-    int the_zc = (flag) ? jeq_gc : jne_gc;
+static void generate_switch_spec(int label, int speccount);
 
-    if (n == 1) {
-        assembleg_2_branch(the_zc, switch_value,
-            spec_stack[stack_level],
-            label); 
-    }
-    else {
-        error("*** Cannot generate multi-equality tests in Glulx ***");
-    }
-}
-
-static void generate_switch_spec(assembly_operand switch_value, int label, int label_after, int speccount);
-
-static void parse_switch_spec(assembly_operand switch_value, int label,
-    int action_switch)
+static void parse_switch_spec(int label, int action_switch)
 {
-    int label_after = -1, spec_sp = 0;
+    int spec_sp = 0;
 
     sequence_point_follows = FALSE;
 
@@ -338,21 +322,17 @@ static void parse_switch_spec(assembly_operand switch_value, int label,
                 panic_mode_error_recovery();
                 return;
             case 1: goto GenSpecCode;
-            case 3: if (label_after == -1) label_after = alloc_label();
         }
     } while(TRUE);
 
  GenSpecCode:
-    generate_switch_spec(switch_value, label, label_after, spec_sp);
+    generate_switch_spec(label, spec_sp);
 }
 
 /* Generate code for a switch case. The case values are in spec_stack[]
    and spec_type[]. */
-static void generate_switch_spec(assembly_operand switch_value, int label, int label_after, int speccount)
+static void generate_switch_spec(int label, int speccount)
 {
-    int i, j;
-    int max_equality_args = 1;
-
     sequence_point_follows = FALSE;
 
     if (direct_switch_spec_reversed) {
@@ -367,48 +347,7 @@ static void generate_switch_spec(assembly_operand switch_value, int label, int l
     else
         llvm_direct_switch_case(label, spec_stack, spec_type, speccount);
 
-    if ((speccount > max_equality_args) && (label_after == -1))
-        label_after = alloc_label();
-
-    if (label_after == -1)
-    {   compile_alternatives(switch_value, speccount, 0, label, FALSE); return;
-    }
-
-    for (i=0; i<speccount;)
-    {
-        j=i; while ((j<speccount) && (spec_type[j] != 3)) j++;
-
-        if (j > i)
-        {   if (j-i > max_equality_args) j=i+max_equality_args;
-
-            if (j == speccount)
-                compile_alternatives(switch_value, j-i, i, label, FALSE);
-            else
-                compile_alternatives(switch_value, j-i, i, label_after, TRUE);
-
-            i=j;
-        }
-        else
-        {   
-            if (i == speccount - 2)
-            {   assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
-                    label);
-                assembleg_2_branch(jgt_gc, switch_value, spec_stack[i+1],
-                    label);
-            }
-            else
-            {   int label = alloc_label();
-                assembleg_2_branch(jlt_gc, switch_value, spec_stack[i],
-                    label);
-                assembleg_2_branch(jle_gc, switch_value, spec_stack[i+1],
-                    label_after);
-                assemble_label_no(label);
-            }
-            i = i+2;
-        }
-    }
-
-    assemble_label_no(label_after);
+    asm_parser_warn_unreachable();
 }
 
 extern int32 parse_routine(char *source, int embedded_flag, char *name,
@@ -491,10 +430,8 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
 
         if ((token_type == SEP_TT)
             && (token_value == CLOSE_SQUARE_SEP))
-        {   if (switch_clause_made && (!default_clause_made)) {
+        {   if (switch_clause_made && (!default_clause_made))
                 llvm_direct_bind_label(switch_label);
-                assemble_label_no(switch_label);
-            }
             if (switch_clause_made)
                 llvm_direct_switch_end();
             directives.enabled = TRUE;
@@ -516,11 +453,8 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
             {   if (!execution_never_reaches_here)
                 {   sequence_point_follows = FALSE;
                     llvm_direct_return_constant(embedded_flag ? 0 : 1);
-                    assembleg_1(return_gc,
-                        ((embedded_flag)?zero_operand:one_operand));
                 }
                 llvm_direct_bind_label(switch_label);
-                assemble_label_no(switch_label);
             }
             switch_clause_made = TRUE;
 
@@ -551,11 +485,8 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
                 {   if (!execution_never_reaches_here)
                     {   sequence_point_follows = FALSE;
                         llvm_direct_return_constant(embedded_flag ? 0 : 1);
-                        assembleg_1(return_gc,
-                            ((embedded_flag)?zero_operand:one_operand));
                     }
                     llvm_direct_bind_label(switch_label);
-                    assemble_label_no(switch_label);
                 }
 
                 switch_label = alloc_label();
@@ -565,7 +496,7 @@ extern int32 parse_routine(char *source, int embedded_flag, char *name,
                 INITAOTV(&AO, GLOBALVAR_OT, MAX_LOCAL_VARIABLES+6); /* sw__var */
                 if (first_switch_clause)
                     llvm_direct_switch_begin(AO);
-                parse_switch_spec(AO, switch_label, TRUE);
+                parse_switch_spec(switch_label, TRUE);
 
                 continue;
             }
@@ -621,8 +552,6 @@ extern void parse_code_block(int break_label, int continue_label,
             if (token_type == SEP_TT && token_value == CLOSE_BRACE_SEP)
             {   if (switch_clause_made && (!default_clause_made))
                     llvm_direct_bind_label(switch_label);
-                if (switch_clause_made && (!default_clause_made))
-                    assemble_label_no(switch_label);
                 break;
             }
             if (token_type == EOF_TT)
@@ -643,10 +572,8 @@ extern void parse_code_block(int break_label, int continue_label,
                     {   if (!execution_never_reaches_here)
                         {   sequence_point_follows = FALSE;
                             llvm_direct_jump(break_label);
-                            assemble_jump(break_label);
                         }
                         llvm_direct_bind_label(switch_label);
-                        assemble_label_no(switch_label);
                     }
                     switch_clause_made = TRUE;
 
@@ -703,7 +630,7 @@ extern void parse_code_block(int break_label, int continue_label,
                            appear in the reverse order from how
                            parse_switch_spec() would do it. The results
                            are the same because we're just comparing
-                           temp_var1 with a bunch of constants. */
+                           the value with a bunch of constants. */
                         if (default_clause_made)
                             error("'default' must be the last 'switch' case");
                         
@@ -711,18 +638,15 @@ extern void parse_code_block(int break_label, int continue_label,
                         {   if (!execution_never_reaches_here)
                                 {   sequence_point_follows = FALSE;
                                     llvm_direct_jump(break_label);
-                                    assemble_jump(break_label);
                                 }
                             llvm_direct_bind_label(switch_label);
-                            assemble_label_no(switch_label);
                         }
                         
                         switch_label = alloc_label();
                         switch_clause_made = TRUE;
                         
-                        AO = temp_var1;
                         direct_switch_spec_reversed = TRUE;
-                        generate_switch_spec(AO, switch_label, -1, constcount);
+                        generate_switch_spec(switch_label, constcount);
                         direct_switch_spec_reversed = FALSE;
                         continue;
                     }
@@ -747,8 +671,7 @@ extern void parse_code_block(int break_label, int continue_label,
                 misc_keywords.enabled = FALSE;
 
                 if (switch_sign() > 0)
-                {   assembly_operand AO;
-
+                {
                     if (default_clause_made)
                         error("'default' must be the last 'switch' case");
 
@@ -756,10 +679,8 @@ extern void parse_code_block(int break_label, int continue_label,
                     {   if (!execution_never_reaches_here)
                         {   sequence_point_follows = FALSE;
                             llvm_direct_jump(break_label);
-                            assemble_jump(break_label);
                         }
                         llvm_direct_bind_label(switch_label);
-                        assemble_label_no(switch_label);
                     }
 
                     switch_label = alloc_label();
@@ -767,8 +688,7 @@ extern void parse_code_block(int break_label, int continue_label,
                     put_token_back(); put_token_back();
                     if (unary_minus_flag) put_token_back();
 
-                    AO = temp_var1;
-                    parse_switch_spec(AO, switch_label, FALSE);
+                    parse_switch_spec(switch_label, FALSE);
                     continue;
                 }
                 else

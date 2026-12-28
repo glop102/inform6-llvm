@@ -37,8 +37,9 @@ Applies to every item below.
 
 ## Invariants any change must preserve
 
-1. While a routine's IR is being built, the builder is the only writer of
-   parser-visible reachability and label use.
+1. While a routine is parsed, the IR builder is the only writer of
+   parser-visible reachability and label use. It therefore runs even after a
+   source error, when its IR will be thrown away.
 2. A routine is wholly lowered from IR or is a compile error; no mixed
    instruction islands.
 3. Source evaluation order is preserved even when leaf reads and subtree
@@ -56,9 +57,8 @@ Applies to every item below.
     When touching emission order, hunt for reads of `symbols[].value` or
     pc-derived values between parse and end of pass. This is a proven
     miscompile class here, not a theoretical one.
-12. The classic encoder remains the sole owner of physical Glulx encoding and
-    backpatching. Encoding replay is permanent; it is not migration
-    machinery.
+12. The encoder in `src/asm.c` remains the sole owner of physical Glulx
+    encoding and backpatching.
 13. **Diagnostics match upstream.** Glulx expressions report through
     `diagnose_code_from` (`src/expressc.c`), not through code generation, and
     unreachable-code warnings through `asm_parser_warn_unreachable`
@@ -162,7 +162,7 @@ it before either.
 
 ## 4. Pre/post target-cost measurement
 
-No cost model can be built on lowerer event counts. The classic encoder can
+No cost model can be built on lowerer event counts. The encoder can
 delete an unconditional jump and change branch widths after the fact; opaque
 byte regions are not opcodes at all; slot numbering changes encoded operand
 width.
@@ -350,16 +350,15 @@ the actual global accesses instead of assuming a full clobber — so limits 1 an
 
 Long-term, and the reason several items above are expensive. The streaming
 parser is not itself a defect and rewriting the frontend into an AST compiler
-would be disproportionate. The problem is that the parser consumes an
-operational projection of the selected backend: direct generation has to
-duplicate reachability, label-entry, constant-branch, and implicit-return
-behavior, and diagnostics historically rode on emission.
+would be disproportionate. The problem is that the parser depends on the IR
+builder for reachability and label state, so the builder has to reproduce
+upstream's label-entry, constant-branch, and implicit-return behavior exactly.
 
 The consequence is nonlocal change risk — a new statement needs parser code,
-direct CFG construction, reachability transitions, label tracking, and usually
-classic compatibility; a caller can consume an expression tree in the wrong
-order; expression trees are a mutable destructive global arena shared with
-classic-emitter annotations rather than a stable frontend IR.
+direct CFG construction, reachability transitions, label tracking, and its
+"can never be reached" warning placed by hand; a caller can consume an
+expression tree in the wrong order; expression trees are a mutable destructive
+global arena rather than a stable frontend IR.
 
 The target is a small frontend semantic sink, not necessarily a retained
 whole-routine AST:
@@ -371,8 +370,7 @@ whole-routine AST:
 - Diagnostics run during parse/semantic validation, not as an emitter side
   effect.
 - Expression-tree consumption is explicit in the API.
-- Classic and LLVM generation then consume the same decisions without either
-  driving the parser.
+- LLVM generation consumes those decisions without driving the parser.
 
 ## 11. Corpus and benchmark expansion
 
@@ -458,24 +456,13 @@ shows the additional optimization scope is worthwhile.
   surface. Neither is a correctness failure today; typed opaque wrappers and
   indexed lookup tables make module work safer.
 
-## 13. Removal work
-
-None of it is a performance item.
-
-- **Drop classic Glulx generation:** `generate_code_from` and its helpers, and
-  the `assembleg_*` calls paired with IR construction in the statement parser.
-  Routines parsed after a source error still need it, to maintain
-  parser-visible state.
-
-Replay through the encoder stays.
-
 ---
 
 ## Where the work lives
 
 | Concern | Location |
 |---|---|
-| Encoder replay seam overview | `src/asm.c` block comment above the event record |
+| LLVM/encoder seam overview | `src/asm.c`, "LLVM seam" block comment |
 | Deferred lowering, routine end | `src/asm.c` |
 | Lowered-product commit and validation | `src/asm.c` |
 | Direct builder, effect model, legalization | `src/llvm_codegen.c` |

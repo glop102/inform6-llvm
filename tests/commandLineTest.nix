@@ -56,6 +56,16 @@ writeShellApplication {
         echo "ok    unused-routines"
     fi
 
+    # An assembly trace of routines with more frame slots than Inform allows
+    # source variables.
+    if inform6-llvm -a ${../stories/direct-ir-limits.inf} "$work/trace.ulx" \
+            >"$work/trace.log" 2>&1; then
+        echo "ok    assembly-trace"
+    else
+        echo "FAIL  assembly-trace (compiler failed)"
+        fail=1
+    fi
+
     # Glulx is the only target: -G changes nothing, a Z-machine version is an
     # error, and settings which only affect the Z-machine are ignored.
     source=${../stories/debug-file.inf}

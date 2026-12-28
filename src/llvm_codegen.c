@@ -8,7 +8,7 @@
 /*   processed (at end of pass), its function is                             */
 /*   verified, run through LLVM's function passes, legalized into shapes     */
 /*   the lowerer accepts, and handed to llvm_lower.c, which turns it into    */
-/*   buffered Glulx instructions for the classic encoder.                    */
+/*   Glulx instructions for the encoder in asm.c.                            */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"
@@ -68,8 +68,8 @@ enum direct_state_e {
    SSA values. A symbolic value has no runtime stack presence, so
    wherever control flow diverges or joins the pending values are
    spilled to the real VM stack (real pushes at the same source point
-   classic pushed); sp reads past the symbolic window then pop the real
-   stack, exactly as classic's would.
+   upstream pushed); sp reads past the symbolic window then pop the real
+   stack, exactly as upstream's would.
 
    Stack-argument (Glulx C0) routines instead run in real-stack mode:
    their VM stack holds a dynamic number of caller arguments at entry,
@@ -77,7 +77,7 @@ enum direct_state_e {
    real, ordered i6.stkpush/i6.stkpop and the explicit stack opcodes
    (@stkcopy and friends, calls with computed argument counts) emit
    verbatim. The opaque stack operations carry full side effects, so
-   optimization preserves their order exactly as classic executed it. */
+   optimization preserves their order exactly as upstream executed it. */
 
 /* All per-routine IR-build state, gathered into one container. Exactly
    one routine is being built at a time (`direct_ru`, reset at each
@@ -119,7 +119,7 @@ static int direct_symstack_spill(void);
 /*   The parser reads two pieces of assembler state while still parsing the   */
 /*   rest of the routine: execution_never_reaches_here (implicit returns,     */
 /*   unreachable-statement handling) and labeluse[] (materializing forward    */
-/*   labels). While a routine is building, this module is the only writer of  */
+/*   labels). While a routine is parsed, this module is the only writer of    */
 /*   both: returns, jumps and noreturn opcodes make the position unreachable, */
 /*   binding a label or an entered continuation block makes it reachable, and */
 /*   each reachable branch to a source label counts as a use.                 */
@@ -129,13 +129,6 @@ static int direct_symstack_spill(void);
 /*   considers unreachable may therefore still be built, for LLVM to delete.  */
 /*   It must not mark anything as used or reachable.                          */
 /* ------------------------------------------------------------------------- */
-
-/* Is the direct backend the parser-state writer right now? After a
-   rejection, and between routines, asm.c keeps the state instead. */
-extern int llvm_direct_is_parser_writer(void)
-{
-    return direct_ru.state == DIRECT_BUILDING;
-}
 
 static void direct_model_close(void)
 {
@@ -200,7 +193,7 @@ static void direct_model_branch_label(int n)
 
 /* Escalate the routine to real-stack mode mid-build: once every
    pending symbolic value is spilled, the real VM stack holds exactly
-   what classic's would (elided push/pop pairs were net zero), so sp
+   what upstream's would (elided push/pop pairs were net zero), so sp
    operands and the explicit stack opcodes can run verbatim from here
    on, exactly as they do in a stack-argument routine. FALSE only when
    the pending values cannot be spilled (terminated block). */
@@ -222,7 +215,7 @@ static LLVMValueRef direct_sympop(void)
         direct_ru.spilled--;
         return direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
     }
-    /* Popping past everything this routine pushed: classic emits the
+    /* Popping past everything this routine pushed: upstream emits the
        pop and lets the runtime stack answer, so run the rest of the
        routine against the real stack too. */
     if (!direct_stack_escalate()) {
@@ -618,6 +611,9 @@ extern void llvm_direct_reject(const char *reason)
     direct_ru.reason = reason;
     direct_dispose_ir();
     direct_ru.state = DIRECT_REJECTED;
+    /* The routine will be an error, so its flow no longer matters. Don't
+       leave the parser believing that the rest of it is unreachable. */
+    asm_parser_note_label();
 }
 
 extern void llvm_direct_routine_begin(const char *name, int local_count,
@@ -715,7 +711,7 @@ extern void llvm_direct_routine_finish(int embedded_flag,
            parked on an open block.  Two benign shapes end this way: a
            compiler label bound at an unreachable point (if/else where both
            arms return) and a continuation only entered through branches the
-           front end folded to constants.  Classic emitted no code on these
+           front end folded to constants.  Upstream emitted no code on these
            paths, so sealing the block with unreachable is exact.  A single
            empty entry block instead means the body was raw-assembled behind
            the builder's back, which every emitter must announce; reject so
@@ -1117,7 +1113,7 @@ extern void llvm_direct_adjust_variable(int variable, int amount)
 }
 
 /* Anything still pending on the symbolic stack dies with the call
-   frame, exactly as classic's physically pushed values would. */
+   frame, exactly as upstream's physically pushed values would. */
 static void direct_discard_symstack(void)
 {
     direct_ru.symstack_depth = 0;
@@ -1209,7 +1205,7 @@ extern void llvm_direct_bind_block(llvm_direct_block block)
     if (current && !LLVMGetBasicBlockTerminator(current))
         LLVMBuildBr(direct_ru.bld, block);
     LLVMPositionBuilderAtEnd(direct_ru.bld, block);
-    /* Classic reaches this position by falling through (model open) or
+    /* Upstream reaches this position by falling through (model open) or
        because its stream transfers here; a continuation only entered
        through folded-away branches stays unreachable. */
     if (!execution_never_reaches_here || direct_model_entered(block))
@@ -1238,12 +1234,12 @@ extern void llvm_direct_branch(llvm_direct_value condition,
     direct_model_branch_block(false_block);
 }
 
-/* As llvm_direct_branch, but for a condition leaf whose operand classic
-   may fold (assembleg_1_branch folds a plain constant: the branch side
+/* As llvm_direct_branch, but for a condition leaf whose operand upstream
+   may fold (upstream folds a plain constant: the branch side
    becomes an unconditional @jump when taken, nothing when not). The IR
    CondBr is identical either way; only the parser-state model follows
-   classic's fold. branch_on_true names the side classic branches to;
-   the other side is classic's fallthrough. */
+   upstream's fold. branch_on_true names the side upstream branches to;
+   the other side is upstream's fallthrough. */
 extern void llvm_direct_branch_leaf(const assembly_operand *leaf,
     llvm_direct_value condition, llvm_direct_block true_block,
     llvm_direct_block false_block, int branch_on_true, int negated)
@@ -1259,7 +1255,7 @@ extern void llvm_direct_branch_leaf(const assembly_operand *leaf,
     test = LLVMBuildICmp(direct_ru.bld, LLVMIntNE, condition,
         LLVMConstInt(i32t, 0, FALSE), "condition");
     LLVMBuildCondBr(direct_ru.bld, test, true_block, false_block);
-    /* Classic's stream continues only into the decided side: as an
+    /* Upstream's stream continues only into the decided side: as an
        emitted @jump when that is the branch target (unreachable after),
        or as plain fallthrough when it is not (nothing emitted). */
     truth = (leaf->value != 0) != (negated != 0);
@@ -1356,27 +1352,33 @@ extern void llvm_direct_bind_label(int label)
     LLVMPositionBuilderAtEnd(direct_ru.bld, target);
     /* A label inside a wholly unreachable statement that nothing has
        jumped to does not make its position reachable. */
-    if (!asm_parser_label_is_dead(label))
+    if (asm_parser_label_is_dead(label))
+        asm_parser_drop_label(label);
+    else
         direct_model_open();
 }
 
-extern void llvm_direct_resolve_label(int label, int used)
+/* Bind a label which nothing after this point can branch to, unless nothing
+   before it did either. Returns whether the label is used. */
+extern int llvm_direct_resolve_label(int label)
 {
     LLVMBasicBlockRef target;
     LLVMBuilderRef builder;
-    if (direct_ru.state != DIRECT_BUILDING)
-        return;
-    if (used) {
+    if (asm_parser_label_is_used(label)) {
         llvm_direct_bind_label(label);
-        return;
+        return TRUE;
     }
+    asm_parser_drop_label(label);
+    if (direct_ru.state != DIRECT_BUILDING)
+        return FALSE;
     target = direct_label_block(label);
     if (!target || LLVMGetBasicBlockTerminator(target))
-        return;
+        return FALSE;
     builder = LLVMCreateBuilderInContext(llctx);
     LLVMPositionBuilderAtEnd(builder, target);
     LLVMBuildUnreachable(builder);
     LLVMDisposeBuilder(builder);
+    return FALSE;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1388,7 +1390,7 @@ extern void llvm_direct_resolve_label(int label, int used)
 /*   calls otherwise, explicit control flow for branches and returns.        */
 /*   Operands naming "sp" use a parse-time symbolic stack of SSA values;     */
 /*   it must be empty wherever control flow diverges or joins, because a     */
-/*   symbolic value has no runtime stack presence and classic's real stack   */
+/*   symbolic value has no runtime stack presence and upstream's real stack  */
 /*   could otherwise carry a value along only one path.                      */
 /* ------------------------------------------------------------------------- */
 
@@ -1477,7 +1479,7 @@ static void direct_asm_opaque(const assembly_instruction *ai, int flags,
     int i, n_args = 0;
 
     /* A noreturn opcode ends the block; pending symbolic pushes are on
-       classic's real stack by this point, so materialize them now. */
+       upstream's real stack by this point, so materialize them now. */
     if ((flags & OPFLAG_RETURNS) && !direct_symstack_spill()) {
         llvm_direct_reject("VM stack value carried across control flow");
         return;
@@ -1619,7 +1621,7 @@ static void direct_asm_verbatim(const assembly_instruction *ai)
     /* A verbatim instruction may branch by raw offsets computed against
        the emitted layout (that is what the custom jump forms are for),
        so no spill of ours may land between consecutive verbatim
-       instructions: materialize pending pushes here, where classic's
+       instructions: materialize pending pushes here, where upstream's
        own pushes sat. */
     if (!direct_symstack_spill()) {
         llvm_direct_reject("verbatim opcode across pending stack");
@@ -1923,7 +1925,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
     case stkcopy_gc:
         /* Meaningful only against the real stack: spill and switch the
            routine to real-stack mode, where the current state is
-           exactly classic's, and emit verbatim. */
+           exactly upstream's, and emit verbatim. */
         if (!direct_stack_escalate()) {
             llvm_direct_reject("explicit stack-manipulation opcode");
             return;
@@ -2041,7 +2043,7 @@ extern void llvm_direct_glulx_macro(const assembly_instruction *ai,
    anchor the lowerer re-emits verbatim in place. The bytes can do
    anything -- address the stack, branch by fixed offsets over their
    neighbors -- so the routine escalates to real-stack mode first
-   (pending symbolic values spill where classic's pushes sat) and the
+   (pending symbolic values spill where upstream's pushes sat) and the
    unmarked declaration keeps every load, store and call on its own
    side of the blob. Frame-offset assumptions inside the bytes remain
    out of contract, as with catch tokens: lowering reassigns slots. */
@@ -2074,8 +2076,7 @@ static void dump_fn(LLVMValueRef fn, const char *phase)
 }
 
 /* Pre-optimization IR instruction count: the input= half of the
-   LLVM-BACKEND record. (This replaced the classic front-end instruction
-   count, which died with the classic tree walk.) */
+   LLVM-BACKEND record. */
 static int count_fn_instructions(LLVMValueRef fn)
 {
     LLVMBasicBlockRef bb;
@@ -2123,8 +2124,8 @@ static void direct_failed(const char *stage, const char *detail)
 
 /* The per-routine pipeline: verify the function, run LLVM's function
    passes over it, legalize the result into shapes the lowerer accepts,
-   and lower it into the event buffer. Returns FALSE with a stage/reason
-   on any failure, having reported the error. */
+   and lower it into the encoder. Returns FALSE on any failure, having
+   reported the error. */
 static int process_direct_routine(void)
 {
     const char *stage = NULL, *why = NULL;
@@ -2183,20 +2184,6 @@ static int process_direct_routine(void)
     return TRUE;
 }
 
-/* Verify, optimize, and lower the routine just built. TRUE when the event
-   buffer holds the lowered stream for asm.c to encode; FALSE when there is
-   no code for this routine, in which case an error has been reported. */
-extern int llvm_pipeline_routine(void)
-{
-    if (direct_ru.state == DIRECT_READY)
-        return process_direct_routine();
-    if (direct_ru.state == DIRECT_REJECTED)
-        direct_failed("direct-build", direct_ru.reason);
-    else if (direct_ru.state == DIRECT_BUILDING)
-        direct_failed("direct-finish", "builder was not finalized");
-    return FALSE;
-}
-
 /* --- Deferred lowering ------------------------------------------------- */
 /* A finished routine is not lowered at parse time. Its function stays in the shared module, tracked in a retained
    array keyed by handle, and the build state resets so the next routine
@@ -2240,6 +2227,8 @@ extern int llvm_retain_direct_routine(int routine_symbol)
     return retained_unit_count++;
 }
 
+/* TRUE when the routine has been encoded; FALSE when there is no code for
+   it, in which case an error has been reported. */
 extern int llvm_lower_retained_routine(int handle)
 {
     if (handle < 0 || handle >= retained_unit_count)
@@ -2248,7 +2237,7 @@ extern int llvm_lower_retained_routine(int handle)
        function is deleted from the shared module by the pipeline's
        disposal, so clear the handle. */
     direct_ru = retained_units[handle];
-    {   int ok = llvm_pipeline_routine();
+    {   int ok = process_direct_routine();
         memset(&direct_ru, 0, sizeof direct_ru);
         direct_ru.state = DIRECT_INACTIVE;
         retained_units[handle].fn = NULL;

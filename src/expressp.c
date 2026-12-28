@@ -1212,13 +1212,6 @@ static void show_node(int n, int depth, int annotate)
     }
     else
     {   printf("%s ", operators[ET[n].operator_number].description);
-        j = operators[ET[n].operator_number].precedence;
-        if ((annotate) && ((j==2) || (j==3)))
-        {   printf(" %d|%d ", ET[n].true_label, ET[n].false_label);
-            if (ET[n].label_after != -1) printf(" def %d after ",
-                ET[n].label_after);
-            if (ET[n].to_expression) printf(" con to expr ");
-        }
         printf("\n");
         show_node(ET[n].down, depth+1, annotate);
     }

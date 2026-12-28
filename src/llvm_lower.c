@@ -5,9 +5,9 @@
 /*                                                                           */
 /*   Direct code generation (llvm_codegen.c) builds each routine as IR;      */
 /*   after LLVM's passes and legalization, this module translates the IR     */
-/*   back into Glulx instructions by filling the output buffer in asm.c,     */
-/*   which is then replayed through the classic encoder (so branch           */
-/*   shortening and backpatch markers are handled by existing machinery).    */
+/*   back into Glulx instructions, which the encoder in asm.c turns into     */
+/*   code (so branch shortening and backpatch markers are handled by         */
+/*   existing machinery).                                                    */
 /*                                                                           */
 /*   This is a plain translator: all optimization happens at the IR level    */
 /*   before the function arrives here. Every SSA value lives in a Glulx      */

@@ -869,7 +869,6 @@ extern int parse_given_directive(int internal_flag)
                 since this is necessary to make the library work properly    */
 
             llvm_direct_return_constant(0);
-            assembleg_1(return_gc, zero_operand);
 
             /*  Inhibit "local variable unused" warnings  */
 

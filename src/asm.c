@@ -65,11 +65,10 @@ variableinfo *variables;           /* The allocated size is
                                       Local variables first, then globals.   */
 memory_list variables_memlist;
 
-assembly_instruction AI;           /* A structure used to hold the full
+static assembly_instruction AI;    /* A structure used to hold the full
                                       specification of a single
                                       instruction: effectively this is the
-                                      input to the routine
-                                      assemble_instruction()                 */
+                                      result of parsing inline assembly.     */
 
 static char opcode_syntax_string[128];  /*  Text buffer holding the correct
                                       syntax for an opcode: used to produce
@@ -83,12 +82,13 @@ static memory_list current_routine_name; /* The name of the routine currently
                                       property routine.)                     */
 
 static int32 routine_start_pc;
+static int routine_stackargs;      /* TRUE for a _vararg_count routine       */
 
 int32 *named_routine_symbols;      /* Allocated up to no_named_routines      */
 static memory_list named_routine_symbols_memlist;
 
 static void transfer_routine(void);
-static int llvm_patch_routine_locals(int newcount);
+static void emit_glulx_routine_header(int locals);
 
 /* ------------------------------------------------------------------------- */
 /*   Label data                                                              */
@@ -103,8 +103,8 @@ static int first_label, last_label;
 
 /* The allocation plan for labels (labels_memlist) is a bit occult.
    The codegen in states.c, expressc.c, etc will call alloc_label(),
-   and then later fill in the entry by calling assemble_label_no() or
-   assemble_forward_label_no().
+   and then later say where the label is by calling llvm_direct_bind_label()
+   or llvm_direct_resolve_label().
 
    Every allocated label should eventually be filled in. But if the code
    has a "no such label" error, this will not be true.
@@ -136,7 +136,7 @@ static memory_list source_points_memlist;
    flag to reflect whether the current line is reachable. If the flag
    is set (EXECSTATE_UNREACHABLE), we skip generating opcodes,
    compiling strings, and so on. (See assemblez_instruction(),
-   assembleg_instruction(), and compile_string() for these checks.)
+   encode_instruction(), and compile_string() for these checks.)
 
    If we're *between* functions, the execution_never_reaches_here flag
    is always clear (EXECSTATE_REACHABLE), so global strings are
@@ -306,9 +306,9 @@ extern int asm_parser_take_sequence_point(void)
     return no_sequence_points;
 }
 
-/* Parser-visible assembly bookkeeping. While a Glulx routine's IR is being
-   built, llvm_codegen.c is its only writer at source time; the encoder
-   recomputes it from scratch when the lowered routine is replayed. */
+/* Parser-visible assembly bookkeeping. While a routine is parsed,
+   llvm_codegen.c is its only writer; the encoder later uses the same state
+   for the lowered routine. */
 extern void asm_parser_note_opcode(int terminates_flow)
 {
     execution_never_reaches_here = (terminates_flow
@@ -353,12 +353,27 @@ extern void asm_parser_warn_unreachable(void)
     execution_never_reaches_here |= EXECSTATE_NOWARN;
 }
 
-/* Would assemble_label_no() refuse to compile this label? */
+/* Has there been a branch to this label yet? */
+extern int asm_parser_label_is_used(int n)
+{
+    return n >= 0 && n < labeluse_size && labeluse[n];
+}
+
+/* Is a label set at this position unreachable? Normally every label is assumed
+   to be reachable. But if STRIP_UNREACHABLE_LABELS and EXECSTATE_ENTIRE are
+   both set, an entire statement is being skipped, so unused labels within it
+   are too. ("Unused" meaning there are no forward jumps to the label. We can't
+   do anything about *backward* jumps because we haven't seen them yet!) */
 extern int asm_parser_label_is_dead(int n)
 {
-    int inuse = (n >= 0 && n < labeluse_size && labeluse[n]);
-    return !inuse && (execution_never_reaches_here & EXECSTATE_ENTIRE)
+    return !asm_parser_label_is_used(n) && (execution_never_reaches_here & EXECSTATE_ENTIRE)
         && STRIP_UNREACHABLE_LABELS;
+}
+
+/* Decide not to compile a label at all. It is an error to jump to it. */
+extern void asm_parser_drop_label(int n)
+{
+    set_label_offset(n, -1);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -791,66 +806,16 @@ static void make_opcode_syntax(opcodeg opco)
 /*   LLVM seam.                                                               */
 /*                                                                            */
 /*   While a routine is parsed, llvm_codegen.c builds IR for it and nothing   */
-/*   is encoded: the assembler calls made alongside only issue diagnostics.   */
-/*   The routine is later lowered into a complete, validated product, which   */
-/*   llvm_commit_lowered_routine() copies into the event buffer below and     */
-/*   llvm_replay_routine() feeds through the encoder. A routine that cannot   */
-/*   be lowered is a compile error.                                           */
+/*   is encoded. After an error in the source, IR is still built, because     */
+/*   that is what keeps track of reachability and label use for the parser,   */
+/*   but it is then thrown away. At end of pass each routine is lowered into  */
+/*   a complete product, which llvm_commit_lowered_routine() validates and    */
+/*   feeds through the encoder. A routine that cannot be lowered is a         */
+/*   compile error.                                                           */
 /*                                                                            */
-/*   If the source has already had an error, no IR is built. The assembler    */
-/*   calls then keep the parser-visible state (reachability, label use)       */
-/*   up to date themselves, so that the rest of the source is still checked.  */
-/*                                                                            */
-/*   At replay time the encoder recomputes all bookkeeping; labeluse[] is     */
-/*   reset first so the counts aren't doubled (transfer_routine             */
-/*   decrements them as it optimizes branches away, so exact counts           */
-/*   matter).                                                                 */
+/*   The encoder recounts label uses for itself: transfer_routine() needs     */
+/*   exact counts of the branches it is given, not those in the source.       */
 /* ------------------------------------------------------------------------- */
-
-/* One lowered code-generation event: either an instruction or a label
-   definition. */
-typedef struct llvm_event_s
-{   int is_label;           /* TRUE: label event; FALSE: instruction event   */
-    int is_bytes;           /* TRUE: raw code-byte blob event                */
-    int label;              /* label number, for label events                */
-    int bytes_index;        /* blob index, for byte events                   */
-    int exec_state;         /* execution_never_reaches_here at capture time  */
-    int source_point;       /* source_points[] number, or 0                  */
-    assembly_instruction ai;
-    /* Snapshot of the custom @"..." opcode (ai.internal_number == -1).
-       The assembler keeps only the most recently parsed custom opcode in
-       a static, so it must be restored before this event is replayed. */
-    int32 custom_code;
-    int custom_flags;
-    int custom_op_rules;
-    int custom_no;
-} llvm_event;
-
-/* Emission state of the routine being compiled. The parse-visible flags
-   (execution_never_reaches_here, sequence_point_follows, labeluse[]) stay
-   separate globals, because the parser reads and writes them. */
-typedef struct routine_emission_s {
-    /* The lowered instruction+label stream for this routine. */
-    llvm_event  *events;
-    memory_list  events_memlist;
-    int          event_count;
-    /* Capture/replay control for the current routine. */
-    int          capturing;    /* suppressing encoding for this routine   */
-    int          replaying;    /* replaying the buffer through the encoder */
-    /* Whether the direct IR builder ran for this routine, plus the error
-       counts at that point (a later error abandons the direct attempt). */
-    int          direct_started;
-    int          direct_errors;
-    int          direct_compiler_errors;
-    /* The Glulx routine header's location in the holding area, so a
-       local-count rewrite (llvm_patch_routine_locals) can find it. */
-    int32        header_ha_start;
-    int32        header_ha_end;
-    int          header_stackargs;
-} routine_emission;
-
-/* The one routine currently being captured/emitted. */
-static routine_emission cur_emit;
 
 /* Opcode metadata accessors for the LLVM pipeline. The OPFLAG_* bits in
    header.h are defined to match the St/Br/Rf/St2 flag bits used here. */
@@ -866,67 +831,13 @@ extern int glulx_opcode_operand_count(int32 internal_number)
 extern int32 glulx_opcode_code(int32 internal_number)
 {   return internal_number_to_opcode(internal_number).code;
 }
-/* Restore the custom @"..." descriptor before a lowered custom opcode
-   (internal_number -1) is buffered: capture snapshots these fields. */
-static void glulx_set_custom_opcode(int32 code, int flags, int no)
-{   custom_opcode_g.name = (uchar *) "@custom";
-    custom_opcode_g.code = code;
-    custom_opcode_g.flags = flags;
-    custom_opcode_g.op_rules = 0;
-    custom_opcode_g.no = no;
-}
 extern char *llvm_current_routine_name(void)
 {   return current_routine_name.data;
 }
 
-static void llvm_buffer_instruction_event(const assembly_instruction *AI,
-    int source_point)
-{   llvm_event *ev;
-    opcodeg opco = internal_number_to_opcode(AI->internal_number);
-
-    ensure_memory_list_available(&cur_emit.events_memlist, cur_emit.event_count+1);
-    ev = &cur_emit.events[cur_emit.event_count++];
-    ev->is_label = FALSE;
-    ev->is_bytes = FALSE;
-    ev->label = -1;
-    ev->exec_state = execution_never_reaches_here;
-    ev->source_point = source_point;
-    ev->ai = *AI;
-    /* Glulx instructions never use the text field, and token_text is a
-       transient buffer; don't keep the pointer around. */
-    ev->ai.text = NULL;
-    /* Custom @"..." opcodes live only in the custom_opcode_g static, which
-       a later custom opcode overwrites; snapshot it for replay. */
-    if (AI->internal_number == -1) {
-        ev->custom_code = opco.code;
-        ev->custom_flags = opco.flags;
-        ev->custom_op_rules = opco.op_rules;
-        ev->custom_no = opco.no;
-    }
-
-}
-
-static void llvm_buffer_label_event(int n)
-{   llvm_event *ev;
-
-    ensure_memory_list_available(&cur_emit.events_memlist, cur_emit.event_count+1);
-    ev = &cur_emit.events[cur_emit.event_count++];
-    ev->is_label = TRUE;
-    ev->is_bytes = FALSE;
-    ev->label = n;
-    /* The strip-label check has already run (and declined to strip), so it
-       must not fire again at replay time: clear the ENTIRE bit. The
-       UNREACHABLE bit is kept so that labels[].never_reaches comes out
-       truthy exactly as it would have in a classic compile. */
-    ev->exec_state = execution_never_reaches_here & ~EXECSTATE_ENTIRE;
-    ev->source_point = 0;
-
-}
-
 /* Raw code-byte arrays (@ -> ... / @ --> ...), kept per blob in a
-   compile-lifetime side table so the lowered stream can re-emit them
-   verbatim. A word entry may carry a backpatch
-   marker on its first byte, exactly as classic emits it. */
+   compile-lifetime side table so the lowered stream can emit them verbatim.
+   A word entry may carry a backpatch marker on its first byte. */
 typedef struct code_byte_entry_s {
     int32 value;
     int   marker;
@@ -969,8 +880,7 @@ static int32 code_byte_blob_note(int32 start, int32 count)
     return code_byte_blob_count++;
 }
 
-/* Encode blob n at the current position, exactly as the classic parse
-   loop byteouts it. */
+/* Encode blob n at the current position. */
 static void emit_code_byte_blob(int32 n)
 {
     int32 i;
@@ -994,109 +904,12 @@ static void emit_code_byte_blob(int32 n)
     }
 }
 
-static void llvm_buffer_bytes_event(int32 n)
-{   llvm_event *ev;
+/* The number of the source position (see source_points[]) which starts at the
+   instruction being encoded, or 0. */
+static int starting_source_point;
 
-    ensure_memory_list_available(&cur_emit.events_memlist, cur_emit.event_count+1);
-    ev = &cur_emit.events[cur_emit.event_count++];
-    ev->is_label = FALSE;
-    ev->is_bytes = TRUE;
-    ev->label = -1;
-    ev->bytes_index = n;
-    ev->exec_state = execution_never_reaches_here;
-    ev->source_point = 0;
-}
-
-/* The parse-visible side effects of assembling one Glulx instruction,
-   without encoding it. */
-static void note_unencoded_instruction(const assembly_instruction *ai,
-    const opcodeg *opco)
-{
-    (void) asm_parser_take_sequence_point();
-    asm_parser_note_opcode((opco->flags & Rf) != 0);
-    if ((opco->flags & Br) && ai->operand_count == opco->no)
-        asm_parser_note_branch(ai->operand[ai->operand_count-1].value);
-}
-
-/* The source position which starts at the instruction being replayed, if
-   there is one. */
-static int replay_source_point;
-
-/* Replay the captured routine through the classic encoder, then reset the
-   capture state. */
-static void llvm_replay_routine(void)
-{   int i, last_point = 0;
-
-    cur_emit.replaying = TRUE;
-
-    /* The encoder recounts branch uses as it goes. */
-    labeluse_size = 0;
-
-    for (i=0; i<cur_emit.event_count; i++) {
-        llvm_event *ev = &cur_emit.events[i];
-        execution_never_reaches_here = ev->exec_state;
-        if (ev->is_bytes) {
-            emit_code_byte_blob(ev->bytes_index);
-        }
-        else if (ev->is_label) {
-            /* assemble_label_no clears the label's symbol association
-               (set by define_symbol_label after the capture stub ran),
-               so preserve it across the call. */
-            int sym = labels[ev->label].symbol;
-            assemble_label_no(ev->label);
-            labels[ev->label].symbol = sym;
-        }
-        else {
-            if (ev->ai.internal_number == -1) {
-                custom_opcode_g.name = (uchar *) "@custom";
-                custom_opcode_g.code = ev->custom_code;
-                custom_opcode_g.flags = ev->custom_flags;
-                custom_opcode_g.op_rules = ev->custom_op_rules;
-                custom_opcode_g.no = ev->custom_no;
-            }
-            /* An instruction with no known position (0) is taken to belong
-               with the one before it. */
-            replay_source_point = 0;
-            if (ev->source_point && ev->source_point != last_point)
-                replay_source_point = last_point = ev->source_point;
-            assembleg_instruction(&ev->ai);
-        }
-    }
-
-    cur_emit.replaying = FALSE;
-    cur_emit.capturing = FALSE;
-    cur_emit.event_count = 0;
-}
-
-/* ------------------------------------------------------------------------- */
-/*   Support for the LLVM lowering path (llvm_lower.c).                       */
-/*                                                                            */
-/*   When a routine is successfully optimized, the lowerer builds a complete  */
-/*   product. Its commit discards the captured events and refills the buffer   */
-/*   with the lowered instruction stream; asm.c then replays that buffer       */
-/*   exactly as it would the original.                                        */
-/* ------------------------------------------------------------------------- */
-
-static void llvm_buffer_reset(void)
-{   cur_emit.event_count = 0;
-    execution_never_reaches_here = EXECSTATE_REACHABLE;
-}
-
-static void llvm_buffer_append_instruction(const assembly_instruction *AI2,
-    int source_point)
-{   opcodeg opco = internal_number_to_opcode(AI2->internal_number);
-    llvm_buffer_instruction_event(AI2, source_point);
-    note_unencoded_instruction(AI2, &opco);
-}
-
-static void llvm_buffer_append_label(int n)
-{   llvm_buffer_label_event(n);
-    asm_parser_note_label();
-}
-
-static void llvm_buffer_append_bytes(int n)
-{   llvm_buffer_bytes_event(n);
-}
+static void encode_instruction(const assembly_instruction *AI);
+static void encode_label(int n);
 
 static int llvm_commit_operand_type_valid(int type)
 {
@@ -1175,115 +988,85 @@ static int llvm_commit_instruction_valid(const llvm_lowered_event *event)
     return TRUE;
 }
 
-/* Commit a complete lowerer product. Product labels are private indexes, so
-   validation and allocation happen here; no recoverable operation follows the
-   header patch and buffer replacement. */
+/* Encode a complete lowerer product as the current routine. Nothing is written
+   unless all of it is valid. */
 extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
 {
-    int *label_map;
     unsigned char *label_defined;
-    int i, j;
+    int i, j, valid = TRUE, last_point = 0;
 
     if (!routine || routine->required_local_count < no_locals
         || routine->event_count < 0 || routine->label_count < 0)
         return FALSE;
 
-    label_map = routine->label_count
-        ? malloc((size_t)routine->label_count * sizeof(*label_map)) : NULL;
-    label_defined = routine->label_count
-        ? calloc((size_t)routine->label_count, sizeof(*label_defined)) : NULL;
-    if (routine->label_count && (!label_map || !label_defined))
+    label_defined = calloc((size_t)routine->label_count + 1,
+        sizeof(*label_defined));
+    if (!label_defined)
         fatalerror("Out of memory committing lowered routine labels");
 
-    /* Validate the whole product before touching assembler state. */
-    for (i = 0; i < routine->event_count; i++) {
+    for (i = 0; valid && i < routine->event_count; i++) {
         const llvm_lowered_event *event = &routine->events[i];
-        if (event->kind == LLVM_LOWER_EVENT_LABEL) {
-            if (event->label < 0 || event->label >= routine->label_count
-                || label_defined[event->label]) {
-                free(label_map);
-                free(label_defined);
-                return FALSE;
-            }
-            label_defined[event->label] = TRUE;
-        }
-        else if (event->kind == LLVM_LOWER_EVENT_INSTRUCTION) {
-            if (!llvm_commit_instruction_valid(event)) {
-                free(label_map);
-                free(label_defined);
-                return FALSE;
-            }
-            for (j = 0; j < event->ai.operand_count; j++) {
-                const assembly_operand *op = &event->ai.operand[j];
-                if (op->marker == BRANCH_MV && op->value >= 0
-                    && op->value >= routine->label_count) {
-                    free(label_map);
-                    free(label_defined);
-                    return FALSE;
-                }
-            }
-        }
-        else if (event->kind == LLVM_LOWER_EVENT_BYTES) {
-            if (event->bytes_index < 0
-                || event->bytes_index >= code_byte_blob_count) {
-                free(label_map);
-                free(label_defined);
-                return FALSE;
-            }
-        }
-        else {
-            free(label_map);
-            free(label_defined);
-            return FALSE;
+        switch (event->kind) {
+        case LLVM_LOWER_EVENT_LABEL:
+            valid = event->label >= 0 && event->label < routine->label_count
+                && !label_defined[event->label];
+            if (valid) label_defined[event->label] = TRUE;
+            break;
+        case LLVM_LOWER_EVENT_INSTRUCTION:
+            valid = llvm_commit_instruction_valid(event);
+            break;
+        case LLVM_LOWER_EVENT_BYTES:
+            valid = event->bytes_index >= 0
+                && event->bytes_index < code_byte_blob_count;
+            break;
+        default:
+            valid = FALSE;
         }
     }
-    for (i = 0; i < routine->event_count; i++) {
+    for (i = 0; valid && i < routine->event_count; i++) {
         const llvm_lowered_event *event = &routine->events[i];
         if (event->kind != LLVM_LOWER_EVENT_INSTRUCTION) continue;
         for (j = 0; j < event->ai.operand_count; j++) {
             const assembly_operand *op = &event->ai.operand[j];
             if (op->marker == BRANCH_MV && op->value >= 0
-                && !label_defined[op->value]) {
-                free(label_map);
-                free(label_defined);
-                return FALSE;
-            }
+                && (op->value >= routine->label_count
+                    || !label_defined[op->value]))
+                valid = FALSE;
         }
     }
+    free(label_defined);
+    if (!valid) return FALSE;
 
-    if (!llvm_patch_routine_locals(routine->required_local_count)) {
-        free(label_map);
-        free(label_defined);
-        return FALSE;
-    }
+    emit_glulx_routine_header(routine->required_local_count);
 
-    llvm_buffer_reset();
+    /* The product's labels are the routine's first ones. Those marking
+       sequence points come after them. */
+    next_label = 0;
     for (i = 0; i < routine->label_count; i++)
-        label_map[i] = alloc_label();
+        (void) alloc_label();
 
     for (i = 0; i < routine->event_count; i++) {
         const llvm_lowered_event *event = &routine->events[i];
-        if (event->kind == LLVM_LOWER_EVENT_LABEL) {
-            llvm_buffer_append_label(label_map[event->label]);
-        }
-        else if (event->kind == LLVM_LOWER_EVENT_BYTES) {
-            llvm_buffer_append_bytes(event->bytes_index);
-        }
+        if (event->kind == LLVM_LOWER_EVENT_LABEL)
+            encode_label(event->label);
+        else if (event->kind == LLVM_LOWER_EVENT_BYTES)
+            emit_code_byte_blob(event->bytes_index);
         else {
-            assembly_instruction ai = event->ai;
-            for (j = 0; j < ai.operand_count; j++)
-                if (ai.operand[j].marker == BRANCH_MV
-                    && ai.operand[j].value >= 0)
-                    ai.operand[j].value = label_map[ai.operand[j].value];
-            if (event->custom_valid)
-                glulx_set_custom_opcode(event->custom_code,
-                    event->custom_flags, event->custom_no);
-            llvm_buffer_append_instruction(&ai, event->source_point);
+            if (event->custom_valid) {
+                custom_opcode_g.name = (uchar *) "@custom";
+                custom_opcode_g.code = event->custom_code;
+                custom_opcode_g.flags = event->custom_flags;
+                custom_opcode_g.op_rules = 0;
+                custom_opcode_g.no = event->custom_no;
+            }
+            /* An instruction with no known position (0) is taken to belong
+               with the one before it. */
+            starting_source_point = 0;
+            if (event->source_point && event->source_point != last_point)
+                starting_source_point = last_point = event->source_point;
+            encode_instruction(&event->ai);
         }
     }
-
-    free(label_map);
-    free(label_defined);
     return TRUE;
 }
 
@@ -1297,42 +1080,6 @@ extern int32 glulx_opcode_by_name(const char *name)
     return -1;
 }
 
-/* The Glulx routine header (type byte, locals-format list, and the
-   stack-arg count copy for C0 functions) is emitted into the holding area
-   before the routine body is captured. If lowering needs more local slots
-   than the source declared, the header must be rewritten; these record
-   where it is so llvm_patch_routine_locals() can rewind and re-emit it. */
-static int llvm_patch_routine_locals(int newcount)
-{   int i;
-
-    /* If anything else landed in the holding area since the header (it
-       never should), rewriting would corrupt it; the caller falls back. */
-    if (holding_area_size != cur_emit.header_ha_end)
-        return FALSE;
-
-    code_pc -= (holding_area_size - cur_emit.header_ha_start);
-    holding_area_size = cur_emit.header_ha_start;
-
-    byteout(cur_emit.header_stackargs ? 0xC0 : 0xC1, 0);
-    i = newcount;
-    while (i) {
-        int j = i;
-        if (j > 255)
-            j = 255;
-        byteout(4, 0);
-        byteout(j, 0);
-        i -= j;
-    }
-    byteout(0, 0);
-    byteout(0, 0);
-    if (cur_emit.header_stackargs) {
-        /* @copy sp _vararg_count; */
-        byteout(0x40, 0); byteout(0x98, 0); byteout(0x00, 0);
-    }
-    cur_emit.header_ha_end = holding_area_size;
-    return TRUE;
-}
-
 /* ========================================================================= */
 /*   The assembler itself does four things:                                  */
 /*                                                                           */
@@ -1344,11 +1091,11 @@ static int llvm_patch_routine_locals(int newcount)
 
 #define MAX_TRACE_STRING_LEN (35)
 
-static void assembleg_macro(const assembly_instruction *AI)
+/* Check the operands of an assembly macro, reporting any mistake. */
+static int assembly_macro_valid(const assembly_instruction *AI)
 {
     int ix, no_operands_given;
     opcodeg opco;
-    assembly_operand AMO_0, AMO_1, AMO_2;
     
     /* validate macro syntax first */
     
@@ -1377,67 +1124,16 @@ static void assembleg_macro(const assembly_instruction *AI)
         }
     }
     
-    /* Expand the macro.
-       The assembleg_() functions overwrite AI, so we need to copy out
-       its operands before we call them. */
-    
-    switch (opco.code) {
-        case pull_gm:   /* @pull STORE */
-            AMO_0 = AI->operand[0];
-            assembleg_store(AMO_0, stack_pointer);
-            break;
-        
-        case push_gm:   /* @push LOAD */
-            AMO_0 = AI->operand[0];
-            assembleg_store(stack_pointer, AMO_0);
-            break;
-
-        case dload_gm:   /* @dload LOAD STORELO STOREHI */
-            AMO_0 = AI->operand[0];
-            AMO_1 = AI->operand[1];
-            AMO_2 = AI->operand[2];
-            if ((AMO_0.type == LOCALVAR_OT) && (AMO_0.value == 0)) {
-                /* addr is on the stack */
-                assembleg_store(temp_var3, stack_pointer);
-                assembleg_3(aload_gc, temp_var3, one_operand, AMO_1);
-                assembleg_3(aload_gc, temp_var3, zero_operand, AMO_2);
-            }
-            else {
-                assembleg_3(aload_gc, AMO_0, one_operand, AMO_1);
-                assembleg_3(aload_gc, AMO_0, zero_operand, AMO_2);
-            }
-            break;
-
-        case dstore_gm:   /* @dload LOAD LOADHI LOADLO */
-            AMO_0 = AI->operand[0];
-            AMO_1 = AI->operand[1];
-            AMO_2 = AI->operand[2];
-            if ((AMO_0.type == LOCALVAR_OT) && (AMO_0.value == 0)) {
-                /* addr is on the stack */
-                assembleg_store(temp_var3, stack_pointer);
-                assembleg_3(astore_gc, temp_var3, zero_operand, AMO_1);
-                assembleg_3(astore_gc, temp_var3, one_operand, AMO_2);
-            }
-            else {
-                assembleg_3(astore_gc, AMO_0, zero_operand, AMO_1);
-                assembleg_3(astore_gc, AMO_0, one_operand, AMO_2);
-            }
-            break;
-        
-        default:
-            compiler_error("Invalid Glulx assembly macro");
-            break;
-    }
-    
-    return;
+    return TRUE;
     
     OpcodeSyntaxError:
     
     make_opcode_syntax(opco);
     error_named("Assembly mistake: syntax is", opcode_syntax_string);
+    return FALSE;
 }
 
-extern void assembleg_instruction(const assembly_instruction *AI)
+static void encode_instruction(const assembly_instruction *AI)
 {
     int32 opmodes_pc;
     int32 start_pc;
@@ -1447,38 +1143,18 @@ extern void assembleg_instruction(const assembly_instruction *AI)
     opcodeg opco;
 
 
-    if (cur_emit.capturing && !cur_emit.replaying) {
-        asm_parser_warn_unreachable();
-        if (AI->internal_number == jumpabs_gc)
-            warning("LLVM optimization does not preserve generated code "
-                "addresses used by @jumpabs");
-        if (!llvm_direct_is_parser_writer()
-            && !execution_never_reaches_here) {
-            opcodeg unencoded = internal_number_to_opcode(AI->internal_number);
-            note_unencoded_instruction(AI, &unencoded);
-        }
-        return;
-    }
-
-    if (execution_never_reaches_here) {
-        if (!(execution_never_reaches_here & EXECSTATE_NOWARN)) {
-            warning("This statement can never be reached");
-            /* only show the warning once */
-            execution_never_reaches_here |= EXECSTATE_NOWARN;
-        }
-        return;
-    }
+    if (execution_never_reaches_here) return;
 
     offset = code_pc;
 
     no_instructions++;
 
-    if (replay_source_point)
+    if (starting_source_point)
     {   at_seq_point = TRUE;
         ensure_memory_list_available(&sequence_points_memlist, next_sequence_point+1);
         sequence_points[next_sequence_point].label = next_label;
         sequence_points[next_sequence_point].location =
-            source_points[replay_source_point];
+            source_points[starting_source_point];
         set_label_offset(alloc_label(), code_pc);
         next_sequence_point++;
     }
@@ -1715,7 +1391,12 @@ extern void assembleg_instruction(const assembly_instruction *AI)
                     printf("to L%d", AI->operand[i].value);
             }
             else {
-                print_operand(&AI->operand[i], TRUE);
+                /* A lowered local is a frame slot, not a source variable. */
+                if (AI->operand[i].type == LOCALVAR_OT
+                    && AI->operand[i].value > 0)
+                    printf("local_%d", AI->operand[i].value-1);
+                else
+                    print_operand(&AI->operand[i], TRUE);
             }
             printf(" ");
         }
@@ -1749,52 +1430,14 @@ extern void assembleg_instruction(const assembly_instruction *AI)
 
 /* Set up this label at code_pc.
    This resets the execution_never_reaches_here flag, since every label
-   is assumed to be reachable. 
-   However, if STRIP_UNREACHABLE_LABELS and EXECSTATE_ENTIRE are both set,
-   that's not true. The entire statement is being skipped, so we can safely
-   skip all unused labels within it.
-   ("Unused" meaning there are no forward jumps to the label. We can't
-   do anything about *backward* jumps because we haven't seen them yet!)
-   (If STRIP_UNREACHABLE_LABELS is not set, the ENTIRE flag is ignored.)
-*/
-extern void assemble_label_no(int n)
+   is assumed to be reachable. */
+static void encode_label(int n)
 {
-    if (asm_parser_label_is_dead(n)) {
-        /* We're not going to compile this label at all. Set a negative
-           offset, which will trip an error if this label is jumped to. */
-        set_label_offset(n, -1);
-        return;
-    }
-
-    if (!cur_emit.capturing || cur_emit.replaying) {
-        if (asm_trace_level > 0)
-            printf("%5d  +%05lx    .L%d\n", ErrorReport.line_number,
-                ((long int) code_pc), n);
-        set_label_offset(n, code_pc);
-    }
-    /* While IR is being built, only its own label binds set reachability. */
-    if (!llvm_direct_is_parser_writer())
-        asm_parser_note_label();
-}
-
-/* This is the same as assemble_label_no, except we only set up the label
-   if there has been a forward branch to it.
-   Returns whether the label is created.
-   Only use this for labels which never have backwards branches!
-*/
-extern int assemble_forward_label_no(int n)
-{
-    if (n >= 0 && n < labeluse_size && labeluse[n]) {
-        assemble_label_no(n);
-        return TRUE;
-    }
-    else {
-        /* There were no forward branches to this label and we promise
-           there will be no backwards branches to it. Set a negative
-           offset, which will trip an error if we break our promise. */
-        set_label_offset(n, -1);
-        return FALSE;
-    }
+    if (asm_trace_level > 0)
+        printf("%5d  +%05lx    .L%d\n", ErrorReport.line_number,
+            ((long int) code_pc), n);
+    set_label_offset(n, code_pc);
+    asm_parser_note_label();
 }
 
 extern void define_symbol_label(int symbol)
@@ -1830,7 +1473,6 @@ typedef struct deferred_routine_s {
     int    no_locals;
     int    embedded_flag;
     int    stackargs;
-    int    next_label;          /* label count reached while parsing         */
     int    ir_handle;           /* retained function, or -1 after an error  */
     void  *df_record;           /* for dead-routine tracking, or NULL       */
     /* For the debugging file only: */
@@ -1844,20 +1486,19 @@ static void *current_df_record;    /* dead-routine tracking record of the
 static deferred_routine *deferred_routines;
 static int deferred_routine_count, deferred_routine_cap;
 
-/* Emit a Glulx routine header (type byte, locals-format list, and the
-   stack-arg count copy for C0 functions) into the holding area, recording
-   its span so llvm_patch_routine_locals() can rewrite the local count. */
-static void emit_glulx_routine_header(int stackargs, int locals)
+/* Emit the routine's header (type byte, locals-format list, and the
+   stack-arg count copy for C0 functions) into the holding area. */
+static void emit_glulx_routine_header(int locals)
 {
     int i, j;
-    cur_emit.header_ha_start = holding_area_size;
-    cur_emit.header_stackargs = stackargs;
-    if (stackargs) byteout(0xC0, 0); else byteout(0xC1, 0);
+    if (routine_stackargs) byteout(0xC0, 0); else byteout(0xC1, 0);
     i = locals;
     while (i) { j = (i > 255) ? 255 : i; byteout(4, 0); byteout(j, 0); i -= j; }
     byteout(0, 0); byteout(0, 0);
-    if (stackargs) { byteout(0x40, 0); byteout(0x98, 0); byteout(0x00, 0); }
-    cur_emit.header_ha_end = holding_area_size;
+    if (routine_stackargs) {
+        /* @copy sp _vararg_count; */
+        byteout(0x40, 0); byteout(0x98, 0); byteout(0x00, 0);
+    }
 }
 
 /* Record the just-parsed routine for emission at end of pass. */
@@ -1881,8 +1522,7 @@ static deferred_routine *stash_deferred_routine(int embedded_flag,
     memcpy(d->name, current_routine_name.data, len);
     d->no_locals = no_locals;
     d->embedded_flag = embedded_flag;
-    d->stackargs = cur_emit.header_stackargs;
-    d->next_label = next_label;
+    d->stackargs = routine_stackargs;
     d->ir_handle = ir_handle;
     d->df_record = current_df_record;
     d->debug_identifier = d->debug_details = NULL;
@@ -2009,36 +1649,33 @@ extern void emit_deferred_routines(void)
     int idx;
     for (idx = 0; idx < deferred_routine_count; idx++) {
         deferred_routine *d = &deferred_routines[idx];
-        int len = strlen(d->name) + 1;
+        int len = strlen(d->name) + 1, encoded = FALSE;
 
         /* Restore the per-routine context the emission path reads. */
         no_locals = d->no_locals;
         ensure_memory_list_available(&current_routine_name, len);
         memcpy(current_routine_name.data, d->name, len);
         routine_symbol = d->routine_symbol;
+        routine_stackargs = d->stackargs;
 
-        /* Restore per-routine label state. next_label must reach the count
-           parsed (lowering allocates its labels above it); labeluse[] and the offset list are rebuilt by
-           replay. Reachability starts true, as assemble_routine_header sets
-           it, and is driven per-instruction by the replay thereafter. */
-        next_label = d->next_label; next_sequence_point = 0;
+        next_label = 0; next_sequence_point = 0;
         first_label = -1; last_label = -1; labeluse_size = 0;
         execution_never_reaches_here = EXECSTATE_REACHABLE;
 
         /* Assign the routine's address (every reference resolves through
-           this symbol value at backpatch), then emit its header. */
+           this symbol value at backpatch). */
         routine_start_pc = code_pc;
         if (d->routine_symbol >= 0)
             symbols[d->routine_symbol].value = code_pc;
         if (d->also_assign_symbol >= 0)
             assign_symbol(d->also_assign_symbol, code_pc, ROUTINE_T);
-        emit_glulx_routine_header(d->stackargs, d->no_locals);
 
-        /* After any error there will be no output file, so don't lower. */
-        cur_emit.event_count = 0;
+        /* After any error there will be no output file, so don't lower. But
+           give each routine an address of its own. */
         if (d->ir_handle >= 0 && no_errors == 0 && no_compiler_errors == 0)
-            (void)llvm_lower_retained_routine(d->ir_handle);
-        llvm_replay_routine();
+            encoded = llvm_lower_retained_routine(d->ir_handle);
+        if (!encoded)
+            emit_glulx_routine_header(d->no_locals);
         transfer_routine();
 
         if (d->df_record)
@@ -2063,11 +1700,9 @@ extern void emit_deferred_routines(void)
     first_label = -1; last_label = -1; labeluse_size = 0;
 }
 
-/* Assemble one asterisk-trace preamble instruction through both code
-   generators, exactly as parsed inline assembly does: the direct IR
-   builder must see every instruction of the routine or it would emit a
-   routine missing its preamble. Branch targets arrive as the label
-   number in a BRANCH_MV constant operand, matching the parse path. */
+/* Generate one asterisk-trace preamble instruction, as if it were inline
+   assembly. Branch targets arrive as the label number in a BRANCH_MV constant
+   operand, matching the parse path. */
 static void assembleg_traced(int internal_number, int count,
     assembly_operand a1, assembly_operand a2, assembly_operand a3)
 {
@@ -2079,7 +1714,6 @@ static void assembleg_traced(int internal_number, int count,
     AI.operand[2] = a3;
     AI.text = NULL;
     llvm_direct_glulx_assembly(&AI);
-    assembleg_instruction(&AI);
 }
 
 static assembly_operand branch_operand(int label)
@@ -2149,26 +1783,16 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
 
     rv = code_pc;
 
-    cur_emit.header_stackargs = stackargs;
+    routine_stackargs = stackargs;
 
     next_label = 0; next_sequence_point = 0;
     first_label = -1; last_label = -1;
     labeluse_size = 0;
 
-    /* Begin capturing this routine's code for the LLVM pipeline.
-       This sits above the asterisk-trace preamble so that the
-       preamble -- ordinary runtime code -- is part of the captured
-       stream and of the direct IR (the preamble emitter feeds both).
-       Stack-argument routines build direct IR in real-stack mode. */
-    cur_emit.capturing = TRUE;
-    cur_emit.event_count = 0;
-    if (no_errors == 0 && no_compiler_errors == 0) {
-        llvm_direct_routine_begin(current_routine_name.data,
-            no_locals, embedded_flag, stackargs);
-        cur_emit.direct_started = TRUE;
-        cur_emit.direct_errors = no_errors;
-        cur_emit.direct_compiler_errors = no_compiler_errors;
-    }
+    /* This sits above the asterisk-trace preamble so that the preamble --
+       ordinary runtime code -- is part of the routine's IR. */
+    llvm_direct_routine_begin(current_routine_name.data,
+        no_locals, embedded_flag, stackargs);
 
     if (routine_asterisked) {
         int ix;
@@ -2223,7 +1847,6 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
                 temp_var4);
             lntop = alloc_label();
             lnbottom = alloc_label();
-            assemble_label_no(lntop);
             llvm_direct_bind_label(lntop);
             /* AO is _vararg_count */
             assembleg_traced(jge_gc, 3, temp_var4, AO,
@@ -2237,7 +1860,6 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
                 temp_var4);
             assembleg_traced(jump_gc, 1, branch_operand(lntop),
                 temp_var4, temp_var4);
-            assemble_label_no(lnbottom);
             llvm_direct_bind_label(lnbottom);
         }
 
@@ -2252,53 +1874,32 @@ extern int32 assemble_routine_header(int routine_asterisked, char *name,
 
 void assemble_routine_end(int embedded_flag, debug_locations locations)
 {   int32 i;
-    int fallthrough_reachable = !execution_never_reaches_here;
     deferred_routine *stashed;
 
-    /* No marker is made in the code area to indicate the        */
-    /* end of a routine.  Instead, we simply assemble a return opcode if     */
-    /* need be (it won't be if the last instruction was, say, a "quit").     */
-    /* The return value is true (1) for normal routines, false (0) for       */
-    /* embedded routines (e.g. the library uses this for "before"            */
-    /* properties).                                                          */
+    /* A jump to a label dropped as unreachable. */
+    for (i = 0; i < labeluse_size && i < next_label; i++)
+        if (labeluse[i] && labels[i].never_reaches) {
+            char *lname = "(anon)";
+            if (labels[i].symbol >= 0 && labels[i].symbol < no_symbols)
+                lname = symbols[labels[i].symbol].name;
+            error_named("Attempt to jump to an unreachable label", lname);
+        }
 
-    if (!execution_never_reaches_here)
-    {   
-        assembly_operand AO;
-        if (embedded_flag) 
-            AO = zero_operand;
-        else 
-            AO = one_operand;
-        assembleg_1(return_gc, AO);
-    }
-    
-    /* A jump to a label dropped as unreachable. (The encoder makes the same
-       check on its own output, but lowered code has no such labels.) */
-    if (cur_emit.capturing) {
-        for (i = 0; i < labeluse_size && i < next_label; i++)
-            if (labeluse[i] && labels[i].never_reaches) {
-                char *lname = "(anon)";
-                if (labels[i].symbol >= 0 && labels[i].symbol < no_symbols)
-                    lname = symbols[labels[i].symbol].name;
-                error_named("Attempt to jump to an unreachable label", lname);
-            }
-    }
-
-    if (cur_emit.direct_started) {
-        if (no_errors != cur_emit.direct_errors
-            || no_compiler_errors != cur_emit.direct_compiler_errors)
-            llvm_direct_routine_abandon();
-        else
-            llvm_direct_routine_finish(embedded_flag, fallthrough_reachable);
-        cur_emit.direct_started = FALSE;
-    }
+    /* No marker is made in the code area to indicate the end of a routine.
+       Instead, this returns if need be (it won't be if the last instruction
+       was, say, a "quit"). The return value is true (1) for normal routines,
+       false (0) for embedded routines (e.g. the library uses this for
+       "before" properties). */
+    if (no_errors || no_compiler_errors)
+        llvm_direct_routine_abandon();
+    else
+        llvm_direct_routine_finish(embedded_flag,
+            !execution_never_reaches_here);
 
     /* Retain the IR (if any) for end-of-pass emission. Nothing is written to
        the code area now, so no address is assigned here. */
     stashed = stash_deferred_routine(embedded_flag,
         llvm_retain_direct_routine(routine_symbol));
-    cur_emit.capturing = FALSE;
-    cur_emit.event_count = 0;
 
     if (track_unused_routines)
         df_note_function_end();
@@ -2590,180 +2191,6 @@ static void transfer_routine(void)
 
 
 /* ========================================================================= */
-/*   Front ends for the instruction assembler: convenient shorthand forms    */
-/*   used in various code generation routines all over Inform.               */
-/* ------------------------------------------------------------------------- */
-
-void assemble_jump(int n)
-{
-    assembleg_jump(n);
-}
-
-void assembleg_0(int internal_number)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 0;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_1(int internal_number, assembly_operand o1)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 1;
-    AI.operand[0] = o1;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_2(int internal_number, assembly_operand o1,
-    assembly_operand o2)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 2;
-    AI.operand[0] = o1;
-    AI.operand[1] = o2;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_3(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 3;
-    AI.operand[0] = o1;
-    AI.operand[1] = o2;
-    AI.operand[2] = o3;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_4(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3,
-    assembly_operand o4)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 4;
-    AI.operand[0] = o1;
-    AI.operand[1] = o2;
-    AI.operand[2] = o3;
-    AI.operand[3] = o4;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_5(int internal_number, assembly_operand o1,
-    assembly_operand o2, assembly_operand o3,
-    assembly_operand o4, assembly_operand o5)
-{   AI.internal_number = internal_number;
-    AI.operand_count = 5;
-    AI.operand[0] = o1;
-    AI.operand[1] = o2;
-    AI.operand[2] = o3;
-    AI.operand[3] = o4;
-    AI.operand[4] = o5;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_0_branch(int internal_number,
-    int label)
-{
-    AI.internal_number = internal_number;
-    AI.operand_count = 1;
-    AI.operand[0].type = CONSTANT_OT;
-    AI.operand[0].value = label;
-    AI.operand[0].marker = BRANCH_MV;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_1_branch(int internal_number,
-    assembly_operand o1, int label)
-{
-    /* Some clever optimizations first. A constant is always or never equal
-       to zero. */
-    if (o1.marker == 0 && is_constant_ot(o1.type)) {
-        if ((internal_number == jz_gc && o1.value == 0)
-            || (internal_number == jnz_gc && o1.value != 0)) {
-            assembleg_0_branch(jump_gc, label);
-            return;
-        }
-        if ((internal_number == jz_gc && o1.value != 0)
-            || (internal_number == jnz_gc && o1.value == 0)) {
-            /* assemble nothing at all! */
-            return;
-        }
-    }
-    AI.internal_number = internal_number;
-    AI.operand_count = 2;
-    AI.operand[0] = o1;
-    AI.operand[1].type = CONSTANT_OT;
-    AI.operand[1].value = label;
-    AI.operand[1].marker = BRANCH_MV;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_2_branch(int internal_number,
-    assembly_operand o1, assembly_operand o2, int label)
-{
-    AI.internal_number = internal_number;
-    AI.operand_count = 3;
-    AI.operand[0] = o1;
-    AI.operand[1] = o2;
-    AI.operand[2].type = CONSTANT_OT;
-    AI.operand[2].value = label;
-    AI.operand[2].marker = BRANCH_MV;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_call_1(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand odest)
-{
-    assembleg_3(callfi_gc, oaddr, o1, odest);
-}
-
-void assembleg_call_2(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand o2, assembly_operand odest)
-{
-    assembleg_4(callfii_gc, oaddr, o1, o2, odest);
-}
-
-void assembleg_call_3(assembly_operand oaddr, assembly_operand o1, 
-    assembly_operand o2, assembly_operand o3, assembly_operand odest)
-{
-    assembleg_5(callfiii_gc, oaddr, o1, o2, o3, odest);
-}
-
-void assembleg_inc(assembly_operand o1)
-{
-    AI.internal_number = add_gc;
-    AI.operand_count = 3;
-    AI.operand[0] = o1;
-    AI.operand[1] = one_operand;
-    AI.operand[2] = o1;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_dec(assembly_operand o1)
-{
-    AI.internal_number = sub_gc;
-    AI.operand_count = 3;
-    AI.operand[0] = o1;
-    AI.operand[1] = one_operand;
-    AI.operand[2] = o1;
-    assembleg_instruction(&AI);
-}
-
-void assembleg_store(assembly_operand o1, assembly_operand o2)
-{
-    /* Note the order is reversed: "o1 = o2;" */
-    assembleg_2(copy_gc, o2, o1);
-}
-
-void assembleg_jump(int n)
-{
-    if (n==-4) {
-        assembleg_1(return_gc, one_operand);
-    }
-    else if (n==-3) {
-        assembleg_1(return_gc, zero_operand); 
-    }
-    else {
-        assembleg_0_branch(jump_gc, n);
-    }
-}
-
-/* ========================================================================= */
 /*   Parsing and then calling the assembler for @ (assembly language)        */
 /*   statements                                                              */
 /* ------------------------------------------------------------------------- */
@@ -2862,8 +2289,6 @@ S (store), SS (two stores), R (execution never continues)");
     }
     else if ((token_type == SEP_TT) && (token_value == ARROW_SEP || token_value == DARROW_SEP))
     {
-        int32 start_pc = holding_area_size;
-        int bytecount = 0;
         int isword = (token_value == DARROW_SEP);
         int32 blob_start = code_byte_entry_count;
         while (1) {
@@ -2892,46 +2317,9 @@ S (store), SS (two stores), R (execution never continues)");
         if (code_byte_entry_count > blob_start) {
             int32 blob = code_byte_blob_note(blob_start,
                 code_byte_entry_count - blob_start);
-            if (cur_emit.capturing && !cur_emit.replaying) {
-                /* The bytes ride the IR as an opaque full-barrier anchor
-                   (i6.codebytes.<n>) that the lowerer re-emits in place. */
-                llvm_direct_code_bytes(blob);
-            }
-            else {
-                int32 i;
-                if (asm_trace_level > 0)
-                    printf("%5d  +%05lx %3s %-12s", ErrorReport.line_number,
-                        ((long int) code_pc), "   ",
-                        isword?"<words>":"<bytes>");
-                emit_code_byte_blob(blob);
-                for (i = blob_start; i < code_byte_entry_count; i++)
-                    bytecount += code_byte_entries[i].isword ? 4 : 1;
-                if (asm_trace_level > 0) {
-                    for (i = blob_start; i < code_byte_entry_count; i++) {
-                        if (!code_byte_entries[i].isword)
-                            printf(" %02x",
-                                (code_byte_entries[i].value & 0xFF));
-                        else
-                            printf(" %08x",
-                                code_byte_entries[i].value);
-                    }
-                }
-            }
-        }
-        if (bytecount > 0 && asm_trace_level > 0) {
-            printf("\n");
-        }
-        if (asm_trace_level>=2)
-        {
-            int j;
-            for (j=0;start_pc<holding_area_size;
-                 j++, start_pc++)
-            {   if (j%16==0) printf("                               ");
-                if (holding_markers[start_pc])
-                    printf("{%s}", describe_mv_short(holding_markers[start_pc]));
-                printf("%02x ", holding_area[start_pc]);
-            }
-            if (j) printf("\n");
+            /* The bytes ride the IR as an opaque full-barrier anchor
+               (i6.codebytes.<n>) that the lowerer emits in place. */
+            llvm_direct_code_bytes(blob);
         }
         return;
     }
@@ -2991,12 +2379,17 @@ S (store), SS (two stores), R (execution never continues)");
 
     if (!error_flag) {
         if (is_macro) {
-            llvm_direct_glulx_macro(&AI, O.code);
-            assembleg_macro(&AI);
+            if (assembly_macro_valid(&AI)) {
+                asm_parser_warn_unreachable();
+                llvm_direct_glulx_macro(&AI, O.code);
+            }
         }
         else {
+            asm_parser_warn_unreachable();
+            if (AI.internal_number == jumpabs_gc)
+                warning("LLVM optimization does not preserve generated code "
+                    "addresses used by @jumpabs");
             llvm_direct_glulx_assembly(&AI);
-            assembleg_instruction(&AI);
         }
     }
 
@@ -3029,10 +2422,6 @@ extern void init_asm_vars(void)
 
     code_area = NULL;
 
-    cur_emit.events = NULL;
-    cur_emit.event_count = 0;
-    cur_emit.capturing = FALSE;
-    cur_emit.replaying = FALSE;
 }
 
 extern void asm_begin_pass(void)
@@ -3044,9 +2433,6 @@ extern void asm_begin_pass(void)
     next_sequence_point = 0;
     holding_area_size = 0;
     execution_never_reaches_here = EXECSTATE_REACHABLE;
-    cur_emit.capturing = FALSE;
-    cur_emit.replaying = FALSE;
-    cur_emit.event_count = 0;
 }
 
 extern void asm_allocate_arrays(void)
@@ -3089,10 +2475,6 @@ extern void asm_allocate_arrays(void)
     initialise_memory_list(&current_routine_name,
         sizeof(char), 64, NULL,
         "routine name currently being defined");
-
-    initialise_memory_list(&cur_emit.events_memlist,
-        sizeof(llvm_event), 400, (void**)&cur_emit.events,
-        "llvm capture events");
 }
 
 extern void asm_free_arrays(void)
@@ -3117,7 +2499,6 @@ extern void asm_free_arrays(void)
     deallocate_memory_list(&named_routine_symbols_memlist);
     deallocate_memory_list(&code_area_memlist);
     deallocate_memory_list(&current_routine_name);
-    deallocate_memory_list(&cur_emit.events_memlist);
     llvm_codegen_free();
 }
 

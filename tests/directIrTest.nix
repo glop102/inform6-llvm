@@ -30,10 +30,9 @@ let
   '';
   # Regression canary for deferred-lowering address timing. Three
   # historically silent miscompiles are exercised at once:
-  # - "Switches g" runs after Main__ is compiled and stashed; the latched
-  #   deferral decision must survive it (traced routines defer as
-  #   classic-captured code rather than emitting eagerly at the code-area
-  #   start, where the Glulx header's start-function field points).
+  # - "Switches g" runs after Main__ is compiled and stashed; Main__
+  #   must still come first in the code area, where the Glulx header's
+  #   start-function field points.
   # - An asterisk-traced routine likewise must not displace Main__.
   # - "Replace X Y" must resolve Y to X's *first* definition even though
   #   routine addresses are assigned at end of pass.

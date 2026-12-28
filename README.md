@@ -64,8 +64,8 @@ Glulx instructions are selected. At routine end:
 3. `src/llvm_lower.c` validates the optimized shape, assigns Glulx
    representations and frame slots, plans block layout and phi copies, and
    builds a complete lowered routine product.
-4. `src/asm.c` validates that product and commits it, replaying its
-   instructions through the classic encoder, which keeps branch shortening,
+4. `src/asm.c` validates that product and feeds its instructions through the
+   encoder inherited from upstream, which handles branch shortening,
    labels, and backpatching.
 
 The last boundary is deliberate and permanent: LLVM never writes bytes. The
