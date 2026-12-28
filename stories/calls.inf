@@ -19,6 +19,19 @@ Array arr --> 8;
 [ None; return 9; ];
 [ Eight a b c d e f g h; return ((((((a*3+b)*3+c)*3+d)*3+e)*3+f)*3+g)*3+h; ];
 
+! Arguments which are not used need no room, but may still be given.
+[ Ignore a b c; return 8; ];
+[ LastOnly a b c; return c; ];
+[ FirstOnly a b c d; a = a*2; return a; ];
+[ IgnoreStack _vararg_count; return 7; ];
+[ IgnoreCount _vararg_count x; @copy sp x; return x; ];
+[ Unread f;
+    print Ignore(), Ignore(1), Ignore(1,2,3), Ignore(1,2,3,4,5), " ",
+        LastOnly(1,2,3), LastOnly(1,2), LastOnly(1,2,3,4), " ", FirstOnly(3,4,5,6,7), " ",
+        IgnoreStack(), IgnoreStack(1), IgnoreStack(1,2,3), " ", IgnoreCount(4,5), " ";
+    f = Ignore; print f(1,2,3,4), " "; f = IgnoreStack; print f(1,2);
+];
+
 ! Too few and too many arguments, after calls which leave junk on the stack.
 [ Arguments f;
     print Eight(9,9,9,9,9,9,9,9), " ";
@@ -157,7 +170,19 @@ Object oracle
     }
     return s*100 + g1;
 ];
+! The locals are as they are at the throw, whether or not they were arguments.
+[ Changed a b c   x token;
+    x = a; a = a + 1; b = b * 2;
+    @catch token ?caught;
+    return token*100000 + a*10000 + b*1000 + c*100 + x*10 + (a + b == c);
+    .caught;
+    a = a + x; c = b + 1; x = a;
+    Deep(1, token);
+    a = 0; b = 0; c = 0; x = 0;
+    return a;
+];
 [ Throwing;
+    print Changed(1, 2, 3, 4), " ", Changed(2), " ";
     print Attempt(0), " ", Attempt(4), " ", Attempt(-3), " ", Nested(2), " ", Again();
 ];
 
@@ -220,6 +245,7 @@ Object thing with noreturn [; g2 = 2; ];
     @push win;
     @glk $2F 1 0;
     Section("arguments", Arguments);
+    Section("unread", Unread);
     Section("recursion", Recursion);
     Section("indirect", Indirect);
     Section("replaced", Replaced);

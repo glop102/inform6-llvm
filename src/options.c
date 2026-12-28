@@ -167,12 +167,11 @@ static optiont alloptions[] = {
   during gameplay. (Glulx only)\n",
         OPTUSE_LIVE,
         { OPTLIM_MUL256 },
-        /* We estimate the default Glulx stack size at 4096. That's about
-           enough for 90 nested function calls with 8 locals each -- the
-           same capacity as the Z-Spec's suggestion for Z-machine stack
-           size. Note that Inform 7 wants more stack; I7-generated code
-           sets MAX_STACK_SIZE to 65536 by default. */
-        4096,
+        /* 4096 is enough for about 90 nested function calls with 8 locals
+           each, which is upstream's default. Our frames also hold temporary
+           values, so allow twice that. Inform 7 wants more stack; the code it
+           generates sets MAX_STACK_SIZE to 65536. */
+        8192,
     },
     {
         "TRANSCRIPT_FORMAT",

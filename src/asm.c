@@ -995,7 +995,7 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
     unsigned char *label_defined;
     int i, j, valid = TRUE, last_point = 0;
 
-    if (!routine || routine->required_local_count < no_locals
+    if (!routine || routine->required_local_count < 0
         || routine->event_count < 0 || routine->label_count < 0)
         return FALSE;
 
@@ -1037,7 +1037,10 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
     free(label_defined);
     if (!valid) return FALSE;
 
-    emit_glulx_routine_header(routine->required_local_count);
+    /* The header of a stack-argument routine stores to local 1. */
+    emit_glulx_routine_header(
+        routine_stackargs && routine->required_local_count == 0
+            ? 1 : routine->required_local_count);
 
     /* The product's labels are the routine's first ones. Those marking
        sequence points come after them. */

@@ -125,6 +125,9 @@ The tests:
 - `tests/fuzzTest.nix` — random programs, whose routines call each other and
   share globals, arrays and properties, behave as they do upstream. To try
   others, give a first seed and a count: `nix run .#testApps.fuzz -- 5000 2000`.
+- `tests/recursionTest.nix` — routines can call themselves as deep as when
+  compiled by upstream before a stack of upstream's default size is full. Those
+  which cannot yet are listed in `tests/recursion.py`.
 - `tests/commandLineTest.nix` — debugging files agree with upstream's as
   far as optimization allows, unused routines are stripped as in upstream, and
   target switches behave as described above.
@@ -186,6 +189,10 @@ first.
   including code in another function. Inform does not guarantee the
   generated instruction layout that arithmetic on routine addresses depends
   on, and LLVM optimization does not preserve it. The compiler warns about code using `jumpabs`.
+- **Some routines need more VM stack than with upstream**, because temporary
+  values can take slots in the stack frame. The default `MAX_STACK_SIZE` is
+  therefore twice upstream's. A program which sets its own, and recurses to
+  nearly the limit of it, may need to raise it.
 - **Frame layout is out of contract.** Catch tokens and raw code-byte blobs
   that hardcode frame slot offsets observe a layout that lowering
   legitimately changes.

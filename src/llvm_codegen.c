@@ -807,6 +807,41 @@ static void split_pair_tests(LLVMValueRef f)
     LLVMDisposeBuilder(b);
 }
 
+/* Is v a condition when used by this instruction, not a value? */
+static int tests_condition(LLVMValueRef user, LLVMValueRef v)
+{
+    if (LLVMIsABranchInst(user)) return TRUE;
+    if (LLVMIsASelectInst(user) && LLVMGetOperand(user, 0) == v) return TRUE;
+    return !LLVMIsAPHINode(user) && !LLVMIsAICmpInst(user)
+        && LLVMTypeOf(user) == LLVMTypeOf(v);
+}
+
+/* LICM and GVN compute a comparison early, to keep the result for later. In
+   Glulx that takes several instructions and a local, and then another to test
+   it, while a branch can just as well do the comparison itself. So move each
+   comparison with a single use back to where it is tested. */
+static void sink_comparisons(LLVMValueRef f)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in, next;
+
+    for (bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        for (in = LLVMGetFirstInstruction(bb); in; in = next) {
+            LLVMUseRef use = LLVMGetFirstUse(in);
+            next = LLVMGetNextInstruction(in);
+            if (!LLVMIsAICmpInst(in) || !use || LLVMGetNextUse(use)
+                || LLVMGetInstructionParent(LLVMGetUser(use)) == bb
+                || !tests_condition(LLVMGetUser(use), in))
+                continue;
+            LLVMInstructionRemoveFromParent(in);
+            LLVMPositionBuilderBefore(b, LLVMGetUser(use));
+            LLVMInsertIntoBuilder(b, in);
+        }
+    }
+    LLVMDisposeBuilder(b);
+}
+
 /* The optimizer shrinks arithmetic to 8, 16 or stranger numbers of bits when
    only the low bits matter. Glulx has only 32-bit registers, so do it all in
    32 bits again: each narrow value gets a wide counterpart, whose bits above
@@ -1174,14 +1209,15 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
    throw, which may happen inside any call made in between. No CFG edge shows
    that, so in SSA form the resumed code would see the values from before the
    catch. In a routine with a @catch, therefore, each local becomes an i6.l<n>
-   global: memory which every opaque call may read and write. The lowerer gives
-   it a frame slot of its own. */
+   global: memory which every opaque call may read and write. The lowerer puts
+   it in the slot of the argument, so that need not be stored first. */
 static void direct_home_locals(void)
 {
     char name[32];
     int i;
     for (i = 1; i <= direct_ru.local_count; i++) {
-        LLVMValueRef home;
+        LLVMValueRef home, arg = LLVMGetParam(direct_ru.fn, (unsigned)(i-1));
+        LLVMInstructionEraseFromParent(LLVMGetUser(LLVMGetFirstUse(arg)));
         sprintf(name, "i6.l%d", i);
         home = LLVMGetNamedGlobal(llmod, name);
         if (!home)
@@ -2660,6 +2696,7 @@ static int process_direct_routine(void)
         unmerge_pointer_selects(direct_ru.fn);
         expand_intrinsics(direct_ru.fn);
         split_pair_tests(direct_ru.fn);
+        sink_comparisons(direct_ru.fn);
         if (!widen_narrow_integers(direct_ru.fn)) {
             stage = "direct-legalize";
             why = "unsupported integer width";

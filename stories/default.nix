@@ -10,6 +10,7 @@ let
     "idioms"
     "metaclass-region-regression"
     "optimization-regressions"
+    "recursion"
     "veneer-compliance"
     "vm-state"
   ];

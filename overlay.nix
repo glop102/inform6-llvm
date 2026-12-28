@@ -10,6 +10,7 @@ let
     directIr = final.callPackage ./tests/directIrTest.nix { };
     fuzz = final.callPackage ./tests/fuzzTest.nix { };
     optimization = final.callPackage ./tests/optimizationTest.nix { };
+    recursion = final.callPackage ./tests/recursionTest.nix { };
   };
 in {
   cheapglk = final.stdenv.mkDerivation {

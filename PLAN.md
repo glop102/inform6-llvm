@@ -257,15 +257,21 @@ Rank by measuring executed instructions of each kind, not by reading listings.
   nonnegative dividends. Glulx has no unsigned divide, so the expansion costs
   several instructions per site. Legalization would have to recognize and
   reverse the shape, or the pipeline must change where it happens.
-- **Smaller stack frames.** Temporaries take slots in the frame, so ours are
-  larger than upstream's and deep recursion runs out of VM stack sooner. Inform's
-  default `MAX_STACK_SIZE` is small, so a program close to the limit can fail
-  only here. Compare frame sizes with upstream's. Candidates: slots of parameters
-  which are dead or whose value lives elsewhere, recomputing a cheap value
-  instead of keeping it across a call, passing short-lived values on the VM
-  stack, and routines with `@catch`, which share no slots and hold their
-  locals twice. If a gap remains, document it as a limitation or raise the
-  default.
+- **Pass short-lived values on the VM stack.** Most temporaries which get a slot
+  are used once, soon after, in the same block. On the VM stack they would take
+  space only while needed, as upstream does it, and at the same number of
+  instructions. A value qualifies if nothing in between uses the stack in
+  another way and values are popped in the reverse order of being pushed. A
+  reader must pop it exactly once on every path, which excludes most conditions,
+  selects, and expansions which read an operand twice. A mistake corrupts the
+  stack silently, so do this together with the direct lowerer tests of item 1,
+  and give them shapes for it: operands in the wrong order, a call or a stack
+  opcode in between, a condition which stops early.
+- **Smaller frames otherwise.** `tests/recursion.py` lists the routines which
+  recurse less deep than with upstream, and why. Besides the above: share slots
+  in routines with `@catch`, if item 1 shows that to be safe for values needed
+  after a throw; and consider computing a cheap value again instead of keeping it
+  across a call, which costs instructions and so needs measuring.
 - **Encoding-aware slot assignment.** Slots below 64 take a one-byte offset.
   The most used values should get them.
 

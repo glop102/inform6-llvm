@@ -121,9 +121,12 @@ static int        n_blocks;
 
 static LLVMValueRef cur_fn;
 static int   n_params;
-static int   n_homes;        /* locals kept in memory (see home_index)     */
+static int   has_homes;      /* has locals kept in memory (see home_index) */
+static int   has_raw_code;   /* contains code bytes, which may name slots  */
 static int   has_catch;      /* contains a @catch: share no slots           */
 static int   next_slot;      /* next free local slot                        */
+static int   n_slots;        /* how many the frame needs: the interpreter   */
+                             /*   drops arguments which do not fit          */
 static int   lower_failed;
 static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
@@ -210,7 +213,7 @@ static int name_has_prefix(const char *name, const char *prefix)
 }
 
 /* In a routine with a @catch, each source local is an i6.l<n> variable. It
-   lives in its own frame slot, after the parameters. */
+   lives in the frame slot which the interpreter puts the argument in. */
 static int home_index(LLVMValueRef ptr)
 {
     size_t len;
@@ -628,7 +631,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
             }
             name = LLVMGetValueName2(ptr, &len);
             if (home_index(ptr))
-                n_homes = n_params;
+                has_homes = TRUE;
             else if (!name || !name_has_prefix(name, "i6.g")) {
                 lfail("memory access to unknown global");
                 return;
@@ -727,6 +730,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 return;
             }
             if (name_has_prefix(name, "i6.codebytes.")) {
+                has_raw_code = TRUE;
                 /* A raw code-byte blob anchor: no operands, no value. */
                 if (LLVMGetNumArgOperands(in) != 0)
                     lfail("codebytes arg count");
@@ -1436,10 +1440,14 @@ static void assign_slots(void)
 
     /* Parameters keep their slots. The rest get the first which is free. */
     next_slot = 0;
-    for (i = 0; i <= n_params + n_homes; i++) new_slot();
+    for (i = 0; i <= n_params; i++) new_slot();
+    n_slots = has_homes || has_raw_code ? n_params : 0;
     for (i = 0; i < n_nodes; i++) {
         if (nodes[i].parent != i || nodes[i].n_ranges == 0) continue;
-        if (nodes[i].slot) take_slot(nodes[i].slot, &nodes[i]);
+        if (nodes[i].slot) {
+            take_slot(nodes[i].slot, &nodes[i]);
+            if (nodes[i].slot > n_slots) n_slots = nodes[i].slot;
+        }
         else order[n_order++] = i;
     }
     qsort(order, (size_t)n_order, sizeof(int), compare_nodes);
@@ -1447,13 +1455,11 @@ static void assign_slots(void)
         nodeinfo *n = &nodes[order[i]];
         int slot = 1;
         if (has_catch) slot = next_slot;
-        for (; slot < next_slot; slot++)
-            if ((slot <= n_params || slot > n_params + n_homes)
-                && slot_is_free(slot, n))
-                break;
+        while (slot < next_slot && !slot_is_free(slot, n)) slot++;
         if (slot == next_slot) new_slot();
         take_slot(slot, n);
         n->slot = slot;
+        if (slot > n_slots) n_slots = slot;
     }
 
     k = n_params + n_vals;
@@ -1463,7 +1469,7 @@ static void assign_slots(void)
         if (vals[p].needs_scratch)
             vals[p].scratch = nodes[find_class(k++)].slot;
     }
-    if (next_slot - 1 > MAX_LOWER_SLOTS)
+    if (n_slots > MAX_LOWER_SLOTS)
         lfail("too many local slots");
 
     for (i = 0; i < next_slot; i++) free(taken[i]);
@@ -1508,7 +1514,7 @@ static assembly_operand global_op(LLVMValueRef ptr)
     const char *name = LLVMGetValueName2(ptr, &len);
     int idx = atoi(name + 4);
     if (home_index(ptr))
-        return mkop(LOCALVAR_OT, n_params + home_index(ptr));
+        return mkop(LOCALVAR_OT, home_index(ptr));
     return mkop(GLOBALVAR_OT, MAX_LOCAL_VARIABLES + idx);
 }
 
@@ -2722,7 +2728,7 @@ static void emit_routine(void)
     int b, p, i, n;
     int *order = my_calloc(sizeof(int), n_blocks, "llvm lower layout");
 
-    lowered_reset(next_slot - 1);
+    lowered_reset(n_slots);
     for (b = 1; b < n_blocks; b++)
         blkinfo[b].label = lower_alloc_label();
 
@@ -2763,7 +2769,7 @@ extern int llvm_lower_routine(LLVMValueRef fn, const char **fail_reason,
     n_emitted = n_stubs = 0;
     last_emit_noreturn = FALSE;
     n_params = (int)LLVMCountParams(fn);
-    n_homes = 0;
+    has_homes = has_raw_code = FALSE;
     has_catch = FALSE;
 
     if (n_params != no_locals) {

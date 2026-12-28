@@ -1,0 +1,61 @@
+!% -~S
+!% $MAX_STACK_SIZE=4096
+! How deep can a routine call itself before the VM's stack is full?
+!
+! The stack size is upstream's default, given explicitly because ours is larger.
+! The test wants each routine to get at least as deep as when compiled by
+! upstream. This only matches upstream's recursion depth: it is not part of some
+! larger plan for what a stack frame should hold, and the depths themselves mean
+! nothing.
+!
+! The input is a letter for the routine and a number for how deep to go. It
+! prints "fine" if there was room.
+
+Object lamp with weight 5; Object rock with weight 6;
+Attribute light;
+Array numbers --> 9 8 7 6 5 4 3 2 1;
+Array event --> 4;
+Array buffer -> 32;
+Global result;
+
+[ Plain n; if (n == 0) return 1; return Plain(n-1) + 1; ];
+[ Locals n a b c; a = n*2; b = a+1; if (n == 0) return 1; c = Locals(n-1); return a+b+c; ];
+[ Unused n a b c d e f; if (n == 0) return a; return Unused(n-1, b, c, d, e, f) + n; ];
+[ Property n o; o = lamp; if (n & 1) o = rock; if (n == 0) return 1;
+    return o.weight + Property(n-1) + o.weight; ];
+[ Conditions n a; if (n == 0 or 5000 or 6000) return 1;
+    a = Conditions(n-1); if (a > 5 && n < 7 || a == n) return a; return n; ];
+[ Expression n x; if (n == 0) return 1;
+    x = Expression(n-1); return (x*3+n)*(n-x) + (x&n)*(n+7); ];
+[ Loop n i s; for (i=0 : i<8 : i++) s = s + (numbers-->i)*(numbers-->(8-i));
+    if (n == 0) return s; return Loop(n-1) + s; ];
+[ Objects n o s; objectloop (o) if (o has light) s = s+n;
+    if (n == 0) return s; return Objects(n-1) + s; ];
+[ Kept n a b; if (n == 0) return 1; a = (n*3+1)*(n+5); b = n*n; Kept(n-1);
+    return a*b + (n*3+1)*(n+5) + n*n + n*7 + (n&12); ];
+[ Catching n t a b c; @catch t ?caught; return t; .caught;
+    a = n; b = n+1; c = b+a; if (n == 0) return 1; return Catching(n-1) + c; ];
+
+[ Main   win i depth;
+    @setiosys 2 0;
+    @push 0; @push 3; @push 0; @push 0; @push 0;
+    @glk $23 5 win;
+    @push win;
+    @glk $2F 1 0;
+    @push 0; @push 30; @push buffer; @push win; @glk $D0 4 0;
+    do { @push event; @glk $C0 1 0; } until (event-->0 == 3);
+    for (i=1 : i<event-->2 : i++) depth = depth*10 + buffer->i - '0';
+    switch (buffer->0) {
+        'a': result = Plain(depth);
+        'b': result = Locals(depth);
+        'c': result = Unused(depth);
+        'd': result = Property(depth);
+        'e': result = Conditions(depth);
+        'f': result = Expression(depth);
+        'g': result = Loop(depth);
+        'h': result = Objects(depth);
+        'i': result = Kept(depth);
+        'j': result = Catching(depth);
+    }
+    print "fine^";
+];
