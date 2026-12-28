@@ -158,12 +158,23 @@ Benchmarks live in [if6-bench](https://github.com/glop102/if6-bench), which
 compares this compiler with upstream by the number of instructions the
 generated code executes. It only reports; it never fails a build.
 
-```
-make bench                       # summary, using this working tree
-make bench BENCH="alu advent"    # also break these down by routine
+To benchmark this working tree, run from the root of this repository:
+
+```sh
+nix run git+ssh://git@github.com/glop102/if6-bench --override-input inform6-llvm .
 ```
 
-Uncommitted changes are included, but new files must be `git add`ed first.
+With a local checkout of if6-bench, give its folder instead. This always uses
+the checkout as it is now, while the URL above can run a cached older version
+for a while after a push (`--refresh` avoids that):
+
+```sh
+nix run ../if6-bench --override-input inform6-llvm .
+```
+
+Add `-- alu advent` to run only those benchmarks and break them down by
+routine. Uncommitted changes are included, but new files must be `git add`ed
+first.
 
 ## Stable limitations
 

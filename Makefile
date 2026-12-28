@@ -46,13 +46,7 @@ $(BUILDDIR):
 test:
 	nix run .#tests
 
-# Benchmarks live in the if6-bench repository. This runs them against the
-# working tree; BENCH="alu advent" breaks those down by routine.
-bench:
-	nix run git+ssh://git@github.com/glop102/if6-bench \
-	    --override-input inform6-llvm "git+file://$(CURDIR)" -- $(BENCH)
-
 clean:
 	rm -rf $(BUILDDIR) inform6-llvm
 
-.PHONY: all test bench clean
+.PHONY: all test clean

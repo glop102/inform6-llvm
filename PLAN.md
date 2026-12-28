@@ -9,7 +9,7 @@ per-routine ceilings, fallback tallies, or profile shares. That is deliberate
 and permanent: a number written here is a number nobody re-checks. Every item
 below that talks about cost, ranking, or profitability means *measure it now*,
 against the current build. Numbers live in the output of a benchmark run
-(`make bench`), and nowhere else.
+(`if6-bench`, see README.md), and nowhere else.
 
 ---
 
@@ -18,8 +18,8 @@ against the current build. Numbers live in the output of a benchmark run
 Applies to every item below.
 
 - **Dynamic dispatch count is the primary runtime metric.** Every VM
-  instruction pays fetch/decode/dispatch. `make bench` counts it, and
-  `make bench BENCH="<name>"` breaks it down by routine.
+  instruction pays fetch/decode/dispatch. `if6-bench` counts it, and
+  breaks it down by routine for any benchmark named on its command line.
 - **Rank optimization work by measured dynamic attribution, never by static
   emitted counts.** Static counts have led this project down a dead end
   before; treat a static improvement as a hypothesis, not a result.
@@ -387,7 +387,7 @@ explicit lock-file events, and there is no "new story files must be `git
 add`ed before nix sees them" footgun.
 
 **Free first step.** Estimate the inlining ceiling from data already collected:
-per-routine instruction and call counts are in `make bench BENCH="<name>"`, and each
+`if6-bench` reports per-routine instruction and call counts, and each
 call pair costs two dispatches (`call*` + `return`) that inlining deletes
 outright. Sum over the small hot leaves. Caveats when reading it: it counts only
 the call/return pair, so argument-setup savings and barrier-dissolution wins

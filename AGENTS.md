@@ -38,6 +38,6 @@ Rules:
 
 - Tests here check correctness only. Do not add instruction-count limits,
   timing limits, or other performance bounds that can fail a test or build.
-- Measure performance with `make bench`, which runs the separate `if6-bench`
-  repository against this working tree. Add new benchmarks there. Compare the
-  results and reason about them; do not pin them.
+- Measure performance with the separate `if6-bench` repository, overriding its
+  `inform6-llvm` input with this working tree (command in README.md). Add new
+  benchmarks there. Compare the results and reason about them; do not pin them.
