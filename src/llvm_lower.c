@@ -49,7 +49,7 @@ typedef enum valkind_e {
     VK_STACK,       /* value is pushed when computed, popped by its user    */
     VK_FUSED,       /* part of the condition its only user tests            */
     VK_ALIAS,       /* same runtime representation as another value         */
-    VK_SKIP         /* no runtime representation (i6.sym calls, void        */
+    VK_SKIP         /* no runtime representation (symbolic constants, void  */
                     /*   calls, stores, narrow truncs, terminators...)      */
 } valkind;
 
@@ -64,6 +64,7 @@ typedef struct valinfo_s {
     LLVMValueRef alias_to;  /* VK_ALIAS */
     LLVMValueRef var;       /* load, store: the i6 variable. Otherwise the  */
                             /*   one the result is put in (VK_GLOBAL)       */
+    dialect_op op;          /* what a call is: DK_NONE if not of the dialect */
     int effects;            /* FX_READ and FX_WRITE, for calls              */
     int omit;               /* emit nothing for this load or store          */
     int uses_stack;         /* the VM stack is not the same after it        */
@@ -124,7 +125,7 @@ static int        n_blocks;
 
 static LLVMValueRef cur_fn;
 static int   n_params;
-static int   has_homes;      /* has locals kept in memory (see home_index) */
+static int   has_homes;      /* has locals kept in memory (DV_LOCAL)       */
 static int   has_raw_code;   /* contains code bytes, which may name slots  */
 static int   has_catch;      /* contains a @catch                           */
 static int   next_slot;      /* next free local slot                        */
@@ -204,24 +205,20 @@ static const char *called_fn_name(LLVMValueRef call)
 }
 
 static int is_sym_call(LLVMValueRef v)
-{
-    const char *name;
-    if (!LLVMIsACallInst(v)) return FALSE;
-    name = called_fn_name(v);
-    return name && strcmp(name, "i6.sym") == 0;
+{   return llvm_dialect_symbol(v, NULL, NULL, NULL);
 }
 
 static int name_has_prefix(const char *name, const char *prefix)
 {   return strncmp(name, prefix, strlen(prefix)) == 0;
 }
 
-/* In a routine with a @catch, each source local is an i6.l<n> variable. It
-   lives in the frame slot which the interpreter puts the argument in. */
+/* In a routine with a @catch, each source local is a variable in memory. It
+   lives in the frame slot which the interpreter puts the argument in. This is
+   that slot, or 0 if ptr is not such a local. */
 static int home_index(LLVMValueRef ptr)
 {
-    size_t len;
-    const char *name = LLVMGetValueName2(ptr, &len);
-    return name && name_has_prefix(name, "i6.l") ? atoi(name + 4) : 0;
+    int index;
+    return llvm_dialect_variable(ptr, &index) == DV_LOCAL ? index : 0;
 }
 
 /* Map from instructions to indexes in vals[], and from basic blocks to indexes
@@ -413,147 +410,11 @@ static int fuses(LLVMValueRef v)
 /*   Phase A, pass 1: classify every instruction                             */
 /* ------------------------------------------------------------------------- */
 
-/* Parse a verbatim-form call name: "i6.custom.<code>.<flags>.<forms>"
-   or "i6.raw.<name>.<forms>", optionally suffixed ".br". Returns FALSE
-   if the name is not a verbatim call; lfails and returns TRUE with
-   *opnum == -2 on a malformed one. For customs *opnum is -1 and the
-   code and flags outputs carry the descriptor; for raw known opcodes
-   *opnum is the internal number and they come from the table. */
-static int parse_verbatim_name(const char *name, int32 *opnum, int32 *code,
-    int *flags, char *forms, int *is_branch)
-{
-    char work[96], *part, *save;
-    size_t len;
-    int is_custom;
-
-    *opnum = -2;
-    if (name_has_prefix(name, "i6.custom."))
-        is_custom = TRUE;
-    else if (name_has_prefix(name, "i6.raw."))
-        is_custom = FALSE;
-    else
-        return FALSE;
-    len = strlen(name);
-    if (len >= sizeof(work)) { lfail("verbatim name too long"); return TRUE; }
-    strcpy(work, name + (is_custom ? 10 : 7));
-    len = strlen(work);
-    *is_branch = FALSE;
-    if (len > 3 && strcmp(work + len - 3, ".br") == 0) {
-        *is_branch = TRUE;
-        work[len - 3] = 0;
-    }
-    part = strtok_r(work, ".", &save);
-    if (!part) { lfail("malformed verbatim call"); return TRUE; }
-    if (is_custom) {
-        *code = atoi(part);
-        part = strtok_r(NULL, ".", &save);
-        if (!part) { lfail("malformed verbatim call"); return TRUE; }
-        *flags = atoi(part);
-        *opnum = -1;
-    }
-    else {
-        *opnum = glulx_opcode_by_name(part);
-        if (*opnum < 0) { lfail("unknown verbatim opcode"); return TRUE; }
-        *code = glulx_opcode_code(*opnum);
-        *flags = glulx_opcode_flags(*opnum);
-    }
-    part = strtok_r(NULL, ".", &save);
-    if (part && strlen(part) > 8) { lfail("malformed verbatim call"); return TRUE; }
-    strcpy(forms, part ? part : "");
-    return TRUE;
-}
-
-/* An opaque Glulx opcode call: "i6.<opcode>", perhaps with a suffix. */
-typedef struct opaque_s {
-    int32 opnum;            /* negative if there is no such opcode          */
-    int flags;
-    int n_operands;
-    int n_src;              /* operands read, not counting those below      */
-    int has_stack;          /* ".s": any more arguments go on the VM stack  */
-    int is_branch;          /* ".br": the result is whether it branches     */
-    int is_ss2;             /* ".ss2": pushes its two results               */
-} opaque;
-
-static opaque parse_opaque_name(const char *name)
-{
-    opaque o;
-    char base[64];
-    size_t len = strlen(name + 3);
-
-    memset(&o, 0, sizeof(o));
-    o.opnum = -1;
-    if (len >= sizeof(base)) return o;
-    strcpy(base, name + 3);
-    if (len > 4 && strcmp(base + len - 4, ".ss2") == 0) {
-        o.is_ss2 = TRUE;
-        base[len - 4] = 0;
-    }
-    else if (len > 3 && strcmp(base + len - 3, ".br") == 0) {
-        o.is_branch = TRUE;
-        base[len - 3] = 0;
-    }
-    else if (len > 2 && strcmp(base + len - 2, ".s") == 0) {
-        o.has_stack = TRUE;
-        base[len - 2] = 0;
-    }
-    o.opnum = glulx_opcode_by_name(base);
-    if (o.opnum < 0) return o;
-    o.flags = glulx_opcode_flags(o.opnum);
-    o.n_operands = glulx_opcode_operand_count(o.opnum);
-    o.n_src = o.n_operands - ((o.flags & OPFLAG_BRANCH) ? 1 : 0);
-    if (o.is_ss2) o.n_src -= 2;
-    else if (o.flags & OPFLAG_STORE) o.n_src -= 1;
-    return o;
-}
-
-/* Does the opcode do more with the VM stack than to take the arguments listed?
-   One which calls something is told how many there are. In a routine which
-   uses the stack explicitly, they can be there already. */
-static int opaque_uses_stack(LLVMValueRef call, const opaque *o)
-{
-    LLVMValueRef count;
-    switch (o->opnum) {
-    case stkcount_gc: case stkpeek_gc: case stkswap_gc: case stkroll_gc:
-    case stkcopy_gc:
-        return TRUE;
-    case call_gc: case tailcall_gc: case glk_gc:
-        if (LLVMGetNumArgOperands(call) < 2) return TRUE;
-        count = LLVMGetOperand(call, 1);
-        return !LLVMIsAConstantInt(count) || const_int_value(count)
-            != (int)LLVMGetNumArgOperands(call) - o->n_src;
-    default:
-        return o->is_ss2;
-    }
-}
-
-/* This is the one list of what uses the stack or the frame. llvm_calls.c goes
-   by it too: such a call cannot be moved into another routine. */
-extern int llvm_call_uses_stack(LLVMValueRef call)
-{
-    static const char *const always[] = {
-        "i6.stkpush", "i6.stkpop",
-        "i6.catchflag",         /* a throw comes back to it */
-        "i6.codebytes.", "i6.raw.", "i6.custom.", NULL
-    };
-    static const char *const never[] = {
-        "i6.sym", "i6.deref", "i6.catchtok", NULL
-    };
-    const char *name = called_fn_name(call);
-    opaque o;
-    int i;
-    if (!name || !name_has_prefix(name, "i6.")) return FALSE;
-    for (i = 0; always[i]; i++)
-        if (name_has_prefix(name, always[i])) return TRUE;
-    for (i = 0; never[i]; i++)
-        if (name_has_prefix(name, never[i])) return FALSE;
-    o = parse_opaque_name(name);
-    return opaque_uses_stack(call, &o);
-}
-
 static void classify(LLVMValueRef in, valinfo *vi)
 {
     LLVMOpcode opc = LLVMGetInstructionOpcode(in);
     int w = int_width(in);
+    const char *why;
 
     vi->v = in;
     vi->kind = VK_SKIP;
@@ -569,6 +430,11 @@ static void classify(LLVMValueRef in, valinfo *vi)
     vi->lowest = n_vals;
     vi->swap = FALSE;
     vi->first_read = -1;
+
+    /* The names in the instruction mean what llvm_dialect.c says, or it is
+       refused here: nothing below reads a name for itself. */
+    why = llvm_dialect_check(in, &vi->op);
+    if (why) { lfail(why); return; }
 
     switch (opc) {
     case LLVMRet:
@@ -696,19 +562,12 @@ static void classify(LLVMValueRef in, valinfo *vi)
     case LLVMLoad:
     case LLVMStore:
         {   LLVMValueRef ptr = LLVMGetOperand(in, opc == LLVMLoad ? 0 : 1);
-            const char *name;
-            size_t len;
             if (!LLVMIsAGlobalVariable(ptr)) {
                 lfail("memory access not to an i6 global");
                 return;
             }
-            name = LLVMGetValueName2(ptr, &len);
             if (home_index(ptr))
                 has_homes = TRUE;
-            else if (!name || !name_has_prefix(name, "i6.g")) {
-                lfail("memory access to unknown global");
-                return;
-            }
             vi->var = ptr;
             if (opc == LLVMLoad)
                 vi->kind = VK_SLOT;
@@ -717,12 +576,19 @@ static void classify(LLVMValueRef in, valinfo *vi)
 
     case LLVMCall:
         {   const char *name = called_fn_name(in);
-            if (!name) { lfail("indirect call"); return; }
             vi->effects = llvm_call_effects(in) & (FX_READ | FX_WRITE);
-            vi->uses_stack = llvm_call_uses_stack(in);
 
-            if (strcmp(name, "i6.sym") == 0)
-                return;  /* becomes a marked constant operand at each use */
+            if (vi->op.kind != DK_NONE) {
+                vi->uses_stack = llvm_dialect_uses_stack(in, &vi->op);
+                if (vi->op.kind == DK_CATCHFLAG) has_catch = TRUE;
+                if (vi->op.kind == DK_CODEBYTES) has_raw_code = TRUE;
+                /* A symbolic constant becomes a marked operand at each use.
+                   The token of a @catch is put in its slot by the flag. */
+                if (vi->op.kind != DK_SYM && vi->op.has_result
+                    && (LLVMGetFirstUse(in) || vi->op.kind == DK_DEREF))
+                    vi->kind = VK_SLOT;
+                return;  /* VK_SKIP if result unused or void */
+            }
 
             if (name_has_prefix(name, "llvm.")) {
                 if (name_has_prefix(name, "llvm.assume")
@@ -757,105 +623,6 @@ static void classify(LLVMValueRef in, valinfo *vi)
                 return;
             }
 
-            if (strcmp(name, "i6.deref") == 0) {
-                vi->kind = VK_SLOT;
-                return;
-            }
-            if (strcmp(name, "i6.deref.store") == 0)
-                return;
-
-            if (strcmp(name, "i6.stkpush") == 0) {
-                /* A symbolic stack value spilled to the real stack. */
-                if (LLVMGetNumArgOperands(in) != 1)
-                    lfail("stkpush arg count");
-                return;
-            }
-            if (strcmp(name, "i6.stkpop") == 0) {
-                if (LLVMGetNumArgOperands(in) != 0)
-                    lfail("stkpop arg count");
-                if (LLVMGetFirstUse(in))
-                    vi->kind = VK_SLOT;
-                return;
-            }
-            if (strcmp(name, "i6.catchtok") == 0) {
-                /* Emitted by its paired i6.catchflag as the catch's
-                   store operand; a throw rewrites the slot in place. */
-                if (LLVMGetNumArgOperands(in) != 0)
-                    lfail("catchtok arg count");
-                if (LLVMGetFirstUse(in))
-                    vi->kind = VK_SLOT;
-                return;
-            }
-            if (strcmp(name, "i6.catchflag") == 0) {
-                valinfo *tok;
-                const char *tokname;
-                has_catch = TRUE;
-                if (LLVMGetNumArgOperands(in) != 1)
-                    lfail("catchflag arg count");
-                if (lower_failed) return;
-                tok = underlying(LLVMGetOperand(in, 0));
-                tokname = tok && LLVMIsACallInst(tok->v)
-                    ? called_fn_name(tok->v) : NULL;
-                if (!tok || tok->kind != VK_SLOT || !tokname
-                    || strcmp(tokname, "i6.catchtok") != 0)
-                    lfail("catchflag without token slot");
-                if (LLVMGetFirstUse(in))
-                    vi->kind = VK_SLOT;
-                return;
-            }
-            if (name_has_prefix(name, "i6.codebytes.")) {
-                has_raw_code = TRUE;
-                /* A raw code-byte blob anchor: no operands, no value. */
-                if (LLVMGetNumArgOperands(in) != 0)
-                    lfail("codebytes arg count");
-                return;
-            }
-            {   int32 vopnum, vcode;
-                int vflags, vbr;
-                char vforms[10];
-                if (parse_verbatim_name(name, &vopnum, &vcode, &vflags,
-                    vforms, &vbr)) {
-                    int expect = 0, j;
-                    if (vopnum == -2) return;  /* lfailed */
-                    if ((int)strlen(vforms) + (vbr ? 1 : 0) > 8) {
-                        lfail("verbatim operand count exceeds encoder limit");
-                        return;
-                    }
-                    for (j = 0; vforms[j]; j++)
-                        if (vforms[j] == 'v' || vforms[j] == 'g')
-                            expect++;
-                    if ((int)LLVMGetNumArgOperands(in) != expect) {
-                        lfail("verbatim call arg count mismatch");
-                        return;
-                    }
-                    if (LLVMGetFirstUse(in))
-                        vi->kind = VK_SLOT;
-                    return;
-                }
-            }
-            if (name_has_prefix(name, "i6.")) {
-                /* An opaque Glulx opcode. Validate the name and shape. */
-                opaque o = parse_opaque_name(name);
-                int nargs = (int)LLVMGetNumArgOperands(in);
-                if (o.opnum < 0) { lfail("unknown opcode call"); return; }
-                if (!o.is_ss2 != !(o.flags & OPFLAG_STORE2)) {
-                    lfail("two-store opcode");
-                    return;
-                }
-                if (!o.is_branch != !(o.flags & OPFLAG_BRANCH)) {
-                    lfail("branch opcode call");
-                    return;
-                }
-                if (o.has_stack ? (nargs < o.n_src) : (nargs != o.n_src)) {
-                    lfail("opcode call arg count mismatch");
-                    return;
-                }
-                if (!o.is_ss2 && (o.flags & (OPFLAG_STORE | OPFLAG_BRANCH))
-                    && LLVMGetFirstUse(in))
-                    vi->kind = VK_SLOT;
-                return;  /* VK_SKIP if result unused or void */
-            }
-
             lfail("call to unknown function");
         }
         return;
@@ -881,12 +648,9 @@ static int operand_ok(LLVMValueRef v)
     if (LLVMIsAConstantInt(v)) return int_width(v) <= 32;
     if (LLVMIsUndef(v) || LLVMIsPoison(v)) return TRUE;
     if (is_sym_call(v)) return TRUE;
-    if (LLVMIsAGlobalVariable(v)) {
-        /* A verbatim-form call passing an i6 global by reference. */
-        size_t len;
-        const char *name = LLVMGetValueName2(v, &len);
-        return name && name_has_prefix(name, "i6.g");
-    }
+    if (LLVMIsAGlobalVariable(v))
+        /* A verbatim-form call passing an Inform global by reference. */
+        return llvm_dialect_variable(v, NULL) == DV_GLOBAL;
     if (LLVMIsAArgument(v)) return param_index(v) >= 0;
     if (!LLVMIsAInstruction(v)) return FALSE;
     vi = underlying(v);
@@ -896,16 +660,6 @@ static int operand_ok(LLVMValueRef v)
 static void check_operand(LLVMValueRef v, const char *what)
 {
     if (!operand_ok(v)) lfail(what);
-}
-
-/* i6.deref addresses must be encodable in a DEREFERENCE_OT operand:
-   a plain constant or a symbolic (marked) one. */
-static void check_deref_addr(LLVMValueRef v)
-{
-    if (LLVMIsAConstantInt(v) || LLVMIsUndef(v) || LLVMIsPoison(v)
-        || is_sym_call(v))
-        return;
-    lfail("computed deref address");
 }
 
 static void validate(LLVMValueRef in)
@@ -976,29 +730,18 @@ static void validate(LLVMValueRef in)
         {   const char *name = called_fn_name(in);
             int nargs = (int)LLVMGetNumArgOperands(in);
             int j;
-            if (!name) return;
-            if (strcmp(name, "i6.sym") == 0)
+            if (!name || is_sym_call(in))
                 return;
             if (name_has_prefix(name, "llvm.assume")
                 || name_has_prefix(name, "llvm.lifetime")
                 || name_has_prefix(name, "llvm.dbg")
                 || name_has_prefix(name, "llvm.donothing"))
                 return;
-            if (strcmp(name, "i6.deref") == 0) {
-                check_deref_addr(LLVMGetOperand(in, 0));
-                return;
-            }
-            if (strcmp(name, "i6.deref.store") == 0) {
-                check_deref_addr(LLVMGetOperand(in, 0));
-                check_operand(LLVMGetOperand(in, 1),
-                    "unlowerable stored value");
-                return;
-            }
             if (name_has_prefix(name, "llvm.abs.")) {
                 check_operand(LLVMGetOperand(in, 0), "unlowerable operand");
                 return;
             }
-            /* min/max intrinsics and i6.<opcode> calls: all integer args */
+            /* min/max intrinsics and calls of the dialect: every argument */
             for (j = 0; j < nargs; j++)
                 check_operand(LLVMGetOperand(in, j), "unlowerable call arg");
         }
@@ -1162,10 +905,8 @@ static int changes_var(int p, LLVMValueRef var)
 /* An instruction which takes its operands in some special way. */
 static int is_verbatim(LLVMValueRef in)
 {
-    const char *name = LLVMIsACallInst(in) ? called_fn_name(in) : NULL;
-    return name && (name_has_prefix(name, "i6.raw.")
-        || name_has_prefix(name, "i6.custom.")
-        || name_has_prefix(name, "i6.catch"));
+    dialect_kind kind = lookup(in)->op.kind;
+    return kind == DK_VERBATIM || kind == DK_CATCHTOK || kind == DK_CATCHFLAG;
 }
 
 /* Does the variable have the value of instruction def wherever that is read?
@@ -1264,11 +1005,9 @@ static int writes_once(const valinfo *vi)
 {
     if (vi->early) return FALSE;
     if (int_width(vi->v) == 1 && value_by_testing(vi->v)) return FALSE;
-    if (LLVMIsACallInst(vi->v)) {
-        const char *name = called_fn_name(vi->v);
-        return strcmp(name, "i6.catchflag") == 0
-            || (!name_has_prefix(name, "llvm.") && !is_verbatim(vi->v));
-    }
+    if (LLVMIsACallInst(vi->v))
+        return vi->op.kind != DK_NONE && vi->op.kind != DK_VERBATIM
+            && vi->op.kind != DK_CATCHTOK;
     return !LLVMIsAPHINode(vi->v) && !LLVMIsASelectInst(vi->v);
 }
 
@@ -1361,22 +1100,16 @@ static popinfo find_pops(LLVMValueRef in)
             pops_one(&pi, LLVMGetOperand(in, 0));
         break;
     case LLVMCall:
-        {   const char *name = called_fn_name(in);
-            if (strcmp(name, "i6.deref.store") == 0)
-                pops_one(&pi, LLVMGetOperand(in, 1));
-            else if (strcmp(name, "i6.stkpush") == 0) {
-                pops_one(&pi, LLVMGetOperand(in, 0));
-                pi.first_arg = 0;
-            }
-            else if (strcmp(name, "i6.sym") != 0
-                && strcmp(name, "i6.deref") != 0
-                && strcmp(name, "i6.stkpop") != 0
-                && !name_has_prefix(name, "i6.codebytes.")
-                && !name_has_prefix(name, "llvm.") && !is_verbatim(in)) {
-                pi.call = in;
-                pi.count = (int)LLVMGetNumArgOperands(in);
-                pi.first_arg = parse_opaque_name(name).n_src;
-            }
+        if (vi->op.kind == DK_DEREF_STORE)
+            pops_one(&pi, LLVMGetOperand(in, 1));
+        else if (vi->op.kind == DK_STKPUSH) {
+            pops_one(&pi, LLVMGetOperand(in, 0));
+            pi.first_arg = 0;
+        }
+        else if (vi->op.kind == DK_OPCODE) {
+            pi.call = in;
+            pi.count = (int)LLVMGetNumArgOperands(in);
+            pi.first_arg = vi->op.n_args;
         }
         break;
     default:
@@ -1550,9 +1283,7 @@ static void extend_over_throws(void)
 {
     int p, i, k;
     for (p = 0; p < n_vals; p++) {
-        const char *name = LLVMIsACallInst(vals[p].v)
-            ? called_fn_name(vals[p].v) : NULL;
-        if (!name || strcmp(name, "i6.catchflag") != 0) continue;
+        if (vals[p].op.kind != DK_CATCHFLAG) continue;
         for (i = 0; i < n_nodes; i++)
             for (k = 0; k < nodes[i].n_ranges; k++)
                 if (nodes[i].ranges[k].from <= vals[p].pos
@@ -1775,15 +1506,13 @@ static assembly_operand const_op(int32 v)
     return o;
 }
 
-/* The variable behind an i6.g<index> or i6.l<n> pointer, as an operand. */
+/* An Inform variable, as an operand. */
 static assembly_operand global_op(LLVMValueRef ptr)
 {
-    size_t len;
-    const char *name = LLVMGetValueName2(ptr, &len);
-    int idx = atoi(name + 4);
-    if (home_index(ptr))
-        return mkop(LOCALVAR_OT, home_index(ptr));
-    return mkop(GLOBALVAR_OT, MAX_LOCAL_VARIABLES + idx);
+    int index = 0;
+    if (llvm_dialect_variable(ptr, &index) == DV_LOCAL)
+        return mkop(LOCALVAR_OT, index);
+    return mkop(GLOBALVAR_OT, MAX_LOCAL_VARIABLES + index);
 }
 
 /* Where a value lives. */
@@ -1802,6 +1531,7 @@ static int same_place(assembly_operand a, assembly_operand b)
 static assembly_operand resolve(LLVMValueRef v)
 {
     valinfo *vi;
+    int32 marker, value, symindex;
     int pi;
 
     if (LLVMIsAConstantInt(v)) {
@@ -1814,10 +1544,7 @@ static assembly_operand resolve(LLVMValueRef v)
         return const_op(0);
     if (LLVMIsAGlobalVariable(v))
         return global_op(v);
-    if (is_sym_call(v)) {
-        int32 marker   = const_int_value(LLVMGetOperand(v, 0));
-        int32 value    = const_int_value(LLVMGetOperand(v, 1));
-        int32 symindex = const_int_value(LLVMGetOperand(v, 2));
+    if (llvm_dialect_symbol(v, &marker, &value, &symindex)) {
         assembly_operand o;
         /* An internal-routine address (IROUTINE_MV) is deferred through the
            routine symbol's own value rather than baked here, so end-of-pass
@@ -2258,14 +1985,15 @@ static void emit_udiv_urem(LLVMValueRef in, valinfo *vi)
     }
 }
 
-/* DEREFERENCE_OT operand from an i6.deref address argument. */
+/* DEREFERENCE_OT operand from the address argument of a DK_DEREF. */
 static assembly_operand deref_op(LLVMValueRef addr)
 {
     assembly_operand o;
-    if (is_sym_call(addr)) {
-        o = mkop(DEREFERENCE_OT, const_int_value(LLVMGetOperand(addr, 1)));
-        o.marker = const_int_value(LLVMGetOperand(addr, 0));
-        o.symindex = const_int_value(LLVMGetOperand(addr, 2));
+    int32 marker, value, symindex;
+    if (llvm_dialect_symbol(addr, &marker, &value, &symindex)) {
+        o = mkop(DEREFERENCE_OT, value);
+        o.marker = marker;
+        o.symindex = symindex;
         return o;
     }
     if (LLVMIsUndef(addr) || LLVMIsPoison(addr))
@@ -2333,52 +2061,66 @@ static void emit_abs(LLVMValueRef in, valinfo *vi)
     gen_label(done);
 }
 
-/* Reconstruct an opaque i6.<opcode>[.s|.br] call as the original Glulx
-   instruction, pushing any stack-passed arguments first. A ".br" call
-   is a branch opcode materialized as its taken/not-taken 0/1 answer:
-   the opcode branches over the value construction. */
-static void emit_opaque_call(LLVMValueRef in, valinfo *vi, const char *name)
+/* After an instruction which branches to taken: make the value of the call,
+   which is whether it did. */
+static void emit_taken_flag(valinfo *vi, int taken)
 {
-    opaque o = parse_opaque_name(name);
-    int nargs = (int)LLVMGetNumArgOperands(in), n_src = o.n_src, i;
-    assembly_operand ops[8];
+    if (has_place(vi)) {
+        int done = lower_alloc_label();
+        gen_copy(const_op(0), place_op(vi));
+        gen_jump(done);
+        gen_label(taken);
+        gen_copy(const_op(1), place_op(vi));
+        gen_label(done);
+    }
+    else
+        gen_label(taken);   /* both outcomes converge at once */
+}
 
-    /* Stack args: listed in runtime pop order (arg n_src is the top of
-       the stack), so push them in reverse to rebuild it, except those
+/* Make the Glulx instruction which a DK_OPCODE or DK_VERBATIM call stands
+   for: each operand as its role says. */
+static void emit_opcode_call(LLVMValueRef in, valinfo *vi)
+{
+    const dialect_op *d = &vi->op;
+    int nargs = (int)LLVMGetNumArgOperands(in);
+    int count = (int)strlen(d->roles), arg = 0, taken = -1, i;
+    assembly_operand ops[DIALECT_MAX_OPERANDS];
+
+    /* Stack args: listed in runtime pop order (the first of them is the top
+       of the stack), so push them in reverse to rebuild it, except those
        which are there already. */
-    for (i = nargs - 1; i >= n_src; i--)
-        gen_copy(resolve(LLVMGetOperand(in, i)), stack_op());
+    for (i = nargs - 1; i >= d->n_args; i--)
+        gen_copy(resolve(LLVMGetOperand(in, (unsigned)i)), stack_op());
 
-    for (i = 0; i < n_src; i++)
-        ops[i] = resolve(LLVMGetOperand(in, i));
-    if (o.is_ss2) {
-        /* Both stores push: first store below, second on top. */
-        ops[n_src] = stack_op();
-        ops[n_src + 1] = stack_op();
-        genop(o.opnum, o.n_operands, ops);
-        return;
-    }
-    if (o.is_branch) {
-        int taken = lower_alloc_label();
-        ops[n_src] = branch_op(taken);
-        genop(o.opnum, o.n_operands, ops);
-        if (has_place(vi)) {
-            int done = lower_alloc_label();
-            gen_copy(const_op(0), place_op(vi));
-            gen_jump(done);
-            gen_label(taken);
-            gen_copy(const_op(1), place_op(vi));
-            gen_label(done);
+    for (i = 0; i < count; i++)
+        switch (d->roles[i]) {
+        case 'v':
+            ops[i] = resolve(LLVMGetOperand(in, (unsigned)arg++));
+            break;
+        case 'g':
+            ops[i] = global_op(LLVMGetOperand(in, (unsigned)arg++));
+            break;
+        case 'p':
+            ops[i] = stack_op();
+            break;
+        case 'r':
+            ops[i] = has_place(vi) ? place_op(vi)
+                : mkop(ZEROCONSTANT_OT, 0);     /* discard */
+            break;
+        case 'b':
+            taken = lower_alloc_label();
+            ops[i] = branch_op(taken);
+            break;
+        default:
+            lfail("operand role unknown to the lowerer");
+            return;
         }
-        else
-            gen_label(taken);   /* both outcomes converge at once */
-        return;
-    }
-    if (o.flags & OPFLAG_STORE)
-        ops[n_src] = (has_place(vi))
-            ? place_op(vi)
-            : mkop(ZEROCONSTANT_OT, 0);   /* discard */
-    genop(o.opnum, o.n_operands, ops);
+    if (d->opnum < 0)
+        genop_custom(count, ops, d->code, d->flags);
+    else
+        genop(d->opnum, count, ops);
+    if (taken >= 0)
+        emit_taken_flag(vi, taken);
 }
 
 static void emit_instruction(LLVMValueRef in)
@@ -2458,8 +2200,58 @@ static void emit_instruction(LLVMValueRef in)
 
     case LLVMCall:
         {   const char *name = called_fn_name(in);
-            if (strcmp(name, "i6.sym") == 0)
+            switch (vi->op.kind) {
+            case DK_NONE:
+                break;                  /* an intrinsic: see below */
+            case DK_SYM:
                 return;
+            case DK_DEREF:
+                gen_copy(deref_op(LLVMGetOperand(in, 0)),
+                    place_op(vi));
+                return;
+            case DK_DEREF_STORE:
+                gen_copy(resolve(LLVMGetOperand(in, 1)),
+                    deref_op(LLVMGetOperand(in, 0)));
+                return;
+            case DK_STKPUSH:
+                gen_copy(resolve(LLVMGetOperand(in, 0)), stack_op());
+                return;
+            case DK_STKPOP:
+                gen_copy(stack_op(), (has_place(vi))
+                    ? place_op(vi) : zero_operand);
+                return;
+            case DK_CODEBYTES:
+                {   llvm_lowered_event *event =
+                        lowered_append(LLVM_LOWER_EVENT_BYTES);
+                    event->bytes_index = vi->op.index;
+                    n_emitted++;
+                    last_emit_noreturn = FALSE;
+                }
+                return;
+            case DK_CATCHTOK:
+                return;  /* the paired flag emits the catch */
+            case DK_CATCHFLAG:
+                /* catch <token slot> ?taken, then build the 0/1 taken
+                   flag; the throw-resume path falls through the catch
+                   with the token slot rewritten to the thrown value. */
+                {   assembly_operand ops[2];
+                    valinfo *tok = underlying(LLVMGetOperand(in, 0));
+                    int taken = lower_alloc_label();
+                    if (!tok || tok->kind != VK_SLOT) {
+                        lfail("unvalidated catch token");
+                        return;
+                    }
+                    ops[0] = slot_op(tok->slot);
+                    ops[1] = branch_op(taken);
+                    genop(catch_gc, 2, ops);
+                    emit_taken_flag(vi, taken);
+                }
+                return;
+            case DK_OPCODE:
+            case DK_VERBATIM:
+                emit_opcode_call(in, vi);
+                return;
+            }
             if (name_has_prefix(name, "llvm.assume")
                 || name_has_prefix(name, "llvm.lifetime")
                 || name_has_prefix(name, "llvm.dbg")
@@ -2474,117 +2266,7 @@ static void emit_instruction(LLVMValueRef in)
                 emit_fsh(in, vi, name_has_prefix(name, "llvm.fshl."));
                 return;
             }
-            if (name_has_prefix(name, "llvm.")) {
-                emit_minmax(in, vi, name);
-                return;
-            }
-            if (strcmp(name, "i6.deref") == 0) {
-                gen_copy(deref_op(LLVMGetOperand(in, 0)),
-                    place_op(vi));
-                return;
-            }
-            if (strcmp(name, "i6.deref.store") == 0) {
-                gen_copy(resolve(LLVMGetOperand(in, 1)),
-                    deref_op(LLVMGetOperand(in, 0)));
-                return;
-            }
-            if (strcmp(name, "i6.stkpush") == 0) {
-                gen_copy(resolve(LLVMGetOperand(in, 0)), stack_op());
-                return;
-            }
-            if (strcmp(name, "i6.stkpop") == 0) {
-                gen_copy(stack_op(), (has_place(vi))
-                    ? place_op(vi) : zero_operand);
-                return;
-            }
-            {   int32 vopnum, vcode;
-                int vflags, vbr;
-                char vforms[10];
-                if (parse_verbatim_name(name, &vopnum, &vcode, &vflags,
-                    vforms, &vbr)) {
-                    assembly_operand ops[9];
-                    int count, argi = 0, j;
-                    count = (int)strlen(vforms) + (vbr ? 1 : 0);
-                    for (j = 0; vforms[j]; j++) {
-                        switch (vforms[j]) {
-                        case 'v':
-                            ops[j] = resolve(LLVMGetOperand(in, argi++));
-                            break;
-                        case 'g':
-                            ops[j] = global_op(LLVMGetOperand(in, argi++));
-                            break;
-                        case 'p':
-                            ops[j] = stack_op();
-                            break;
-                        case 'r':
-                            ops[j] = (has_place(vi))
-                                ? place_op(vi)
-                                : mkop(ZEROCONSTANT_OT, 0);
-                            break;
-                        }
-                    }
-                    if (vbr) {
-                        int taken = lower_alloc_label();
-                        ops[count - 1] = branch_op(taken);
-                        if (vopnum == -1)
-                            genop_custom(count, ops, vcode, vflags);
-                        else
-                            genop(vopnum, count, ops);
-                        if (has_place(vi)) {
-                            int done = lower_alloc_label();
-                            gen_copy(const_op(0), place_op(vi));
-                            gen_jump(done);
-                            gen_label(taken);
-                            gen_copy(const_op(1), place_op(vi));
-                            gen_label(done);
-                        }
-                        else
-                            gen_label(taken);
-                    }
-                    else if (vopnum == -1)
-                        genop_custom(count, ops, vcode, vflags);
-                    else
-                        genop(vopnum, count, ops);
-                    return;
-                }
-            }
-            if (name_has_prefix(name, "i6.codebytes.")) {
-                llvm_lowered_event *event =
-                    lowered_append(LLVM_LOWER_EVENT_BYTES);
-                event->bytes_index = atoi(name + 13);
-                n_emitted++;
-                last_emit_noreturn = FALSE;
-                return;
-            }
-            if (strcmp(name, "i6.catchtok") == 0)
-                return;  /* the paired i6.catchflag emits the catch */
-            if (strcmp(name, "i6.catchflag") == 0) {
-                /* catch <token slot> ?taken, then build the 0/1 taken
-                   flag; the throw-resume path falls through the catch
-                   with the token slot rewritten to the thrown value. */
-                assembly_operand ops[2];
-                valinfo *tok = underlying(LLVMGetOperand(in, 0));
-                int taken = lower_alloc_label();
-                if (!tok || tok->kind != VK_SLOT) {
-                    lfail("unvalidated catch token");
-                    return;
-                }
-                ops[0] = slot_op(tok->slot);
-                ops[1] = branch_op(taken);
-                genop(catch_gc, 2, ops);
-                if (has_place(vi)) {
-                    int done = lower_alloc_label();
-                    gen_copy(const_op(0), place_op(vi));
-                    gen_jump(done);
-                    gen_label(taken);
-                    gen_copy(const_op(1), place_op(vi));
-                    gen_label(done);
-                }
-                else
-                    gen_label(taken);
-                return;
-            }
-            emit_opaque_call(in, vi, name);
+            emit_minmax(in, vi, name);
         }
         return;
 

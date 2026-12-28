@@ -12,8 +12,9 @@
 /*     - any other call is marked with what the routine does to memory, so   */
 /*       that LLVM and the lowerer need not expect the worst of it.          */
 /*                                                                           */
-/*   A call remains an opaque "i6.callf..." all the time. Only where the     */
-/*   routine is to be put in does it become a real LLVM call, for a moment.  */
+/*   A call remains an opaque one of the dialect all the time. Only where    */
+/*   the routine is to be put in does it become a real LLVM call, for a      */
+/*   moment.                                                                 */
 /* ------------------------------------------------------------------------- */
 
 #include "header.h"
@@ -55,27 +56,15 @@ static unsigned inline_kind;
 /*   Which routine is called                                                 */
 /* ------------------------------------------------------------------------- */
 
-static const char *opaque_name(LLVMValueRef in)
-{
-    LLVMValueRef callee;
-    size_t len;
-    if (!LLVMIsACallInst(in)) return "";
-    callee = LLVMGetCalledValue(in);
-    return LLVMIsAFunction(callee) ? LLVMGetValueName2(callee, &len) : "";
-}
-
 /* The routine whose address this is, or -1. */
 static int routine_of_value(LLVMValueRef v)
 {
-    int marker, symbol;
-    if (strcmp(opaque_name(v), "i6.sym") != 0) return -1;
-    marker = (int)LLVMConstIntGetSExtValue(LLVMGetOperand(v, 0));
-    symbol = (int)LLVMConstIntGetSExtValue(LLVMGetOperand(v, 2));
+    int32 marker, value, symbol;
+    if (!llvm_dialect_symbol(v, &marker, &value, &symbol)) return -1;
     if (marker == VROUTINE_MV)
-        symbol = veneer_routine_symbol(
-            (int)LLVMConstIntGetSExtValue(LLVMGetOperand(v, 1)));
+        symbol = veneer_routine_symbol((int)value);
     else if (marker == SYMBOL_MV)
-        symbol = (int)LLVMConstIntGetSExtValue(LLVMGetOperand(v, 1));
+        symbol = value;
     else if (marker != IROUTINE_MV)
         return -1;
     if (symbol < 0 || symbol >= no_symbols
@@ -89,16 +78,23 @@ static int routine_of_value(LLVMValueRef v)
    arguments start at, or -1 if they are on the VM stack already. */
 static int called_routine(LLVMValueRef in, int *first_arg)
 {
-    const char *name = opaque_name(in);
+    dialect_op d;
     *first_arg = -1;
-    if (strncmp(name, "i6.callf", 8) == 0)
-        *first_arg = 1;
-    else if (strcmp(name, "i6.call.s") == 0
-        || strcmp(name, "i6.tailcall.s") == 0)
-        *first_arg = 2;
-    else if (strcmp(name, "i6.call") != 0 && strcmp(name, "i6.tailcall") != 0)
+    if (llvm_dialect_describe(in, &d) != DK_OPCODE || !d.calls
+        || LLVMGetNumArgOperands(in) < 1)
         return -1;
+    if (d.stack != DS_COUNTED)
+        *first_arg = 1;                 /* after the routine */
+    else if (d.more_on_stack)
+        *first_arg = d.n_args;          /* after the routine and the count */
     return routine_of_value(LLVMGetOperand(in, 0));
+}
+
+/* Does a tail call: returns from the routine it is in. */
+static int is_tail_call(LLVMValueRef in)
+{
+    dialect_op d;
+    return llvm_dialect_describe(in, &d) == DK_OPCODE && d.opnum == tailcall_gc;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -206,8 +202,7 @@ static void order_routines(void)
 static int touches_of_instruction(LLVMValueRef in, int group)
 {
     LLVMValueRef ptr = NULL;
-    const char *name;
-    size_t len;
+    dialect_op d;
     int c, first_arg, touch = 0;
 
     if (LLVMIsALoadInst(in)) {
@@ -219,12 +214,9 @@ static int touches_of_instruction(LLVMValueRef in, int group)
         touch = FX_WRITE;
     }
     if (ptr)
-        return LLVMIsAGlobalVariable(ptr)
-            && strncmp(LLVMGetValueName2(ptr, &len), "i6.l", 4) == 0
-            ? 0 : touch;
+        return llvm_dialect_variable(ptr, NULL) == DV_LOCAL ? 0 : touch;
     if (!LLVMIsACallInst(in)) return 0;
-    name = opaque_name(in);
-    if (strncmp(name, "llvm.", 5) == 0 || strncmp(name, "i6.stk", 6) == 0)
+    if (llvm_dialect_describe(in, &d) != DK_NONE && d.own_frame)
         return 0;
     c = called_routine(in, &first_arg);
     if (c >= 0 && routines[c].fn)
@@ -264,7 +256,7 @@ static int routine_size(LLVMValueRef fn)
                 size += (int)LLVMGetNumSuccessors(in);
                 break;
             case LLVMCall:
-                if (strcmp(opaque_name(in), "i6.sym") != 0) size++;
+                if (!llvm_dialect_symbol(in, NULL, NULL, NULL)) size++;
                 break;
             default:
                 size++;
@@ -287,14 +279,13 @@ static int is_inlinable(int r)
     for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
         for (in = LLVMGetFirstInstruction(bb); in;
              in = LLVMGetNextInstruction(in)) {
-            const char *name = opaque_name(in);
+            int32 marker;
             /* Not every system constant exists. That is an error at each place
                which uses it, so there must not be more of them. */
-            if (strcmp(name, "i6.sym") == 0
-                && LLVMConstIntGetSExtValue(LLVMGetOperand(in, 0)) == INCON_MV)
+            if (llvm_dialect_symbol(in, &marker, NULL, NULL)
+                && marker == INCON_MV)
                 return FALSE;
-            /* A tail call returns from the routine it is in. */
-            if (strncmp(name, "i6.tailcall", 11) == 0) return FALSE;
+            if (is_tail_call(in)) return FALSE;
             if (LLVMIsACallInst(in) && llvm_call_uses_stack(in)) return FALSE;
             c = called_routine(in, &first_arg);
             if (c >= 0 && routines[c].group == routines[r].group)
@@ -356,8 +347,7 @@ static int change_calls(int r)
                 || routines[c].group == routines[r].group)
                 continue;
             if (routines[c].can_inline && !routines[r].recursive
-                && first_arg >= 0
-                && strcmp(opaque_name(in), "i6.tailcall.s") != 0) {
+                && first_arg >= 0 && !is_tail_call(in)) {
                 make_real_call(in, routines[c].fn, first_arg);
                 inlines = TRUE;
             }
@@ -385,12 +375,17 @@ static void inline_calls(void)
    it is then better than the routine. */
 static void find_accelerated(void)
 {
-    LLVMValueRef fn = LLVMGetNamedFunction(module, "i6.accelfunc");
+    dialect_op d;
+    LLVMValueRef fn;
     LLVMUseRef use;
     int r;
-    if (!fn) return;
+    if (llvm_dialect_opcode(&d, accelfunc_gc, FALSE)) return;
+    fn = llvm_dialect_function(module, &d);
     for (use = LLVMGetFirstUse(fn); use; use = LLVMGetNextUse(use)) {
-        r = routine_of_value(LLVMGetOperand(LLVMGetUser(use), 1));
+        LLVMValueRef call = LLVMGetUser(use);
+        if (!LLVMIsACallInst(call) || LLVMGetNumArgOperands(call) < 2)
+            continue;
+        r = routine_of_value(LLVMGetOperand(call, 1));
         if (r >= 0) routines[r].accelerated = TRUE;
     }
 }

@@ -1030,12 +1030,55 @@ REFUSED = {
                         "computed deref address"),
     "Freeze": ("%r = freeze i32 %a\n  ret i32 %r", "unhandled IR instruction"),
     "PushNothing": ("call void @i6.stkpush()\n  ret i32 %a", "stkpush arg count"),
+    # What a name stands for, which the type of the function does not say.
+    "ComputedSymbol": ("%r = call i32 @i6.sym(i32 2, i32 %a, i32 -1)\n  ret i32 %r",
+                       "symbolic constant with computed parts"),
+    "UnknownSuffix": ("%r = call i32 @i6.aload.x(i32 %a, i32 %b)\n  ret i32 %r",
+                      "unknown opcode call"),
+    "ResultOfNothing": ("%r = call i32 @i6.astore(i32 %a, i32 0, i32 %b)\n  ret i32 %r",
+                        "dialect call with the wrong kind of result"),
+    "NoResult": ("call void @i6.aload(i32 %a, i32 %b)\n  ret i32 %a",
+                 "dialect call with the wrong kind of result"),
+    "MiscountedStack": ("%r = call i32 @i6.call.s(i32 %a, i32 2, i32 %b)\n  ret i32 %r",
+                        "stack argument count mismatch"),
+    "StackForNothing": ("%r = call i32 @i6.aload.s(i32 %a, i32 1, i32 %b)\n  ret i32 %r",
+                        "stack arguments for an opcode which counts none"),
+    "UnknownForm": ("call void @i6.raw.copys.vx(i32 %a)\n  ret i32 %a",
+                    "malformed verbatim operand forms"),
+    "ResultInTheMiddle": ("%r = call i32 @i6.raw.copys.rv(i32 %a)\n  ret i32 %r",
+                          "malformed verbatim operand forms"),
+    "TooFewForms": ("call void @i6.raw.copys.v(i32 %a)\n  ret i32 %a",
+                    "verbatim operand count mismatch"),
+    "FormsOfNothing": ("call void @i6.raw.nonsense.vv(i32 %a, i32 %b)\n  ret i32 %a",
+                       "unknown verbatim opcode"),
+    "UnmarkedBranch": ("%r = call i32 @i6.custom.34.2.v(i32 %a)\n  ret i32 %r",
+                       "branch opcode call"),
+    "CustomWithoutFlags": ("call void @i6.custom.34.v(i32 %a)\n  ret i32 %a",
+                           "malformed verbatim call"),
+    "ValueForVariable": ("call void @i6.raw.copys.vg(i32 %a, i32 %b)\n  ret i32 %a",
+                         "verbatim operand is not a global variable"),
+    "VariableWithoutNumber": ("%r = load i32, ptr @i6.gx\n  ret i32 %r",
+                              "unknown global variable"),
+    "VariableHalfNumber": ("%r = load i32, ptr @i6.g1x\n  ret i32 %r",
+                           "unknown global variable"),
+    "LocalOfNoArgument": ("%r = load i32, ptr @i6.l3\n  ret i32 %r", "unknown global variable"),
+    "CodeWithoutNumber": ("call void @i6.codebytes.x()\n  ret i32 %a",
+                          "malformed codebytes call"),
+    "TooFree": ("call void @i6.mzero(i32 4, i32 %a)\n  ret i32 %a",
+                "dialect function declared with too few effects"),
 }
+
+# What a function is declared to do to memory, if not anything. That of the
+# last is wrong: it is there to be refused.
+DECLARED = {"i6.aload": " memory(read)", "i6.mzero": " memory(read)"}
 
 
 def write_ir(path, routines):
     """routines: (name, parameters, body). Declares whatever they call."""
     text, declared = ["@g = external global i32", "@h = external global i32"], set()
+    for variable in sorted({v for _, _, body in routines
+                            for v in re.findall(r"ptr @(i6\.[\w.]+)", body)}):
+        text.append(f"@{variable} = external global i32")
     for name, parameters, body in routines:
         # The IR may have its own value called like one of the Inform locals.
         own = set(re.findall(r"^ *%(\w+) =", body, re.M))
@@ -1049,7 +1092,7 @@ def write_ir(path, routines):
     names = [callee for callee, _, _ in declared]
     for callee, result, types in sorted(declared):
         variadic = names.count(callee) > 1
-        effects = " memory(read)" if callee.startswith("i6.aload") else ""
+        effects = DECLARED.get(callee, "")
         if not variadic:
             text.append(f"declare {result} @{callee}({types}){effects}")
         elif f"@{callee}(...)" not in "".join(text):

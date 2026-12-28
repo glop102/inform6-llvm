@@ -2032,6 +2032,7 @@ extern const char *glulx_opcode_name(int32 internal_number);
 extern int   glulx_opcode_flags(int32 internal_number);
 extern int   glulx_opcode_operand_count(int32 internal_number);
 extern int32 glulx_opcode_code(int32 internal_number);
+extern int32 glulx_opcode_count(void);
 extern char *llvm_current_routine_name(void);
 /* Deferred lowering: at routine end the finished direct IR is retained
    (returning a handle >= 0, or -1 if there is no direct IR to retain);

@@ -24,7 +24,8 @@ $(BUILDDIR)/%.o: $(SRCDIR)/%.c $(SRCDIR)/header.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # Only the LLVM modules need the LLVM headers.
-$(BUILDDIR)/llvm_codegen.o $(BUILDDIR)/llvm_calls.o $(BUILDDIR)/llvm_lower.o: \
+$(BUILDDIR)/llvm_codegen.o $(BUILDDIR)/llvm_dialect.o $(BUILDDIR)/llvm_calls.o \
+    $(BUILDDIR)/llvm_lower.o: \
     $(BUILDDIR)/llvm_%.o: $(SRCDIR)/llvm_%.c $(SRCDIR)/header.h $(SRCDIR)/llvm_codegen.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) $(LLVM_CFLAGS) -c -o $@ $<
 

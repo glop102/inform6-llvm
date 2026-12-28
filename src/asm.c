@@ -847,6 +847,9 @@ extern int glulx_opcode_operand_count(int32 internal_number)
 extern int32 glulx_opcode_code(int32 internal_number)
 {   return internal_number_to_opcode(internal_number).code;
 }
+extern int32 glulx_opcode_count(void)
+{   return (int32)(sizeof(opcodes_table_g)/sizeof(opcodeg));
+}
 extern char *llvm_current_routine_name(void)
 {   return current_routine_name.data;
 }
@@ -1089,7 +1092,7 @@ extern int llvm_commit_lowered_routine(const llvm_lowered_routine *routine)
     return TRUE;
 }
 
-/* Reverse lookup for the opaque-call naming scheme (@i6.<opcode name>). */
+/* The opcode of this name, for llvm_dialect.c. */
 extern int32 glulx_opcode_by_name(const char *name)
 {   int32 i;
     int32 count = (int32)(sizeof(opcodes_table_g)/sizeof(opcodeg));

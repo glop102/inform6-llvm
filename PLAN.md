@@ -32,7 +32,7 @@ Applies to every item below.
 - Neither existing static diagnostic is a target cost: `input=` is the
   pre-optimization IR instruction count (a measure of the builder's
   verbosity), and `emitted=` counts buffered lowerer events, not final
-  encoded opcodes. See item 3.
+  encoded opcodes. See item 2.
 
 ## Invariants any change must preserve
 
@@ -47,15 +47,16 @@ Applies to every item below.
 5. Backpatchable values remain symbolic until final layout, and branch targets
    remain symbolic until the encoder's transfer pass.
 6. Opaque effect attributes conservatively include faults and callbacks. An
-   operation which touches memory is listed in `stories/memory-effects.py`, and
-   giving one a freer rule needs a test there or in `stories/vm-state.inf` which
+   opcode without a rule in `src/llvm_dialect.c` may do anything. An operation
+   which touches memory is listed in `stories/memory-effects.py`, and giving
+   one a freer rule needs a test there or in `stories/vm-state.inf` which
    fails if the rule is too free.
 7. Symbolic VM-stack values do not cross control-flow boundaries. Neither do
    values which the lowerer passes on the VM stack: they are pushed once and
    popped once in one block. An operation which does anything to the stack but
-   take the arguments listed for it has to be marked in `src/llvm_lower.c`
-   (`llvm_call_uses_stack`, which inlining goes by as well), with a shape for
-   it in `tests/lowerer.py`.
+   take the arguments listed for it has to be marked so by its rule in
+   `src/llvm_dialect.c` (which inlining goes by as well), with a shape for it
+   in `tests/lowerer.py`.
 8. All optimized shapes are accepted or rejected before output replacement;
    lowering commits a complete validated product or nothing.
 9. Phi edge copies implement parallel assignment.
@@ -66,50 +67,18 @@ Applies to every item below.
     miscompile class here, not a theoretical one.
 12. The encoder in `src/asm.c` remains the sole owner of physical Glulx
     encoding and backpatching.
-13. **Diagnostics match upstream.** Glulx expressions report through
+13. **Only `src/llvm_dialect.c` reads or writes a name of the dialect.** The
+    other modules build calls from its descriptions and read the operands of
+    a call only once `llvm_dialect_check` has passed it. A new form of call
+    needs a case which that check refuses, in `tests/lowerer.py`.
+14. **Diagnostics match upstream.** Glulx expressions report through
     `diagnose_code_from` (`src/expressc.c`), not through code generation, and
     unreachable-code warnings through `asm_parser_warn_unreachable`
     (`src/asm.c`). Verify changes by diffing compiler messages against upstream.
 
 ---
 
-## 1. A verified LLVM dialect
-
-The optimizer consumes a private dialect (`i6.g<n>` globals, `i6.sym`, opaque
-`i6.<opcode>` calls with `.s`/`.br`/`.ss2` protocol suffixes, `i6.custom.*` and
-`i6.raw.*` verbatims, `i6.deref`, `i6.stkpush`/`i6.stkpop`, `i6.catchtok`/
-`i6.catchflag`, `i6.codebytes.<n>`). Its ABI is currently spread across producer
-names, lowerer string parsers, opcode metadata accessors, flag constants,
-effect lists, and emission switches in three modules. LLVM's type checker can
-verify argument types but not the meaning of a form character or a store role.
-
-Known unvalidated consumer assumptions to close:
-
-- `i6.sym` is skipped during classification, but resolution unconditionally
-  reads three constant integer operands.
-- Variable names are accepted by `i6.g` or `i6.l` prefix and decoded with unchecked `atoi`.
-- Verbatim form characters are counted selectively in Phase A while Phase B's
-  switch has no invalid-character case.
-- `src/llvm_calls.c` reads the operands of `i6.sym` and `i6.accelfunc` as
-  constants without checking, and tells calls apart by name prefix.
-
-Direction:
-
-- Define one opcode/dialect descriptor schema: helper identity, operand roles,
-  result shape, branch/store behavior, stack protocol, conservative effects.
-- Share one parser/validator for any unavoidable name encoding.
-- Validate every helper's exact signature and semantic operands before
-  optimization and again before lowering, so version drift fails before output
-  mutation.
-- Derive ordinary opaque construction and reconstruction from the shared
-  descriptor; keep exceptional semantic expansions explicit.
-- This subsumes the duplicated opcode semantics problem: opcode arity and
-  flags come from assembler tables while memory effects and native IR
-  translations live in separate lists and switches, so adding an opcode can
-  assemble correctly while being misgraded for LLVM, rejected by the lowerer,
-  or reconstructed with the wrong protocol.
-
-## 2. A definedness policy for poison and undef
+## 1. A definedness policy for poison and undef
 
 The builder correctly avoids native LLVM operations where Glulx-defined
 behavior would be LLVM UB (division, oversized shifts). That policy is sound
@@ -126,7 +95,7 @@ another routine.
 - `freeze` is legalized according to that policy rather than assumed free in
   all contexts.
 
-## 3. Pre/post target-cost measurement
+## 2. Pre/post target-cost measurement
 
 No cost model can be built on lowerer event counts. The encoder can
 delete an unconditional jump and change branch widths after the fact; opaque
@@ -194,7 +163,7 @@ Profile-weighted acceptance is a separate, explicit policy.
 Also track compiler peak RSS and compile time on the largest corpus game as
 first-class benchmark outputs — all IR lives to end of pass.
 
-## 4. Better target shapes
+## 3. Better target shapes
 
 Rank by measuring executed instructions of each kind, not by reading listings.
 
@@ -219,9 +188,9 @@ Rank by measuring executed instructions of each kind, not by reading listings.
 Policy: generic algebraic and CFG optimization belongs in LLVM or in
 legalization. Where values live, copies, and block layout depend on the target
 and belong in the lowerer. Branch frequency is unknown, so weigh
-paths by nothing but loop nesting, or use the cost model from item 3.
+paths by nothing but loop nesting, or use the cost model from item 2.
 
-## 5. What still makes a call a barrier
+## 4. What still makes a call a barrier
 
 A call is marked with the effects of everything below it (`src/llvm_calls.c`),
 so one operation without a rule makes every routine above it opaque. GVN and
@@ -252,7 +221,7 @@ The same grading within a routine: pure covers float math; readonly covers
 `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers the RNG;
 everything else is a full barrier, stack ops and verbatims included.
 
-## 6. More from calls
+## 5. More from calls
 
 `src/llvm_calls.c` puts small routines in place of calls to them, and marks other
 calls with their effects.
@@ -272,12 +241,12 @@ What it does not do yet:
 - **Pass on constant arguments** when all calls to a routine give the same.
 - **Routines which call themselves** get nothing put into them. That could be
   allowed where the frame does not get larger, which only the lowerer can tell.
-- **Use a cost model** (item 3) rather than a limit on the number of instructions:
+- **Use a cost model** (item 2) rather than a limit on the number of instructions:
   call and frame savings against code growth and slot pressure. The present
   count takes a loop for as small as its body.
 - **Which globals a routine touches**, not just that it touches memory. Do not
   start here, for three reasons. It changes nothing for a routine which is
-  opaque for one of the reasons in item 5, so it comes after them. No attribute
+  opaque for one of the reasons in item 4, so it comes after them. No attribute
   of a call can name globals: LLVM works this out only for real calls to
   routines it can see (its `globals-aa` analysis, over the module), so resolved
   calls would have to stay real ones through optimization and be lowered as
@@ -289,7 +258,7 @@ What it does not do yet:
 A routine which the interpreter may be told to do itself (`@accelfunc`) must stay
 a call. So must one with arguments on the VM stack, or which uses its own frame.
 
-## 7. A frontend semantic boundary
+## 6. A frontend semantic boundary
 
 Long-term, and the reason several items above are expensive. The streaming
 parser is not itself a defect and rewriting the frontend into an AST compiler
@@ -315,7 +284,7 @@ whole-routine AST:
 - Expression-tree consumption is explicit in the API.
 - LLVM generation consumes those decisions without driving the parser.
 
-## 8. Corpus and benchmark expansion
+## 7. Corpus and benchmark expansion
 
 New benchmarks belong in the `if6-bench` repository.
 
@@ -356,13 +325,13 @@ coverage, story size, static instructions, and dynamic instructions.
 **Consider typed memory and fuller Glk modeling only after** corpus validation
 shows the additional optimization scope is worthwhile.
 
-## 9. Infrastructure and smaller items
+## 8. Infrastructure and smaller items
 
 - **Linux CI** which builds the compiler and runs all the tests.
 - **An LLVM version matrix.** The pass pipeline is a version-sensitive textual
   string, memory effects use private numeric masks which hold for LLVM 20 and later
-  only (`src/llvm_codegen.h` refuses anything older), and attribute-kind
-  lookup is unchecked. A pass-name or optimized-shape change
+  only (`src/llvm_codegen.h` refuses anything older). A pass-name or
+  optimized-shape change
   causes a compile failure. Retain exact LLVM
   error messages instead of consuming them as generic failures.
 - **Measure global-pointer legalization independently.** `unmerge_pointer_selects`

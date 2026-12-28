@@ -79,7 +79,7 @@ enum direct_state_e {
    Stack-argument (Glulx C0) routines instead run in real-stack mode:
    their VM stack holds a dynamic number of caller arguments at entry,
    which no compile-time model can count, so every sp operand becomes a
-   real, ordered i6.stkpush/i6.stkpop and the explicit stack opcodes
+   real, ordered push or pop (DK_STKPUSH, DK_STKPOP) and the explicit stack opcodes
    (@stkcopy and friends, calls with computed argument counts) emit
    verbatim. The opaque stack operations carry full side effects, so
    optimization preserves their order exactly as upstream executed it. */
@@ -119,8 +119,8 @@ static routine_unit direct_ru;
 static routine_unit *retained_units;
 static int retained_unit_count, retained_unit_cap;
 
-static LLVMValueRef direct_opaque_call_ex(const char *name,
-    LLVMValueRef *args, int count, int void_return);
+static LLVMValueRef direct_helper_call(dialect_kind kind, LLVMValueRef *args,
+    int count);
 
 static int direct_symstack_spill(void);
 
@@ -219,12 +219,12 @@ static int direct_stack_escalate(void)
 static LLVMValueRef direct_sympop(void)
 {
     if (direct_ru.stack_entry)
-        return direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
+        return direct_helper_call(DK_STKPOP, NULL, 0);
     if (direct_ru.symstack_depth > 0)
         return direct_ru.symstack[--direct_ru.symstack_depth];
     if (direct_ru.spilled > 0) {
         direct_ru.spilled--;
-        return direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
+        return direct_helper_call(DK_STKPOP, NULL, 0);
     }
     /* Popping past everything this routine pushed: upstream emits the
        pop and lets the runtime stack answer, so run the rest of the
@@ -233,13 +233,13 @@ static LLVMValueRef direct_sympop(void)
         llvm_direct_reject("sp read with empty symbolic stack");
         return NULL;
     }
-    return direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
+    return direct_helper_call(DK_STKPOP, NULL, 0);
 }
 
 static void direct_sympush(LLVMValueRef v)
 {
     if (direct_ru.stack_entry) {
-        (void)direct_opaque_call_ex("i6.stkpush", &v, 1, TRUE);
+        (void)direct_helper_call(DK_STKPUSH, &v, 1);
         return;
     }
     if (direct_ru.symstack_depth >= direct_ru.symstack_cap) {
@@ -267,168 +267,10 @@ static int direct_symstack_spill(void)
         return FALSE;
     }
     for (i = 0; i < direct_ru.symstack_depth; i++)
-        (void)direct_opaque_call_ex("i6.stkpush",
-            &direct_ru.symstack[i], 1, TRUE);
+        (void)direct_helper_call(DK_STKPUSH, &direct_ru.symstack[i], 1);
     direct_ru.spilled += direct_ru.symstack_depth;
     direct_ru.symstack_depth = 0;
     return TRUE;
-}
-
-/* ------------------------------------------------------------------------- */
-/*   Helpers for names, declarations, and operand access                     */
-/* ------------------------------------------------------------------------- */
-
-/* The symbolic-constant function: an operand whose value will be fixed up
-   by the backpatcher (a routine address, string address, etc.) must survive
-   optimization as an opaque token, not fold as an integer.
-
-   It behaves like a pure function of its arguments — no memory effects, no
-   unwinding, always returns — and is marked as such so that identical
-   symbolic constants can merge, dead ones can vanish, and the calls never
-   act as optimization barriers. The *values* still can't fold, which is
-   the point. */
-static void add_fn_attr(LLVMValueRef f, const char *name, uint64_t val)
-{
-    unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-    LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
-        LLVMCreateEnumAttribute(llctx, kind, val));
-}
-
-/* The "memory" attribute has a Ref (1) and a Mod (2) bit for each of four
-   kinds of memory. The second kind is what the program cannot get at, which
-   here means state of the VM outside its memory map: the RNG. Only writing
-   there counts, as there is nothing to read but what such a write left. */
-#define MEMATTR_READS         0x55u
-#define MEMATTR_WRITES        0xAAu
-#define MEMATTR_INACCESSIBLE  0x0Cu
-
-static uint64_t memory_bits(int effects)
-{
-    uint64_t bits = 0;
-    if (effects & FX_READ)  bits |= MEMATTR_READS;
-    if (effects & FX_WRITE) bits |= MEMATTR_WRITES;
-    bits &= ~(uint64_t)MEMATTR_INACCESSIBLE;
-    if (effects & FX_RNG)   bits |= MEMATTR_INACCESSIBLE;
-    return bits;
-}
-
-static unsigned memory_kind(void)
-{
-    static unsigned kind;
-    if (!kind) kind = LLVMGetEnumAttributeKindForName("memory", 6);
-    return kind;
-}
-
-extern int llvm_call_effects(LLVMValueRef call)
-{
-    LLVMValueRef callee = LLVMGetCalledValue(call);
-    LLVMAttributeRef attr;
-    uint64_t bits;
-    size_t len;
-    int effects = 0;
-
-    if (LLVMIsAFunction(callee)
-        && strncmp(LLVMGetValueName2(callee, &len), "llvm.", 5) == 0)
-        return 0;
-    attr = LLVMGetCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex,
-        memory_kind());
-    if (!attr && LLVMIsAFunction(callee))
-        attr = LLVMGetEnumAttributeAtIndex(callee, LLVMAttributeFunctionIndex,
-            memory_kind());
-    if (!attr) return FX_ALL;
-    bits = LLVMGetEnumAttributeValue(attr);
-    if (bits & MEMATTR_INACCESSIBLE & MEMATTR_WRITES) effects |= FX_RNG;
-    bits &= ~(uint64_t)MEMATTR_INACCESSIBLE;
-    if (bits & MEMATTR_READS)  effects |= FX_READ;
-    if (bits & MEMATTR_WRITES) effects |= FX_WRITE;
-    return effects;
-}
-
-extern void llvm_set_call_effects(LLVMValueRef call, int effects)
-{
-    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
-        LLVMCreateEnumAttribute(llctx, memory_kind(), memory_bits(effects)));
-}
-
-static void mark_fn_as_constant(LLVMValueRef f)
-{
-    add_fn_attr(f, "memory", memory_bits(0));
-    add_fn_attr(f, "nounwind", 0);
-    add_fn_attr(f, "willreturn", 0);
-    add_fn_attr(f, "speculatable", 0);
-}
-
-/* A function that reads memory but never writes it. Do not mark these calls
-   nounwind or willreturn: invalid addresses produce observable VM faults, and
-   searches over malformed data may not terminate. */
-static void mark_fn_as_readonly(LLVMValueRef f)
-{
-    add_fn_attr(f, "memory", memory_bits(FX_READ));
-}
-
-/* Touches VM state outside the memory map (the RNG): calls stay ordered
-   with respect to each other and never merge, but loads and stores of
-   RAM and globals move freely across them. */
-static void mark_fn_as_inaccessible_rw(LLVMValueRef f)
-{
-    add_fn_attr(f, "memory", memory_bits(FX_RNG));
-    add_fn_attr(f, "nounwind", 0);
-    add_fn_attr(f, "willreturn", 0);
-}
-
-/* ------------------------------------------------------------------------- */
-/*   Opcode memory behavior                                                  */
-/*                                                                           */
-/*   Glulx opcodes that never write RAM, globals, or locals and never call   */
-/*   back into VM code; their opaque declarations carry the matching         */
-/*   memory attributes. Stream opcodes are deliberately absent: under        */
-/*   @setiosys 1 ("filter") every one of them invokes an arbitrary           */
-/*   routine per character.                                                  */
-/* ------------------------------------------------------------------------- */
-
-/* Pure functions of their operands (Glulx float math is deterministic
-   and cannot fault). */
-static const char *const pure_opcodes[] = {
-    "numtof", "ftonumz", "ftonumn", "ceil", "floor",
-    "fadd", "fsub", "fmul", "fdiv",
-    "sqrt", "exp", "log", "pow",
-    "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-    "dtonumz", "dtonumn", "dtof",
-    NULL
-};
-
-/* Read RAM (or query fixed VM state) without writing anything. */
-static const char *const readonly_opcodes[] = {
-    "aload", "aloads", "aloadb", "aloadbit",
-    "linearsearch", "binarysearch", "linkedsearch",
-    "gestalt",
-    NULL
-};
-
-/* Touch only state outside the memory map (the RNG). */
-static const char *const inaccessible_opcodes[] = {
-    "random", "setrandom",
-    NULL
-};
-
-static int name_in_list(const char *name, const char *const *list)
-{
-    int i;
-    for (i = 0; list[i]; i++)
-        if (strcmp(name, list[i]) == 0) return TRUE;
-    return FALSE;
-}
-
-static void mark_opaque_fn_attrs(LLVMValueRef f, const char *opname)
-{
-    if (strcmp(opname, "deref") == 0)
-        mark_fn_as_readonly(f);
-    else if (name_in_list(opname, pure_opcodes))
-        mark_fn_as_constant(f);
-    else if (name_in_list(opname, readonly_opcodes))
-        mark_fn_as_readonly(f);
-    else if (name_in_list(opname, inaccessible_opcodes))
-        mark_fn_as_inaccessible_rw(f);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -442,7 +284,7 @@ static void mark_opaque_fn_attrs(LLVMValueRef f, const char *opname)
    through a select or phi of global POINTERS (instcombine,
    jump-threading and simplifycfg all do it).  The lowerer's operand
    model has no indirect global access, so this rewrite de-pointerizes
-   them: every select/phi network whose leaves are all i6.g globals is
+   them: every select/phi network whose leaves are all Inform variables is
    mirrored by an i32 "tag" network carrying the leaf's index, loads
    become tag-driven select chains of direct loads, and stores write
    every candidate global with either the new value or its own current
@@ -489,10 +331,7 @@ static int unm_validate(LLVMValueRef p)
 {
     int idx, i, n;
     if (LLVMIsAGlobalVariable(p)) {
-        size_t len;
-        const char *name = LLVMGetValueName2(p, &len);
-        if (!name || (strncmp(name, "i6.g", 4) != 0
-                && strncmp(name, "i6.l", 4) != 0)) return FALSE;
+        if (llvm_dialect_variable(p, NULL) == DV_NONE) return FALSE;
         if (unm_global_index(p) < 0) {
             unm_grow(&unm_globals, &unm_global_cap, unm_global_count + 1);
             unm_globals[unm_global_count++] = p;
@@ -1146,7 +985,7 @@ static int widen_narrow_integers(LLVMValueRef f)
 
 /* Discard the routine being built (or just lowered): its function is
    deleted from the shared module. Routines never reference each other's
-   functions directly (calls are opaque i6.callf* operations), so a
+   functions directly (calls are opaque operations of the dialect), so a
    deletion is always safe. */
 static void direct_dispose_ir(void)
 {
@@ -1264,20 +1103,16 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
 /* @throw resumes at the matching @catch with the locals as they are at the
    throw, which may happen inside any call made in between. No CFG edge shows
    that, so in SSA form the resumed code would see the values from before the
-   catch. In a routine with a @catch, therefore, each local becomes an i6.l<n>
-   global: memory which every opaque call may read and write. The lowerer puts
+   catch. In a routine with a @catch, therefore, each local becomes a global
+   (DV_LOCAL): memory which every opaque call may read and write. The lowerer puts
    it in the slot of the argument, so that need not be stored first. */
 static void direct_home_locals(void)
 {
-    char name[32];
     int i;
     for (i = 1; i <= direct_ru.local_count; i++) {
         LLVMValueRef home, arg = LLVMGetParam(direct_ru.fn, (unsigned)(i-1));
         LLVMInstructionEraseFromParent(LLVMGetUser(LLVMGetFirstUse(arg)));
-        sprintf(name, "i6.l%d", i);
-        home = LLVMGetNamedGlobal(llmod, name);
-        if (!home)
-            home = LLVMAddGlobal(llmod, i32t, name);
+        home = llvm_dialect_variable_for(llmod, DV_LOCAL, i);
         LLVMReplaceAllUsesWith(direct_ru.locals[i], home);
         LLVMInstructionEraseFromParent(direct_ru.locals[i]);
         direct_ru.locals[i] = NULL;
@@ -1373,37 +1208,23 @@ extern int llvm_direct_can_generate(void)
 
 static LLVMValueRef direct_global_var(int32 index)
 {
-    char name[32];
-    LLVMValueRef g;
-    sprintf(name, "i6.g%d", (int)index);
-    g = LLVMGetNamedGlobal(llmod, name);
-    if (!g)
-        g = LLVMAddGlobal(llmod, i32t, name);
-    return g;
+    return llvm_dialect_variable_for(llmod, DV_GLOBAL, (int)index);
 }
 
+/* An operand whose value will be fixed up by the backpatcher (a routine
+   address, string address, etc.) must survive optimization as an opaque
+   token, not fold as an integer. */
 extern llvm_direct_value llvm_direct_constant(int32 value, int marker,
     int32 symindex)
 {
-    LLVMTypeRef params[3], ft;
-    LLVMValueRef f, args[3];
-    int is_new;
+    LLVMValueRef args[3];
     if (!direct_can_emit()) return NULL;
     if (!marker)
         return LLVMConstInt(i32t, (uint32_t)value, FALSE);
-
-    params[0] = i32t; params[1] = i32t; params[2] = i32t;
-    ft = LLVMFunctionType(i32t, params, 3, FALSE);
-    f = LLVMGetNamedFunction(llmod, "i6.sym");
-    is_new = (f == NULL);
-    if (!f)
-        f = LLVMAddFunction(llmod, "i6.sym", ft);
-    if (is_new)
-        mark_fn_as_constant(f);
     args[0] = LLVMConstInt(i32t, (unsigned)marker, FALSE);
     args[1] = LLVMConstInt(i32t, (uint32_t)value, FALSE);
     args[2] = LLVMConstInt(i32t, (uint32_t)symindex, FALSE);
-    return LLVMBuildCall2(direct_ru.bld, ft, f, args, 3, "sym");
+    return direct_helper_call(DK_SYM, args, 3);
 }
 
 extern llvm_direct_value llvm_direct_load_local(int source)
@@ -1463,53 +1284,47 @@ extern llvm_direct_value llvm_direct_binary(int operator_number,
     }
 }
 
-/* Scratch for opaque-call parameter types, grown on demand and reused
-   across calls (freed in llvm_codegen_free). */
-static LLVMTypeRef *opaque_params;
-static int opaque_params_cap;
-
-static LLVMValueRef direct_opaque_call_ex(const char *name, LLVMValueRef *args,
-    int count, int void_return)
-{
-    LLVMTypeRef *params, ft;
-    LLVMValueRef f;
-    int i, is_new;
-    if (count > opaque_params_cap) {
-        int nc = opaque_params_cap ? opaque_params_cap : 40;
-        while (nc < count) nc *= 2;
-        params = realloc(opaque_params, (size_t)nc * sizeof(*params));
-        if (!params)
-            fatalerror("Out of memory growing opaque call parameters");
-        opaque_params = params;
-        opaque_params_cap = nc;
-    }
-    params = opaque_params;
-    /* Almost always i32 values; verbatim-form calls also carry global
-       POINTERS so the instruction can access the global's memory. */
-    for (i = 0; i < count; i++)
-        params[i] = LLVMTypeOf(args[i]);
-    ft = LLVMFunctionType(void_return ? LLVMVoidTypeInContext(llctx) : i32t,
-        params, (unsigned)count, FALSE);
-    f = LLVMGetNamedFunction(llmod, name);
-    is_new = (f == NULL);
-    if (!f)
-        f = LLVMAddFunction(llmod, name, ft);
-    if (is_new)
-        mark_opaque_fn_attrs(f, name + 3);
-    return LLVMBuildCall2(direct_ru.bld, ft, f, args, (unsigned)count,
-        void_return ? "" : "opaque");
-}
-
-static LLVMValueRef direct_opaque_call(const char *name, LLVMValueRef *args,
+/* Build a call of the dialect: of the function which llvm_dialect.c declares
+   for the description, with the type and attributes that follow from it. NULL,
+   with the routine rejected, if the arguments are not those it asks for. */
+static LLVMValueRef direct_dialect_call(const dialect_op *d, LLVMValueRef *args,
     int count)
 {
-    return direct_opaque_call_ex(name, args, count, FALSE);
+    LLVMValueRef f;
+    if (d->more_on_stack ? count < d->n_args : count != d->n_args) {
+        llvm_direct_reject("dialect call argument count mismatch");
+        return NULL;
+    }
+    f = llvm_dialect_function(llmod, d);
+    return LLVMBuildCall2(direct_ru.bld, LLVMGlobalGetValueType(f), f, args,
+        (unsigned)count, d->has_result ? "opaque" : "");
+}
+
+static LLVMValueRef direct_helper_call(dialect_kind kind, LLVMValueRef *args,
+    int count)
+{
+    dialect_op d;
+    llvm_dialect_helper(&d, kind, -1);
+    return direct_dialect_call(&d, args, count);
+}
+
+/* A Glulx instruction with its operands in no particular places. Any
+   arguments after those it reads go on the VM stack (more_on_stack). */
+static LLVMValueRef direct_opcode_call(int32 opnum, int more_on_stack,
+    LLVMValueRef *args, int count)
+{
+    dialect_op d;
+    const char *why = llvm_dialect_opcode(&d, opnum, more_on_stack);
+    if (why) {
+        llvm_direct_reject(why);
+        return NULL;
+    }
+    return direct_dialect_call(&d, args, count);
 }
 
 extern llvm_direct_value llvm_direct_division(int operator_number,
     llvm_direct_value left, llvm_direct_value right, int check_zero)
 {
-    const char *name = operator_number == DIVIDE_OP ? "i6.div" : "i6.mod";
     LLVMValueRef args[3], condition, error_fn, divisor = right;
     if (!direct_can_emit() || !left || !right) return NULL;
     if (operator_number != DIVIDE_OP && operator_number != REMAINDER_OP) {
@@ -1537,7 +1352,7 @@ extern llvm_direct_value llvm_direct_division(int operator_number,
         args[0] = error_fn;
         args[1] = LLVMConstInt(i32t, 1, FALSE);
         args[2] = LLVMConstInt(i32t, DBYZERO_RTE, FALSE);
-        (void)direct_opaque_call("i6.call.s", args, 3);
+        (void)direct_opcode_call(call_gc, TRUE, args, 3);
         LLVMBuildBr(direct_ru.bld, join);
 
         LLVMPositionBuilderAtEnd(direct_ru.bld, valid);
@@ -1559,7 +1374,8 @@ extern llvm_direct_value llvm_direct_division(int operator_number,
                 left, right, "arithmetic");
     }
     args[0] = left; args[1] = divisor;
-    return direct_opaque_call(name, args, 2);
+    return direct_opcode_call(operator_number == DIVIDE_OP ? div_gc : mod_gc,
+        FALSE, args, 2);
 }
 
 extern llvm_direct_value llvm_direct_compare(int operator_number,
@@ -1591,8 +1407,8 @@ extern llvm_direct_value llvm_direct_compare(int operator_number,
 extern llvm_direct_value llvm_direct_call(llvm_direct_value function,
     llvm_direct_value *arguments, int count)
 {
-    static const char *const direct_call_names[4] =
-        { "i6.callf", "i6.callfi", "i6.callfii", "i6.callfiii" };
+    static const int32 direct_call_opcodes[4] =
+        { callf_gc, callfi_gc, callfii_gc, callfiii_gc };
     LLVMValueRef stackargs[6], *args, result;
     int i;
     if (!direct_can_emit() || !function) return NULL;
@@ -1607,7 +1423,8 @@ extern llvm_direct_value llvm_direct_call(llvm_direct_value function,
         args[0] = function;
         for (i = 0; i < count; i++)
             args[1 + i] = arguments[i];
-        return direct_opaque_call(direct_call_names[count], args, count + 1);
+        return direct_opcode_call(direct_call_opcodes[count], FALSE, args,
+            count + 1);
     }
     args = malloc((size_t)(count + 2) * sizeof(*args));
     if (!args)
@@ -1616,7 +1433,7 @@ extern llvm_direct_value llvm_direct_call(llvm_direct_value function,
     args[1] = LLVMConstInt(i32t, (uint32_t)count, FALSE);
     for (i = 0; i < count; i++)
         args[2 + i] = arguments[i];
-    result = direct_opaque_call("i6.call.s", args, count + 2);
+    result = direct_opcode_call(call_gc, TRUE, args, count + 2);
     free(args);
     return result;
 }
@@ -1628,7 +1445,6 @@ extern llvm_direct_value llvm_direct_call(llvm_direct_value function,
 extern llvm_direct_value llvm_direct_glulx_op(const char *opcode,
     llvm_direct_value *arguments, int count)
 {
-    char name[64];
     LLVMValueRef args[16], result;
     int32 opnum;
     int flags, n_src, i;
@@ -1653,9 +1469,8 @@ extern llvm_direct_value llvm_direct_glulx_op(const char *opcode,
         if (!arguments[i]) return NULL;
         args[i] = arguments[i];
     }
-    sprintf(name, "i6.%.32s", opcode);
-    result = direct_opaque_call_ex(name, args, count,
-        !(flags & OPFLAG_STORE));
+    result = direct_opcode_call(opnum, FALSE, args, count);
+    if (!result) return NULL;
     /* Opcodes that never return (quit, restart...) end the block. */
     if (flags & OPFLAG_RETURNS) {
         LLVMBuildUnreachable(direct_ru.bld);
@@ -2015,7 +1830,7 @@ static LLVMValueRef direct_asm_operand(const assembly_operand *op)
         {   LLVMValueRef addr = llvm_direct_constant(op->value, op->marker,
                 op->symindex);
             if (!addr) return NULL;
-            return direct_opaque_call_ex("i6.deref", &addr, 1, FALSE);
+            return direct_helper_call(DK_DEREF, &addr, 1);
         }
     default:
         llvm_direct_reject("unsupported inline operand");
@@ -2050,7 +1865,7 @@ static void direct_asm_store(const assembly_operand *op, LLVMValueRef v)
                 op->symindex);
             args[1] = v;
             if (!args[0]) return;
-            (void)direct_opaque_call_ex("i6.deref.store", args, 2, TRUE);
+            (void)direct_helper_call(DK_DEREF_STORE, args, 2);
         }
         return;
     default:
@@ -2060,19 +1875,17 @@ static void direct_asm_store(const assembly_operand *op, LLVMValueRef v)
 }
 
 /* Opaque form: sources become arguments, a store operand receives the
-   result, stack-passed extras follow the sources.
+   result.
 
    A two-store opcode (double arithmetic, @fmod...) is emitted with both
-   stores redirected to sp ("i6.<op>.ss2"): the instruction pushes its
-   first store then its second, so popping yields them in reverse, and
-   the popped values route to the written destinations. */
-static void direct_asm_opaque(const assembly_instruction *ai, int flags,
-    LLVMValueRef *extra, int n_extra)
+   stores redirected to sp: the instruction pushes its first store then its
+   second, so popping yields them in reverse, and the popped values route to
+   the written destinations. */
+static void direct_asm_opaque(const assembly_instruction *ai, int flags)
 {
-    char name[64];
-    LLVMValueRef args[16], result;
+    LLVMValueRef args[DIALECT_MAX_OPERANDS], result;
     int n_src = ai->operand_count - ((flags & OPFLAG_STORE) ? 1 : 0);
-    int i, n_args = 0;
+    int i;
 
     /* A noreturn opcode ends the block; pending symbolic pushes are on
        upstream's real stack by this point, so materialize them now. */
@@ -2083,7 +1896,7 @@ static void direct_asm_opaque(const assembly_instruction *ai, int flags,
     if (flags & OPFLAG_STORE2) {
         LLVMValueRef first, second;
         n_src = ai->operand_count - 2;
-        if (n_extra != 0 || n_src > 16) {
+        if (n_src > DIALECT_MAX_OPERANDS) {
             llvm_direct_reject("inline opcode with two stores");
             return;
         }
@@ -2091,29 +1904,24 @@ static void direct_asm_opaque(const assembly_instruction *ai, int flags,
             args[i] = direct_asm_operand(&ai->operand[i]);
             if (!args[i]) return;
         }
-        sprintf(name, "i6.%.32s.ss2",
-            glulx_opcode_name(ai->internal_number));
-        (void)direct_opaque_call_ex(name, args, n_src, TRUE);
-        second = direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
-        first = direct_opaque_call_ex("i6.stkpop", NULL, 0, FALSE);
+        if (!direct_opcode_call(ai->internal_number, FALSE, args, n_src))
+            return;
+        second = direct_helper_call(DK_STKPOP, NULL, 0);
+        first = direct_helper_call(DK_STKPOP, NULL, 0);
         direct_asm_store(&ai->operand[n_src], first);
         direct_asm_store(&ai->operand[n_src + 1], second);
         return;
     }
-    if (n_src + n_extra > 16) {
+    if (n_src > DIALECT_MAX_OPERANDS) {
         llvm_direct_reject("inline opcode with too many operands");
         return;
     }
     for (i = 0; i < n_src; i++) {
-        args[n_args] = direct_asm_operand(&ai->operand[i]);
-        if (!args[n_args++]) return;
+        args[i] = direct_asm_operand(&ai->operand[i]);
+        if (!args[i]) return;
     }
-    for (i = 0; i < n_extra; i++)
-        args[n_args++] = extra[i];
-    sprintf(name, "i6.%.32s%s", glulx_opcode_name(ai->internal_number),
-        n_extra ? ".s" : "");
-    result = direct_opaque_call_ex(name, args, n_args,
-        !(flags & OPFLAG_STORE));
+    result = direct_opcode_call(ai->internal_number, FALSE, args, n_src);
+    if (!result) return;
     if (flags & OPFLAG_STORE)
         direct_asm_store(&ai->operand[ai->operand_count - 1], result);
     if (flags & OPFLAG_RETURNS) {
@@ -2153,14 +1961,13 @@ static void direct_asm_condbranch(const assembly_instruction *ai,
 }
 
 /* A branch opcode with no native compare form (jfeq, jdlt, jisnan...):
-   an opaque "i6.<op>.br" call takes the source operands and answers
+   an opaque call takes the source operands and answers
    nonzero when the branch is taken; the lowerer re-materializes it as
    the original opcode branching into a 0/1 result, which the condbr
    here then tests. */
 static void direct_asm_branch_opaque(const assembly_instruction *ai)
 {
-    char name[64];
-    LLVMValueRef args[8], taken, cond;
+    LLVMValueRef args[DIALECT_MAX_OPERANDS], taken, cond;
     LLVMBasicBlockRef then_bb, else_bb;
     int n_src = ai->operand_count - 1;
     int32 target = ai->operand[n_src].value;
@@ -2173,8 +1980,7 @@ static void direct_asm_branch_opaque(const assembly_instruction *ai)
     if (!direct_symstack_spill()) return;
     then_bb = direct_label_block((int)target);
     if (!then_bb) return;
-    sprintf(name, "i6.%.32s.br", glulx_opcode_name(ai->internal_number));
-    taken = direct_opaque_call_ex(name, args, n_src, FALSE);
+    taken = direct_opcode_call(ai->internal_number, FALSE, args, n_src);
     if (!taken) return;
     cond = LLVMBuildICmp(direct_ru.bld, LLVMIntNE, taken,
         LLVMConstInt(i32t, 0, FALSE), "asm.cond");
@@ -2188,25 +1994,26 @@ static void direct_asm_branch_opaque(const assembly_instruction *ai)
    original addressing forms: custom @"..." opcodes (whose operand roles
    the compiler cannot know) and the sub-word copies (whose memory
    operands are accessed at narrow widths). The form of each non-branch
-   operand is encoded in the call name -- 'v' a value argument, 'g' a
-   global passed as its pointer (the instruction touches the global's
+   operand is one of the roles in llvm_codegen.h -- 'v' a value argument,
+   'g' a global passed as its pointer (the instruction touches the global's
    memory directly), 'p' an sp operand kept as a real stack access
    (escalating to real-stack mode), 'r' a declared store received as
-   the call result. Custom opcodes emit as
-   "i6.custom.<code>.<flags>.<forms>", known opcodes as
-   "i6.raw.<name>.<forms>"; a trailing ".br" marks a branch-label
-   final operand, handled by the taken-flag condbr scheme. */
+   the call result. A branch-label final operand is handled by the
+   taken-flag condbr scheme. */
 static void direct_asm_verbatim(const assembly_instruction *ai)
 {
-    char name[96], forms[10];
-    LLVMValueRef args[8], result, cond;
+    char forms[DIALECT_MAX_OPERANDS + 1];
+    const char *why;
+    dialect_op d;
+    LLVMValueRef args[DIALECT_MAX_OPERANDS], result, cond;
     int flags = glulx_opcode_flags(ai->internal_number);
     int opct = glulx_opcode_operand_count(ai->internal_number);
     int is_branch = (flags & OPFLAG_BRANCH) != 0;
     int n_forms = ai->operand_count - (is_branch ? 1 : 0);
     int n_args = 0, store_local = FALSE, i;
 
-    if (ai->operand_count != opct || n_forms < 0 || n_forms > 8) {
+    if (ai->operand_count != opct || n_forms < 0
+        || n_forms > DIALECT_MAX_OPERANDS) {
         llvm_direct_reject("inline operand count mismatch");
         return;
     }
@@ -2255,14 +2062,12 @@ static void direct_asm_verbatim(const assembly_instruction *ai)
         }
     }
     forms[n_forms] = 0;
-    if (ai->internal_number == -1)
-        sprintf(name, "i6.custom.%ld.%d.%s%s",
-            (long)glulx_opcode_code(-1), flags, forms,
-            is_branch ? ".br" : "");
-    else
-        sprintf(name, "i6.raw.%.24s.%s%s",
-            glulx_opcode_name(ai->internal_number), forms,
-            is_branch ? ".br" : "");
+    why = llvm_dialect_verbatim(&d, ai->internal_number, glulx_opcode_code(-1),
+        flags, forms);
+    if (why) {
+        llvm_direct_reject(why);
+        return;
+    }
 
     if (is_branch) {
         LLVMBasicBlockRef then_bb, else_bb;
@@ -2270,7 +2075,7 @@ static void direct_asm_verbatim(const assembly_instruction *ai)
         if (!direct_symstack_spill()) return;
         then_bb = direct_label_block((int)target);
         if (!then_bb) return;
-        result = direct_opaque_call_ex(name, args, n_args, FALSE);
+        result = direct_dialect_call(&d, args, n_args);
         if (!result) return;
         cond = LLVMBuildICmp(direct_ru.bld, LLVMIntNE, result,
             LLVMConstInt(i32t, 0, FALSE), "asm.cond");
@@ -2281,11 +2086,10 @@ static void direct_asm_verbatim(const assembly_instruction *ai)
         direct_model_branch_label((int)target);
         return;
     }
-    result = direct_opaque_call_ex(name, args, n_args, !store_local);
-    if (store_local) {
-        if (!result) return;
+    result = direct_dialect_call(&d, args, n_args);
+    if (!result) return;
+    if (store_local)
         direct_asm_store(&ai->operand[n_forms - 1], result);
-    }
     if (flags & OPFLAG_RETURNS) {
         LLVMBuildUnreachable(direct_ru.bld);
         direct_model_close();
@@ -2345,7 +2149,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
                 direct_asm_binop(ai, ai->internal_number == div_gc
                     ? LLVMSDiv : LLVMSRem);
             else
-                direct_asm_opaque(ai, flags, NULL, 0);
+                direct_asm_opaque(ai, flags);
         }
         return;
 
@@ -2356,7 +2160,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
     case ushiftr_gc:
         {   int32 cnt;
             if (!direct_asm_constant(&ai->operand[1], &cnt)) {
-                direct_asm_opaque(ai, flags, NULL, 0);
+                direct_asm_opaque(ai, flags);
                 return;
             }
             if ((uint32_t)cnt < 32) {
@@ -2463,11 +2267,10 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
                verbatim and the opcode consumes them at runtime. */
             LLVMValueRef *args, result;
             const assembly_operand *cntop = &ai->operand[1];
-            char name[64];
             int32 cnt;
             int i, bad = FALSE;
             if (direct_ru.stack_entry) {
-                direct_asm_opaque(ai, flags, NULL, 0);
+                direct_asm_opaque(ai, flags);
                 return;
             }
             if (!direct_asm_constant(cntop, &cnt)
@@ -2478,7 +2281,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
                     llvm_direct_reject("untrackable computed call");
                     return;
                 }
-                direct_asm_opaque(ai, flags, NULL, 0);
+                direct_asm_opaque(ai, flags);
                 return;
             }
             args = malloc((size_t)(2 + cnt) * sizeof(*args));
@@ -2499,11 +2302,10 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
                 free(args);
                 return;
             }
-            sprintf(name, "i6.%.32s%s",
-                glulx_opcode_name(ai->internal_number), cnt ? ".s" : "");
-            result = direct_opaque_call_ex(name, args, 2 + cnt,
-                !(flags & OPFLAG_STORE));
+            result = direct_opcode_call(ai->internal_number, cnt != 0, args,
+                2 + cnt);
             free(args);
+            if (!result) return;
             if (flags & OPFLAG_STORE)
                 direct_asm_store(&ai->operand[ai->operand_count - 1],
                     result);
@@ -2526,7 +2328,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
             llvm_direct_reject("explicit stack-manipulation opcode");
             return;
         }
-        direct_asm_opaque(ai, flags, NULL, 0);
+        direct_asm_opaque(ai, flags);
         return;
 
     case catch_gc:
@@ -2534,8 +2336,8 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
            the fallthrough with the VM rewriting the token slot to the
            thrown value. Two paired opaque calls carry that shape: the
            lowerer emits one real catch instruction whose store operand
-           is i6.catchtok's slot (so a throw rewrites exactly the value
-           the IR reads), and i6.catchflag answers 1 on the branch path
+           is the token's slot (so a throw rewrites exactly the value
+           the IR reads), and the flag answers 1 on the branch path
            and 0 on the throw-resume path. */
         {   LLVMValueRef tok, flag, cond;
             LLVMBasicBlockRef then_bb, else_bb;
@@ -2544,9 +2346,10 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
             then_bb = direct_label_block((int)target);
             if (!then_bb) return;
             direct_ru.has_catch = TRUE;
-            tok = direct_opaque_call_ex("i6.catchtok", NULL, 0, FALSE);
-            flag = direct_opaque_call_ex("i6.catchflag", &tok, 1, FALSE);
-            if (!tok || !flag) return;
+            tok = direct_helper_call(DK_CATCHTOK, NULL, 0);
+            if (!tok) return;
+            flag = direct_helper_call(DK_CATCHFLAG, &tok, 1);
+            if (!flag) return;
             direct_asm_store(&ai->operand[0], tok);
             if (!direct_symstack_spill()) return;
             cond = LLVMBuildICmp(direct_ru.bld, LLVMIntNE, flag,
@@ -2562,7 +2365,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
     case throw_gc:
         /* Never returns here (control resumes at the matching catch);
            the opaque path's Rf handling ends the block. */
-        direct_asm_opaque(ai, flags, NULL, 0);
+        direct_asm_opaque(ai, flags);
         return;
 
     default:
@@ -2570,7 +2373,7 @@ extern void llvm_direct_glulx_assembly(const assembly_instruction *ai)
             direct_asm_branch_opaque(ai);
             return;
         }
-        direct_asm_opaque(ai, flags, NULL, 0);
+        direct_asm_opaque(ai, flags);
         return;
     }
 }
@@ -2611,10 +2414,10 @@ extern void llvm_direct_glulx_macro(const assembly_instruction *ai,
                 args[0] = addr;
                 args[1] = LLVMConstInt(i32t, 1, FALSE);
                 direct_asm_store(&ai->operand[1],
-                    direct_opaque_call_ex("i6.aload", args, 2, FALSE));
+                    direct_opcode_call(aload_gc, FALSE, args, 2));
                 args[1] = LLVMConstInt(i32t, 0, FALSE);
                 direct_asm_store(&ai->operand[2],
-                    direct_opaque_call_ex("i6.aload", args, 2, FALSE));
+                    direct_opcode_call(aload_gc, FALSE, args, 2));
             }
             else {
                 LLVMValueRef hi = direct_asm_operand(&ai->operand[1]);
@@ -2623,10 +2426,10 @@ extern void llvm_direct_glulx_macro(const assembly_instruction *ai,
                 args[0] = addr;
                 args[1] = LLVMConstInt(i32t, 0, FALSE);
                 args[2] = hi;
-                (void)direct_opaque_call_ex("i6.astore", args, 3, TRUE);
+                (void)direct_opcode_call(astore_gc, FALSE, args, 3);
                 args[1] = LLVMConstInt(i32t, 1, FALSE);
                 args[2] = lo;
-                (void)direct_opaque_call_ex("i6.astore", args, 3, TRUE);
+                (void)direct_opcode_call(astore_gc, FALSE, args, 3);
             }
         }
         return;
@@ -2646,14 +2449,14 @@ extern void llvm_direct_glulx_macro(const assembly_instruction *ai,
    out of contract, as with catch tokens: lowering reassigns slots. */
 extern void llvm_direct_code_bytes(int32 index)
 {
-    char name[32];
+    dialect_op d;
     if (!direct_can_emit()) return;
     if (!direct_stack_escalate()) {
         llvm_direct_reject("code bytes across pending stack");
         return;
     }
-    sprintf(name, "i6.codebytes.%ld", (long)index);
-    (void)direct_opaque_call_ex(name, NULL, 0, TRUE);
+    llvm_dialect_helper(&d, DK_CODEBYTES, index);
+    (void)direct_dialect_call(&d, NULL, 0);
 }
 
 /* Dump the routine's IR when machine-readable diagnostics are enabled. The
@@ -2726,7 +2529,8 @@ static void direct_failed(const char *stage, const char *detail)
 /* For tests/lowerer.py only, and not part of a normal build. The routines
    defined in the IR file which $LOWERER_TEST_IR names replace those of the same
    name in the program, and go to the lowerer as they are. Any global in the
-   file not called "i6..." means the program's variable of that name. */
+   file whose name could be an Inform one means the program's variable of that
+   name. */
 static LLVMModuleRef test_module;
 
 static LLVMValueRef test_routine(const char *routine_name)
@@ -2744,15 +2548,17 @@ static LLVMValueRef test_routine(const char *routine_name)
              var = LLVMGetNextGlobal(var)) {
             size_t len;
             char name[64];
+            const char *as;
             int symbol;
-            if (strncmp(LLVMGetValueName2(var, &len), "i6.", 3) == 0) continue;
             snprintf(name, sizeof(name), "%s", LLVMGetValueName2(var, &len));
+            if (strchr(name, '.')) continue;
             symbol = get_symbol_index(name);
             if (symbol < 0 || symbols[symbol].type != GLOBAL_VARIABLE_T)
                 fatalerror("Test IR uses an unknown global variable");
-            snprintf(name, sizeof(name), "i6.g%d",
-                (int)symbols[symbol].value - MAX_LOCAL_VARIABLES);
-            LLVMSetValueName2(var, name, strlen(name));
+            /* Named as the same variable is in the module of the program. */
+            as = LLVMGetValueName2(llvm_dialect_variable_for(llmod, DV_GLOBAL,
+                (int)symbols[symbol].value - MAX_LOCAL_VARIABLES), &len);
+            LLVMSetValueName2(var, as, len);
         }
     }
     fn = LLVMGetNamedFunction(test_module, routine_name);
@@ -2892,6 +2698,14 @@ extern void llvm_optimize_retained_routines(const int *symbol_map)
         retained_unit_count + 1, "routines to optimize");
     int i;
     for (i = 0; i < retained_unit_count; i++) {
+        /* Nothing reads a routine, to optimize it or another, before the IR
+           is known to be what the dialect says. */
+        const char *why = llvm_dialect_check_function(retained_units[i].fn);
+        if (why) {
+            retained_units[i].failed_stage = "direct-dialect";
+            retained_units[i].reason = why;
+            continue;
+        }
         list[i].fn = retained_units[i].fn;
         list[i].stack_arguments = retained_units[i].stack_entry;
         list[i].keeps_locals = retained_units[i].has_catch;
@@ -2926,9 +2740,7 @@ extern void llvm_codegen_free(void)
     free(retained_units);
     retained_units = NULL;
     retained_unit_count = retained_unit_cap = 0;
-    free(opaque_params);
-    opaque_params = NULL;
-    opaque_params_cap = 0;
+    llvm_dialect_free();
     free(unm_nodes); unm_nodes = NULL;
     free(unm_tags); unm_tags = NULL;
     free(unm_globals); unm_globals = NULL;

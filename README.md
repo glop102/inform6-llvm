@@ -94,7 +94,14 @@ flow forms the CFG, Inform globals become `i6.g<n>` module globals, and
 backpatchable symbols remain opaque `i6.sym` calls so they cannot constant
 fold before addresses exist. Calls, Glk, stream operations, and most memory
 operations remain opaque calls carrying conservative memory effects, because
-LLVM cannot safely model the VM effects behind them. Native LLVM operations
+LLVM cannot safely model the VM effects behind them. What each of these `i6.`
+names means is defined in `src/llvm_dialect.c` alone: the operands of the
+instruction and where each comes from, what the call does to the VM stack, and
+the most it does to memory. Code generation builds calls from those
+descriptions and the lowerer builds instructions from them. Every routine is
+checked against them before it is optimized, and each instruction again as it
+is lowered, so IR which does not mean what its names say is a compile error
+and never wrong code. Native LLVM operations
 are used only where LLVM and Glulx semantics agree — division and shifts are
 represented natively only under the conditions that make them match.
 
