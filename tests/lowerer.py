@@ -734,6 +734,28 @@ shape("LegalizedFreezeNothing", "a", "return a+111;", """
   %r = add i32 %r2, %t
   ret i32 %r""", "0", "5")
 
+shape("ConstantBitAlias", "a", "g = 1; return a;", """
+  %one = zext i1 true to i32
+  %zero = zext i1 false to i32
+  store i32 %one, ptr @g
+  %r = add i32 %a, %zero
+  ret i32 %r""", "0", "17")
+
+shape("LegalizedBitArithmetic", "a b", "return (a & 1) + 2*(b & 1);", """
+  %x = trunc i32 %a to i1
+  %y = trunc i32 %b to i1
+  %flip = add i1 %x, true
+  %back = sub i1 %flip, true
+  %both = mul i1 %x, %y
+  %diff = add i1 %x, %y
+  %only_y = mul i1 %flip, %diff
+  %bit = add i1 %both, %only_y
+  %lo = zext i1 %back to i32
+  %hi = zext i1 %bit to i32
+  %twice = mul i32 %hi, 2
+  %r = add i32 %lo, %twice
+  ret i32 %r""", "0,0", "0,1", "1,0", "1,1")
+
 shape("LegalizedFreezeNarrow", "a", "return a+11;", """
   %f = freeze i8 poison
   %w = zext i8 %f to i32

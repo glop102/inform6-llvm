@@ -154,14 +154,16 @@ extern const char *llvm_settle_undefined(LLVMValueRef fn);
 /* One routine to optimize. */
 typedef struct llvm_routine_s {
     LLVMValueRef fn;        /* NULL if there is no usable IR                 */
+    LLVMValueRef original;  /* before predicate specialization, if tried    */
     int stack_arguments;    /* takes its arguments from the VM stack         */
     int keeps_locals;       /* has them in memory, for @catch                */
 } llvm_routine;
 
 /* Optimize all routines, the called ones before those which call them.
    symbol_map has the index of the routine which each symbol names, or -1, and
-   optimize() runs the passes on one, returning whether that worked. */
-extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
+   optimize() runs the passes on one, returning whether that worked. The
+   caller owns the returned module of originals, if any. */
+extern LLVMModuleRef llvm_optimize_calls(LLVMModuleRef mod, llvm_routine *list,
     int count, const int *symbol_map, int (*optimize)(int));
 
 /* Lower a legalized IR function to Glulx instructions. Gives NULL and a complete

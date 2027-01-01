@@ -183,6 +183,14 @@ Object box; Object bag; Object coin;
 ! Acceleration function 1 classifies a string as region 3. Make the
 ! unaccelerated result distinct so inlining a registered routine shows up.
 [ RegionProbe x; return x == 0; ];
+[ ClassProbe x;
+    if (x < 0) return 5;
+    if (x < 10) return 4;
+    if (x < 20) return 3;
+    if (x < 30) return 2;
+    if (x < 40) return 1;
+    return 0;
+];
 [ Acceleration   target a b;
     target = RegionProbe;
     @accelfunc 1 target;
@@ -193,7 +201,11 @@ Object box; Object bag; Object coin;
     @astoreb arr 0 $C0; b = RegionProbe(arr);
     print a, b, " ";
     @accelfunc 0 target;
-    print RegionProbe("test");
+    print RegionProbe("test"), " ";
+    @accelfunc 1 ClassProbe;
+    if (ClassProbe("test") == 3) print "accelerated";
+    @accelfunc 0 ClassProbe;
+    if (ClassProbe("test") ~= 3) print "ordinary";
 ];
 
 [ Section name routine; print (string) name, ": "; routine(); new_line; ];

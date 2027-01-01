@@ -86,7 +86,7 @@ Applies to every item below.
 
 What a routine comes to in the story file can be measured, exactly and without
 side effects (`llvm_measure_lowered_routine` in `src/asm.c`; the records are
-described in README.md). So far that only makes diagnostics. It should decide which
+described in README.md). Use that cost to decide which
 of several versions of a routine is used:
 
 ```text
@@ -109,8 +109,8 @@ compare under the selected deterministic policy
   nesting, as the lowerer does for block layout, and count what a call costs
   including the routine called. Profile-weighted acceptance would be a separate,
   explicit policy.
-- **The first use is inlining** (item 4), where the choice is made for one call and
-  both versions are easy to have.
+- **Start with inlining** (item 4). Extend the frame check for predicate
+  specialization to account for code growth and the paths through each call.
 - LLVM passes mutate in place, and its C interface can only clone a whole module.
   Candidates for one routine need a cheaper way: a module of their own, or the
   passes run twice.
@@ -139,6 +139,18 @@ Rank by measuring executed instructions of each kind, not by reading listings.
   recurses less deep than with upstream because of it.
 - **Encoding-aware slot assignment.** Slots below 64 take a one-byte offset.
   The most used values should get them.
+- **Switch ranges.** Look for adjacent integer cases with the same destination
+  and phi copies. Compare a single unsigned range test with the equality
+  chain, including the subtraction, boundary cases and fall-through.
+- **Tail calls.** Recognize calls whose result is returned unchanged. Charge
+  `@tailcall` for pushing arguments that `callf*` takes directly. Exclude live
+  catch tokens and other uses of the caller's frame.
+- **Loop addresses.** Extend byte address sharing across blocks when a
+  loop-invariant base and offset dominate the uses. Check aliasing, zero-trip
+  loops and slot pressure before moving any work out of a loop.
+- **Accumulator recursion.** Find recursive calls whose remaining work can
+  be accumulated in a loop. Preserve wrapping arithmetic, the order of other
+  calls and the initialization of omitted parameters on each iteration.
 
 Policy: generic algebraic and CFG optimization belongs in LLVM or in
 legalization. Where values live, copies, and block layout depend on the target
@@ -149,8 +161,8 @@ paths by nothing but loop nesting, or use the cost model from item 1.
 
 A call is marked with the effects of everything below it (`src/llvm_calls.c`),
 so one operation without a rule makes every routine above it opaque. GVN and
-LICM stop at each such call, and IF code is call-dense. Three kinds of
-operation do this. Each needs its own proof: never mark an operation more
+LICM stop at each such call, and IF code is call-dense. Each refinement
+needs its own proof: never mark an operation more
 freely because of likely program behavior. Before choosing among them, measure
 which the executed calls actually run into; removing one kind gains nothing for
 a routine which also has another below it.
@@ -171,6 +183,13 @@ a routine which also has another below it.
   behavior enough to buy the optimization. A useful refinement needs a memory
   class for RAM apart from the globals, and a contract besides, as a program
   can reach a global through an array address.
+- **Memory size.** Investigate sharing `@getmemsize` across checks. Account
+  for `@setmemsize`, heap growth and release, restore, and callbacks. Test
+  invalidation through direct and indirect calls as well as inline opcodes.
+- **Repeated object validation.** Track when a successful region check still
+  holds at a later property access. Invalidate it on possible changes to the
+  tag byte or memory extent. Preserve the order and behavior of error paths
+  and any runtime acceleration.
 
 The same grading within a routine: pure covers float math; readonly covers
 `aload*`, searches, `gestalt`, `i6.deref`; inaccessible-RW covers the RNG;
@@ -183,10 +202,13 @@ calls with their effects.
 
 What it does not do yet:
 
-- **Decide for each call, not each routine.** A larger routine can be worth
+- **Extend call-site selection beyond predicates.** A larger routine can be worth
   putting in where constant arguments make most of it vanish, as with property
   access by the veneer when the property is known to be common. A routine with
   only one call to it costs nothing to put in, once it can be left out itself.
+- **Partial inlining.** Compare inlining just the successful checks of a
+  validation helper with inlining its whole body. Keep shared reporting paths
+  out of line, passing any values they need without repeating effects.
 - **Leave out routines which nothing refers to any more** after inlining. The
   address of a routine can also be in data, so this has to go by the references
   that are backpatched, not by the calls. Dead-routine tracking in `src/symbols.c`
@@ -194,8 +216,8 @@ What it does not do yet:
 - **Drop calls whose result is unused** if the routine has no effect. LLVM needs to
   know that it returns; one with a loop, or which may fault, does not qualify.
 - **Pass on constant arguments** when all calls to a routine give the same.
-- **Routines which call themselves** get nothing put into them. That could be
-  allowed where the frame does not get larger, which only the lowerer can tell.
+- **Recursive callers.** Investigate extending the predicate frame check to
+  ordinary inlining, including the peak VM stack needed for arguments.
 - **Use a cost model** (item 1) rather than a limit on the number of instructions:
   call and frame savings against code growth and slot pressure. The present
   count takes a loop for as small as its body.
@@ -249,7 +271,7 @@ New benchmarks belong in the `if6-bench` repository.
 explicit lock-file events, and there is no "new story files must be `git
 add`ed before nix sees them" footgun.
 
-**Call-overhead rulers.** Recursive Fibonacci, Towers of Hanoi, Takeuchi (tak),
+**Call-overhead rulers.** Towers of Hanoi, Takeuchi (tak),
 Ackermann. These calibrate the per-call dispatch constant precisely. Deep
 recursion cannot be flattened, so treat them as rulers, not win predictions.
 

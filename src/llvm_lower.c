@@ -460,8 +460,7 @@ static void classify(LLVMValueRef in, valinfo *vi)
 
     case LLVMAnd: case LLVMOr: case LLVMXor:
         /* i1 logic works on the 0/1 slot representation; i1 *arithmetic*
-           (add = xor etc.) would not, but instcombine canonicalizes it
-           away and the case above rejects it. */
+           (add = xor etc.) must be legalized first. */
         if (w != 32 && w != 1) { lfail("narrow logic op"); return; }
         vi->kind = w == 1 && fuses(in) ? VK_FUSED : VK_SLOT;
         return;
@@ -660,7 +659,9 @@ static int operand_ok(LLVMValueRef v)
         return llvm_dialect_variable(v, NULL) == DV_GLOBAL;
     if (LLVMIsAArgument(v)) return param_index(v) >= 0;
     if (!LLVMIsAInstruction(v)) return FALSE;
-    vi = underlying(v);
+    vi = lookup(v);
+    /* After unrolling, a zext may alias a constant with no valinfo. */
+    if (vi && vi->kind == VK_ALIAS) return operand_ok(vi->alias_to);
     return vi && (vi->kind == VK_SLOT || vi->kind == VK_FUSED);
 }
 

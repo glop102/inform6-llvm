@@ -31,6 +31,8 @@
    the more the copies add to the story file. At this size a copy takes about
    as much room as the call. */
 #define INLINE_SIZE 4
+/* A comparison can merge several exits of a small classifier. */
+#define PREDICATE_SIZE 12
 
 typedef struct routine_s {
     LLVMValueRef fn;            /* NULL if there is no usable IR             */
@@ -39,6 +41,7 @@ typedef struct routine_s {
     int accelerated;            /* the interpreter may do it by itself       */
     int touches;                /* FX_ flags                                 */
     int can_inline;
+    int predicate_only;
     int visited, low, on_stack; /* for order_routines()                      */
     int group;                  /* those which call each other in a circle   */
     int recursive;              /* whether it is in such a circle            */
@@ -290,7 +293,46 @@ static int is_inlinable(int r)
             if (c >= 0 && routines[c].group == routines[r].group)
                 return FALSE;
         }
-    return routine_size(fn) <= INLINE_SIZE;
+    {   int size = routine_size(fn);
+        routines[r].predicate_only = size > INLINE_SIZE;
+        return size <= PREDICATE_SIZE;
+    }
+}
+
+/* Put a classifier next to its sole equality test. InstCombine can then
+   apply the comparison to the incoming constants of the return phi, leaving
+   SimplifyCFG to merge paths with the same answer. Keep the original body
+   for callers that need the classification itself. */
+static int predicate_call(LLVMValueRef call, LLVMValueRef fn)
+{
+    LLVMUseRef use = LLVMGetFirstUse(call);
+    LLVMValueRef cmp, key, ret, phi, other;
+    LLVMBasicBlockRef bb;
+    unsigned i;
+    if (!use || LLVMGetNextUse(use)) return FALSE;
+    cmp = LLVMGetUser(use);
+    if (!LLVMIsAICmpInst(cmp) || (LLVMGetICmpPredicate(cmp) != LLVMIntEQ
+            && LLVMGetICmpPredicate(cmp) != LLVMIntNE))
+        return FALSE;
+    key = LLVMGetOperand(cmp, LLVMGetOperand(cmp, 0) == call ? 1 : 0);
+    if (!LLVMIsAConstantInt(key)) return FALSE;
+    for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        int merged = FALSE;
+        ret = LLVMGetBasicBlockTerminator(bb);
+        if (!LLVMIsAReturnInst(ret)) continue;
+        phi = LLVMGetOperand(ret, 0);
+        if (!LLVMIsAPHINode(phi)) continue;
+        other = NULL;
+        for (i = 0; i < LLVMCountIncoming(phi); i++) {
+            LLVMValueRef v = LLVMGetIncomingValue(phi, i);
+            if (!LLVMIsAConstantInt(v)) return FALSE;
+            if (v == key) continue;
+            if (other && v != other) merged = TRUE;
+            other = v;
+        }
+        if (merged) return TRUE;
+    }
+    return FALSE;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -328,10 +370,9 @@ static void make_real_call(LLVMValueRef call, LLVMValueRef fn, int first_arg)
     my_free(&args, "arguments");
 }
 
-/* Returns whether there is anything to inline. Nothing is put into a routine
-   which calls itself, directly or by way of others: that can take more room in
-   its stack frame, which would be multiplied by the depth of the recursion. */
-static int change_calls(int r)
+/* Ordinary inlining skips recursive callers. Try predicates separately once
+   the callers have been optimized, retaining the original for a frame check. */
+static int change_calls(int r, LLVMModuleRef *original)
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in, next;
@@ -345,13 +386,19 @@ static int change_calls(int r)
             if (c < 0 || !routines[c].fn
                 || routines[c].group == routines[r].group)
                 continue;
-            if (routines[c].can_inline && !routines[r].recursive
-                && first_arg >= 0 && !is_tail_call(in)) {
+            /* An indirect call may have become direct during optimization.
+               Only introduce real calls down the original call graph levels,
+               so the second round cannot create an inlining cycle. */
+            if (routines[c].can_inline && first_arg >= 0 && !is_tail_call(in)
+                && (original ? routines[c].level < routines[r].level
+                                  && predicate_call(in, routines[c].fn)
+                    : !routines[c].predicate_only && !routines[r].recursive)) {
+                if (original && !*original) *original = LLVMCloneModule(module);
                 make_real_call(in, routines[c].fn, first_arg);
                 inlines = TRUE;
             }
             /* Arguments on the VM stack must not be there too early or late. */
-            else if (first_arg >= 0 && routines[c].touches != FX_ALL)
+            else if (!original && first_arg >= 0 && routines[c].touches != FX_ALL)
                 llvm_set_call_effects(in, routines[c].touches);
         }
     return inlines;
@@ -395,13 +442,14 @@ static void find_accelerated(void)
 }
 
 /* Optimize all routines, using what is known of those they call. */
-extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
+extern LLVMModuleRef llvm_optimize_calls(LLVMModuleRef mod, llvm_routine *list,
     int count, const int *symbol_map, int (*optimize)(int))
 {
     LLVMBasicBlockRef bb;
     LLVMValueRef in;
     int r, m, level, max_level = 0, inlines;
     int *touches;
+    LLVMModuleRef original = NULL;
 
     module = mod;
     symbol_routines = symbol_map;
@@ -424,7 +472,7 @@ extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
         inlines = FALSE;
         for (r = 0; r < count; r++)
             if (routines[r].fn && routines[r].level == level)
-                inlines |= change_calls(r);
+                inlines |= change_calls(r, NULL);
         if (inlines) inline_calls();
         for (r = 0; r < count; r++) {
             if (!routines[r].fn || routines[r].level != level) continue;
@@ -448,6 +496,14 @@ extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
             if (routines[r].fn && routines[r].level == level)
                 routines[r].touches = touches[routines[r].group];
     }
+    for (r = 0; r < count; r++)
+        if (routines[r].fn && change_calls(r, &original)) {
+            size_t len;
+            list[r].original = LLVMGetNamedFunction(original,
+                LLVMGetValueName2(routines[r].fn, &len));
+        }
+    if (original) inline_calls();
     my_free(&touches, "effects of routines");
     my_free(&routines, "routines to optimize");
+    return original;
 }

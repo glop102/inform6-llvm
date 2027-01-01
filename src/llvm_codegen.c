@@ -32,8 +32,8 @@ static LLVMModuleRef  llmod;        /* the one module holding every routine  */
 static LLVMDIBuilderRef dibuilder;
 static LLVMMetadataRef  difile, difntype;
 
-/* What llmod was before optimization, for diagnostics only. */
-static LLVMModuleRef  baseline_module;
+static LLVMModuleRef  baseline_module;    /* unoptimized, for diagnostics */
+static LLVMModuleRef  before_predicates;  /* shared by all frame checks */
 
 static FILE *dump_file;             /* diagnostics dump, opened lazily       */
 
@@ -63,13 +63,15 @@ static int llvm_dump_enabled(void)
    simplifycfg must not turn control flow into arithmetic. Left to itself it
    evaluates both sides of a condition and combines them, which is good for a
    processor with a branch predictor. In Glulx every instruction costs about the
-   same and a comparison can only branch, so that is a loss. */
+   same and a comparison can only branch, so that is a loss. Let LLVM
+   unroll within its size limits, without generating runtime trip checks
+   and a remainder loop for an unknown trip count. */
 #define SIMPLIFYCFG \
     "simplifycfg<no-speculate-blocks;no-simplify-cond-branch>"
 #define LLVM_PASS_PIPELINE \
     "mem2reg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG "," \
     "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,dse,adce," \
-    SIMPLIFYCFG ",instsimplify"
+    SIMPLIFYCFG ",instsimplify,loop-unroll<partial;no-runtime>"
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
 static LLVMTypeRef    i32t;
@@ -101,6 +103,7 @@ typedef struct routine_unit_s {
     enum direct_state_e state;
     LLVMBuilderRef bld;
     LLVMValueRef   fn;
+    LLVMValueRef   original;
     LLVMMetadataRef subprogram;   /* scope of the debug locations, or NULL */
     LLVMValueRef  *locals;
     int            local_count;
@@ -917,6 +920,17 @@ static int widen_narrow_integers(LLVMValueRef f)
             LLVMOpcode op = LLVMGetInstructionOpcode(in);
             unsigned w;
             next = LLVMGetNextInstruction(in);
+            /* Loop unrolling can introduce arithmetic on a one-bit
+               induction variable after InstCombine. Work modulo two. */
+            if ((op == LLVMAdd || op == LLVMSub || op == LLVMMul)
+                && LLVMGetIntTypeWidth(LLVMTypeOf(in)) == 1) {
+                LLVMPositionBuilderBefore(b, in);
+                r = LLVMBuildBinOp(b, op == LLVMMul ? LLVMAnd : LLVMXor,
+                    LLVMGetOperand(in, 0), LLVMGetOperand(in, 1), "");
+                LLVMReplaceAllUsesWith(in, r);
+                LLVMInstructionEraseFromParent(in);
+                continue;
+            }
             if (narrow_width(in)
                 || (op != LLVMZExt && op != LLVMSExt && op != LLVMTrunc
                     && op != LLVMICmp && op != LLVMSwitch))
@@ -2913,6 +2927,37 @@ extern void llvm_note_encoded_cost(const llvm_target_cost *cost)
     cost_is_expected = FALSE;
 }
 
+/* Fold comparisons of the inlined return phi, then let SimplifyCFG combine
+   adjacent range checks with the same destination. Only try this more
+   aggressive simplification on the candidate. A larger frame can be paid
+   at every depth of recursion, so compare actual slot assignments. */
+static int try_predicate(LLVMValueRef fn, llvm_lowered_routine *product, int *ir)
+{
+    const char *why;
+    int count;
+    llvm_lowered_routine candidate;
+    LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
+    LLVMErrorRef err = LLVMRunPassesOnFunction(fn,
+        "instcombine<no-verify-fixpoint>," SIMPLIFYCFG ",jump-threading,"
+        "simplifycfg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG, NULL, opts);
+    LLVMDisposePassBuilderOptions(opts);
+    if (err) {
+        LLVMConsumeError(err);
+        return FALSE;
+    }
+    count = count_fn_instructions(fn);
+    if (legalize_routine(fn, &why) || llvm_lower_routine(fn, &candidate))
+        return FALSE;
+    if (candidate.required_local_count > product->required_local_count) {
+        llvm_dispose_lowered(&candidate);
+        return FALSE;
+    }
+    llvm_dispose_lowered(product);
+    *product = candidate;
+    *ir = count;
+    return TRUE;
+}
+
 /* Legalize the optimized function and lower it into the encoder. Returns FALSE
    on any failure, having reported the error. */
 static int process_direct_routine(void)
@@ -2939,12 +2984,20 @@ static int process_direct_routine(void)
             stage = legalize_routine(fn, &why);
     }
 #endif
+    if (!given && direct_ru.original) {
+        fn = direct_ru.original;
+        ir = count_fn_instructions(fn);
+    }
     if (!stage && !given)
         stage = legalize_routine(fn, &why);
     if (!stage) {
-        dump_fn(fn, "direct-post-opt");
         why = llvm_lower_routine(fn, &product);
+        if (why) dump_fn(fn, "direct-lower-failed");
         if (!why) {
+            if (!given && direct_ru.original
+                && try_predicate(direct_ru.fn, &product, &ir))
+                fn = direct_ru.fn;
+            dump_fn(fn, "direct-post-opt");
             insts_out = count_events(&product);
             if (llvm_diagnostics_enabled()) {
                 if (baseline_module) report_baseline_cost(direct_ru.fn);
@@ -3044,8 +3097,10 @@ extern void llvm_optimize_retained_routines(const int *symbol_map)
     if (retained_unit_count && llvm_diagnostics_enabled())
         baseline_module = LLVMCloneModule(llmod);
     if (retained_unit_count)
-        llvm_optimize_calls(llmod, list, retained_unit_count, symbol_map,
+        before_predicates = llvm_optimize_calls(llmod, list, retained_unit_count, symbol_map,
             optimize_routine);
+    for (i = 0; i < retained_unit_count; i++)
+        retained_units[i].original = list[i].original;
     my_free(&list, "routines to optimize");
 }
 
@@ -3101,6 +3156,8 @@ extern void llvm_codegen_free(void)
     test_module = NULL;
 #endif
     if (baseline_module) LLVMDisposeModule(baseline_module);
+    if (before_predicates) LLVMDisposeModule(before_predicates);
+    before_predicates = NULL;
     baseline_module = NULL;
     cost_is_expected = FALSE;
     if (llctx) {

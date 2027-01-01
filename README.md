@@ -86,10 +86,18 @@ Glulx instructions are selected. Then:
    the routine does to memory.
    Each routine goes through a fixed LLVM pass pipeline (`mem2reg`, `instcombine`,
    `simplifycfg`, loop rotation, LICM, GVN, jump threading, dead store
-   elimination, ADCE, a final simplification). `simplifycfg` is restricted so
+   elimination, ADCE, simplification and loop unrolling). LLVM can partially
+   unroll loops within its size limits; runtime unrolling is disabled.
+   In this pipeline `simplifycfg` is restricted so
    that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
-   Legalization in `src/llvm_codegen.c` then removes what Glulx has no form for:
+   A second inlining step considers calls to small classifiers whose result
+   is compared only for equality or inequality with a constant. It lets LLVM
+   merge the paths that give the same answer and combine adjacent range
+   checks. The compiler keeps the original caller and lowers both versions,
+   accepting the specialized one only if it needs no extra local slots.
+   This step can therefore also run on recursive callers.
+   Legalization in `src/llvm_codegen.c` removes what Glulx has no form for:
    undefined values, pointers chosen between globals, narrow integers, and
    intrinsics. It also moves comparisons to their branches, delays global
    reads until needed, and schedules arithmetic on popped values so it can
@@ -239,7 +247,9 @@ nix run ../if6-bench --override-input inform6-llvm .
 ```
 
 Add `-- alu advent` to run only those benchmarks and break them down by
-routine. Uncommitted changes are included, but new files must be `git add`ed
+routine. Use `-- --sort hot advent` to rank by executed instructions in this
+compiler's output, including routines with the same count upstream.
+Uncommitted changes are included, but new files must be `git add`ed
 first.
 
 ## Stable limitations

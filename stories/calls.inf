@@ -17,6 +17,34 @@ Array arr --> 8;
 [ Four a b c d; return a*1000 + b*100 + c*10 + d; ];
 [ Two a b   x y; x = x + a; y = y + b; return x*10 + y; ];
 [ None; return 9; ];
+
+! Several exits give the same answer to a particular comparison. A caller
+! that wants the actual number must still see every distinct result.
+[ Classify x;
+    marks++;
+    if (x < 0) return 4;
+    if (x >= 12) return 3;
+    if (x >= 8) return 2;
+    if (x >= 4) return 1;
+    return 0;
+];
+[ Predicate x;
+    if (Classify(x) == 1) print "y";
+    if (Classify(x) ~= 3) print "n";
+    print Classify(x);
+];
+[ Predicates i j s;
+    marks = 0;
+    for (i=-1 : i<=13 : i++) Predicate(i);
+    print " ", marks, " ";
+    ! A fixed trip count with a remainder, dependencies and ordered stores.
+    for (i=0 : i<37 : i++) {
+        j = i & 7;
+        arr-->j = arr-->j + i;
+        s = s*3 + arr-->((j+1)&7);
+    }
+    print s, " ", arr-->0, " ", arr-->7;
+];
 [ Eight a b c d e f g h; return ((((((a*3+b)*3+c)*3+d)*3+e)*3+f)*3+g)*3+h; ];
 
 ! Arguments which are not used need no room, but may still be given.
@@ -281,5 +309,6 @@ Object thing with noreturn [; g2 = 2; ];
     Section("conditions", Conditions);
     Section("returns", Returns);
     Section("passed", Passed);
+    Section("predicates", Predicates);
     g1 = 1; Last(); g1 = 2; print "after the end^";
 ];
