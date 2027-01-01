@@ -179,7 +179,8 @@ extern int parse_label(void)
 static void direct_stream_char(int32 c)
 {
     llvm_direct_value v = llvm_direct_constant(c, 0, 0);
-    if (v) (void)llvm_direct_glulx_op("streamchar", &v, 1);
+    if (v) (void)llvm_direct_glulx_op(
+        (uint32)c < 256 ? "streamchar" : "streamunichar", &v, 1);
 }
 
 static void direct_stream_op(const char *opcode, llvm_direct_value v)
@@ -258,11 +259,12 @@ static void parse_print(int finally_return)
         if ((token_type == SEP_TT) && (token_value == SEMICOLON_SEP)) break;
         switch(token_type)
         {   case DQ_TT:
-              if (token_text[0] == '^' && token_text[1] == '\0') {
-                  /* The string "^" is always a simple newline. */
-                  asm_parser_warn_unreachable();
-                  direct_stream_char(0x0A);
-                  break;
+              {   int32 ch = translate_one_char(token_text);
+                  if (ch) {
+                      asm_parser_warn_unreachable();
+                      direct_stream_char(ch);
+                      break;
+                  }
               }
               /* We can't compile a string into the instruction,
                  so this always goes into the string area. */

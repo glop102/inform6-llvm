@@ -596,7 +596,8 @@ typedef enum optionindex {
     OPT_DICT_TRUNCATE_FLAG        = 18,
     OPT_LONG_DICT_FLAG_BUG        = 19,
     OPT_SERIAL                    = 20,
-    OPT_OPTIONS_COUNT             = 21, /* terminator */
+    OPT_COALESCE_STRINGS          = 21,
+    OPT_OPTIONS_COUNT             = 22, /* terminator */
 } optionindex_e;
 
 /* ------------------------------------------------------------------------- */
@@ -2386,7 +2387,7 @@ extern int32 requested_glulx_version, final_glulx_version;
 
 extern int error_format,    store_the_text,       asm_trace_setting,
     expr_trace_setting,     tokens_trace_setting,
-    bpatch_trace_setting,   symdef_trace_setting,
+    bpatch_trace_setting,   symdef_trace_setting, coalesce_trace_setting,
     double_space_setting,   trace_fns_setting,    character_set_setting,
     character_set_unicode;
 
@@ -2486,6 +2487,7 @@ extern int DICT_IMPLICIT_SINGULAR;
 extern int DICT_TRUNCATE_FLAG;
 extern int LONG_DICT_FLAG_BUG;
 extern int TRANSCRIPT_FORMAT;
+extern int COALESCE_STRINGS;
 
 /* These macros define offsets that depend on the value of NUM_ATTR_BYTES.
    (Meaningful only for Glulx.) */
@@ -2729,6 +2731,8 @@ extern void  ao_free_arrays(void);
 extern void  extract_all_text(void);
 extern int32 compile_string(char *b, int strctx);
 extern int32 translate_text(int32 p_limit, char *s_text, int strctx);
+extern int32 translate_one_char(char *text);
+extern void show_coalesce_stats(int level);
 extern void  optimise_abbreviations(void);
 extern void  make_abbreviation(char *text);
 extern char *abbreviation_text(int num);

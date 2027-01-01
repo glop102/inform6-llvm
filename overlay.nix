@@ -55,7 +55,7 @@ in {
 
   inform6-upstream = final.stdenv.mkDerivation {
     pname = "inform6-upstream";
-    version = "6.45-${flakeInputs.inform6-upstream.shortRev or "d1066bc"}";
+    version = flakeInputs.inform6-upstream.shortRev or "unstable";
     src = flakeInputs.inform6-upstream;
     nativeBuildInputs = [ final.gnumake ];
     # Fortified glibc realpath() aborts whenever its destination buffer is

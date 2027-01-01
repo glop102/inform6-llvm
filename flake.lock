@@ -69,17 +69,16 @@
     "inform6-upstream": {
       "flake": false,
       "locked": {
-        "lastModified": 1777261693,
-        "narHash": "sha256-/gG8emzagB/1IGKM3U2FhJyJZoG5FPqPGM/xzXTSYRY=",
+        "lastModified": 1795717897,
+        "narHash": "sha256-sSHnwAaxyU++hU7Ed+HBo1Ff/I9ToE6FD42Y0oCp3es=",
         "owner": "DavidKinder",
         "repo": "Inform6",
-        "rev": "d1066bc214a45ee0f600d2ae7f94ad0210606317",
+        "rev": "4dc995bd02d9970f9523bd5bf168fb09a0c64a04",
         "type": "github"
       },
       "original": {
         "owner": "DavidKinder",
         "repo": "Inform6",
-        "rev": "d1066bc214a45ee0f600d2ae7f94ad0210606317",
         "type": "github"
       }
     },

@@ -261,20 +261,93 @@ extern char *abbreviation_text(int num)
 /*   specially during compilation.                                           */
 /* ------------------------------------------------------------------------- */
 
-/* TODO: When called from a print statement (parse_print()), it would be
-   nice to detect if the generated string is exactly one character. In that
-   case, we could return the character value and a flag to indicate the
-   caller could use @print_char/@streamchar/@new_line/@streamunichar
-   instead of printing a compiled string.
+/* A single printed character needs no string. Leave dynamic strings and
+   zero (also the failure sentinel) to the full translator. */
+extern int32 translate_one_char(char *text)
+{
+    uchar c = (uchar)text[0];
+    if (!c) return 0;
+    if (c == '@' && (isdigit((uchar)text[1]) || text[1] == '(')) return 0;
+    if (c == '@' || (character_set_unicode && c >= 128)) {
+        int32 ch = text_to_unicode(text);
+        return textual_form_length == strlen(text) ? ch : 0;
+    }
+    if (text[1]) return 0;
+    if (c == '^') return 10;
+    if (c == '~') return '"';
+    return character_set_unicode ? c : iso_to_unicode_grid[c];
+}
 
-   We'd need a new STRCTX value or two to distinguish direct-printed strings
-   from referenceable strings.
+/* Match source spellings before translate_text can modify them. Keep
+   indices and offsets because either memory list can move. */
+#define COALESCE_BUCKETS 2039
+typedef struct {
+    int32 offset, marker, count, next;
+} string_entry;
+static int32 buckets[COALESCE_BUCKETS];
+static string_entry *entries;
+static char *spellings;
+static memory_list entry_list, spelling_list;
+static int32 entry_count, spelling_size, eligible_count;
 
-   Currently, parse_print() checks for the "^" case manually, which is a
-   bit icky. */   
-   
+static int32 intern_string(const char *s)
+{
+    uint32 hash = 0;
+    int32 i;
+    for (i = 0; s[i]; i++) hash += (uint32)(uchar)s[i] << (i & 7);
+    hash %= COALESCE_BUCKETS;
+    eligible_count++;
+    for (i = buckets[hash]; i; i = entries[i].next)
+        if (strcmp(spellings + entries[i].offset, s) == 0) {
+            entries[i].count++;
+            return i;
+        }
+
+    i = ++entry_count;
+    ensure_memory_list_available(&entry_list, i + 1);
+    entries[i] = (string_entry){ spelling_size, 0, 1, buckets[hash] };
+    buckets[hash] = i;
+    spelling_size += strlen(s) + 1;
+    ensure_memory_list_available(&spelling_list, spelling_size);
+    strcpy(spellings + entries[i].offset, s);
+    return i;
+}
+
+extern void show_coalesce_stats(int level)
+{
+    int i, j, used = 0, longest = 0, duplicates = 0, saved = 0;
+    if (!COALESCE_STRINGS) {
+        printf("String coalescing not used.\n");
+        return;
+    }
+    if (!eligible_count) {
+        printf("No coalescable strings found.\n");
+        return;
+    }
+    if (level >= 2) printf("Coalesced duplicates (with count):\n");
+    for (i = 1; i <= entry_count; i++) {
+        const char *s = spellings + entries[i].offset;
+        if (entries[i].count < 2) continue;
+        if (level >= 2) printf("(%d) \"%s\"\n", entries[i].count, s);
+        duplicates++;
+        saved += (entries[i].count - 1) * strlen(s);
+    }
+    for (i = 0; i < COALESCE_BUCKETS; i++) {
+        int length = 0;
+        for (j = buckets[i]; j; j = entries[j].next) length++;
+        if (length) used++;
+        if (length > longest) longest = length;
+    }
+    printf("%d coalescable strings reduced to %d (rate %.3f)\n",
+        eligible_count, entry_count, (double)entry_count / eligible_count);
+    printf("%d hash buckets; %d unused\n", COALESCE_BUCKETS, COALESCE_BUCKETS - used);
+    printf("%d chars saved in %d strings (pre-compression)\n", saved, duplicates);
+    printf("average chain length %.2f (%.2f counting unused); max length %d\n",
+        (double)entry_count / used, (double)entry_count / COALESCE_BUCKETS, longest);
+}
+
 extern int32 compile_string(char *b, int strctx)
-{   int32 i;
+{   int32 i, entry = 0;
     uchar *c;
 
     if (execution_never_reaches_here) {
@@ -291,6 +364,12 @@ extern int32 compile_string(char *b, int strctx)
     if (done_compression)
         compiler_error("Tried to add a string after compression was done.");
 
+    if (COALESCE_STRINGS && (strctx == STRCTX_GAME || strctx == STRCTX_SYMBOL
+            || strctx == STRCTX_INFIX || strctx == STRCTX_OBJNAME)) {
+        entry = intern_string(b);
+        if (entries[entry].marker) return entries[entry].marker;
+    }
+
     i = translate_text(-1, b, strctx);
     if (i < 0) {
         error("text translation failed");
@@ -304,7 +383,9 @@ extern int32 compile_string(char *b, int strctx)
 
     /* The marker value is a one-based string number. (We reserve zero
        to mean "not a string at all". */
-    return (++no_strings);
+    no_strings++;
+    if (entry) entries[entry].marker = no_strings;
+    return no_strings;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2268,6 +2349,8 @@ extern void text_begin_pass(void)
 
     static_strings_extent = 0;
     no_strings = 0;
+    entry_count = spelling_size = eligible_count = 0;
+    memset(buckets, 0, sizeof(buckets));
     no_dynamic_strings = 0;
     no_unicode_chars = 0;
 }
@@ -2277,6 +2360,11 @@ extern void text_begin_pass(void)
 extern void text_allocate_arrays(void)
 {
     int ix;
+
+    initialise_memory_list(&entry_list, sizeof(string_entry), 0,
+        (void **)&entries, "coalesced strings");
+    initialise_memory_list(&spelling_list, sizeof(char), 0,
+        (void **)&spellings, "coalesced string text");
 
     initialise_memory_list(&translated_text_memlist,
         sizeof(uchar), 8000, (void**)&translated_text,
@@ -2372,6 +2460,8 @@ extern void extract_all_text()
 
 extern void text_free_arrays(void)
 {
+    deallocate_memory_list(&entry_list);
+    deallocate_memory_list(&spelling_list);
     deallocate_memory_list(&translated_text_memlist);
     deallocate_memory_list(&temp_symbol_memlist);
     

@@ -259,6 +259,14 @@ static optiont alloptions[] = {
         { OPTLIM_TOMAX, 999999 },
         0,
     },
+    {
+        "COALESCE_STRINGS",
+        "  COALESCE_STRINGS, if set to 1, combines identical strings in the\n"
+        "  same storage. This can affect code that compares string values.\n",
+        OPTUSE_LIVE,
+        { OPTLIM_TOMAX, 1 },
+        0,
+    },
     /* Options past OPT_OPTIONS_COUNT are recognized but have no effect. */
     {
         "ZCODE_HEADER_EXT_WORDS",
@@ -693,6 +701,7 @@ extern void apply_compiler_options(void)
     GLULX_OBJECT_EXT_BYTES = OPTVAL(OPT_GLULX_OBJECT_EXT_BYTES);
     MAX_STACK_SIZE = OPTVAL(OPT_MAX_STACK_SIZE);
     TRANSCRIPT_FORMAT = OPTVAL(OPT_TRANSCRIPT_FORMAT);
+    COALESCE_STRINGS = OPTVAL(OPT_COALESCE_STRINGS);
     WARN_UNUSED_ROUTINES = OPTVAL(OPT_WARN_UNUSED_ROUTINES);
     OMIT_UNUSED_ROUTINES = OPTVAL(OPT_OMIT_UNUSED_ROUTINES);
     STRIP_UNREACHABLE_LABELS = OPTVAL(OPT_STRIP_UNREACHABLE_LABELS);

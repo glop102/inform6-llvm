@@ -123,6 +123,14 @@ def build_and_run(compiler, source, opts, folder):
                 output = run.stdout + run.stderr
             except subprocess.TimeoutExpired as e:
                 output = (e.stdout or b"")[:20000] + b"(does not end)"
+            if source == "internaldirecttest.inf":
+                # testobj.color prints the dictionary address of 'red'.
+                # Compare its offset in RAM, which moves with code size.
+                with open(f"{folder}/story.ulx", "rb") as f:
+                    ramstart = int.from_bytes(f.read(12)[8:12], "big")
+                output = re.sub(rb"(?m)^testobj\.color: (\d+)\.",
+                                lambda m: b"testobj.color: RAM+%d." % (int(m[1]) - ramstart),
+                                output)
             result["transcript"] = comparable(output.decode("latin-1"), source)
     shutil.rmtree(folder)
     return result

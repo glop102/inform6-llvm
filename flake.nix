@@ -24,9 +24,9 @@
       url = "github:erkyrath/Inform6-Testing";
       flake = false;
     };
-    # Classic Glulx oracle, pinned to the source revision this fork started from.
+    # Classic Glulx oracle. Update with nix flake update inform6-upstream.
     inform6-upstream = {
-      url = "github:DavidKinder/Inform6/d1066bc214a45ee0f600d2ae7f94ad0210606317";
+      url = "github:DavidKinder/Inform6";
       flake = false;
     };
   };
