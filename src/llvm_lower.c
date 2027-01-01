@@ -66,7 +66,7 @@ typedef struct valinfo_s {
                             /*   one the result is put in (VK_GLOBAL)       */
     dialect_op op;          /* what a call is: DK_NONE if not of the dialect */
     int effects;            /* FX_READ and FX_WRITE, for calls              */
-    int omit;               /* emit nothing for this load or store          */
+    int omit;               /* already handled elsewhere                    */
     int uses_stack;         /* the VM stack is not the same after it        */
     int lowest;             /* the first value on the stack which this      */
                             /*   pops, as an index into vals[]              */
@@ -80,6 +80,7 @@ typedef struct blockinfo_s {
     LLVMBasicBlockRef bb;
     int label;              /* -1 for the entry block                       */
     int ret_only;           /* just returns: done by its predecessors       */
+    valinfo *edge_load;     /* replaces the sole phi's address copies       */
     int first, last;        /* the instructions, as indexes into vals[]     */
     int start_pos, end_pos;
     int first_pred;         /* index into preds[], or -1                    */
@@ -136,6 +137,7 @@ static const char *lower_fail_reason;
 static int   last_emit_noreturn;  /* last emitted opcode had the Rf flag    */
 
 static int cur_source_point; /* source position of the IR being emitted     */
+static int source_point_of(LLVMValueRef in);
 static llvm_lowered_routine lowered;
 
 static void lfail(const char *why)
@@ -1803,6 +1805,47 @@ static LLVMValueRef edge_return_value(LLVMBasicBlockRef pred,
     return v;
 }
 
+/* A checked address often arrives at a join as a phi, immediately used
+   by one array load. Replace each incoming copy with that load. Require
+   a copy on every edge so this never introduces a branch stub. The load
+   stays after the branch, and no other phi needs a parallel assignment. */
+static void fold_address_copies(void)
+{
+    int b, k;
+    for (b = 1; b < n_blocks; b++) {
+        blockinfo *bb = &blkinfo[b];
+        valinfo *phi = &vals[bb->first], *load = phi + 1;
+        if (!LLVMIsAPHINode(phi->v) || only_user(phi->v) != load->v
+            || load->op.kind != DK_OPCODE || !has_place(load))
+            continue;
+        switch (load->op.opnum) {
+        case aload_gc: case aloads_gc: case aloadb_gc: case aloadbit_gc:
+            break;
+        default:
+            continue;
+        }
+        if (LLVMGetOperand(load->v, 0) != phi->v
+            || !LLVMIsAConstantInt(LLVMGetOperand(load->v, 1)))
+            continue;
+        for (k = bb->first_pred; k >= 0; k = preds[k].next) {
+            LLVMValueRef src = incoming_for(phi->v, blkinfo[preds[k].blk].bb);
+            if (same_place(resolve(src), place_op(phi))) break;
+        }
+        if (k >= 0) continue;
+        if (load->kind == VK_STACK) {
+            /* Never carry a stack value over an edge. If only the terminator
+               remains, the address slot is free through its final read. */
+            int p = bb->first + 2;
+            while (p < bb->last && vals[p].kind == VK_FUSED) p++;
+            if (p != bb->last) continue;
+            load->kind = VK_SLOT;
+            load->slot = phi->slot;
+        }
+        bb->edge_load = load;
+        load->omit = TRUE;
+    }
+}
+
 /* The copies that give the phis of succ their values, on the edge from pred. */
 typedef struct edge_copy_s { assembly_operand src, dst; } edge_copy;
 static edge_copy *edge_copies;
@@ -1834,6 +1877,19 @@ static void emit_edge_copies(LLVMBasicBlockRef pred, LLVMBasicBlockRef succ)
 {
     int n = collect_edge_copies(pred, succ);
     int i, j;
+    valinfo *load = block_info(succ)->edge_load;
+    if (load) {
+        int saved = cur_source_point;
+        if (n != 1) {
+            lfail("expected one address copy for edge load");
+            return;
+        }
+        if (debugfile_switch) cur_source_point = source_point_of(load->v);
+        gen3(load->op.opnum, edge_copies[0].src,
+            resolve(LLVMGetOperand(load->v, 1)), place_op(load));
+        cur_source_point = saved;
+        return;
+    }
 
     while (n > 0) {
         for (i = 0; i < n; i++) {
@@ -2130,7 +2186,7 @@ static void emit_instruction(LLVMValueRef in)
     LLVMOpcode opc = LLVMGetInstructionOpcode(in);
     int op;
 
-    if (vi->kind == VK_FUSED) return;       /* its user does it */
+    if (vi->kind == VK_FUSED || vi->omit) return;
     if (has_place(vi) && int_width(in) == 1 && value_by_testing(in)) {
         emit_condition_value(in, vi);
         return;
@@ -2190,11 +2246,9 @@ static void emit_instruction(LLVMValueRef in)
         return;  /* i8/i16: handled by extending users */
 
     case LLVMLoad:
-        if (vi->omit) return;
         gen_copy(global_op(LLVMGetOperand(in, 0)), place_op(vi));
         return;
     case LLVMStore:
-        if (vi->omit) return;
         gen_copy(resolve(LLVMGetOperand(in, 0)),
             global_op(LLVMGetOperand(in, 1)));
         return;
@@ -2664,6 +2718,7 @@ static void plan_routine(void)
     global_pass();
     stack_pass();
     assign_slots();
+    if (!lower_failed) fold_address_copies();
 }
 
 /* The sequence point an instruction belongs to. What came from another routine

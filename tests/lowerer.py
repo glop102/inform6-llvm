@@ -339,6 +339,31 @@ done:
   %u2 = add i32 %u1, %x
   ret i32 %u2""", "1", "2", "5")
 
+# Both bases remain live past the join. Only the chosen one is safe to read.
+shape("AddressPhi", "a p q x", """
+    if (a) x = p; else x = q;
+    if (x-->0 == 17) return p == -1;
+    return q == -1;""", """
+entry:
+  %c = icmp ne i32 %a, 0
+  br i1 %c, label %join, label %other
+other:
+  br label %join
+join:
+  %base = phi i32 [ %p, %entry ], [ %q, %other ]
+  %word = call i32 @i6.aload(i32 %base, i32 0)
+  %test = icmp eq i32 %word, 17
+  br i1 %test, label %yes, label %no
+yes:
+  %left = icmp eq i32 %p, -1
+  %v = zext i1 %left to i32
+  ret i32 %v
+no:
+  %right = icmp eq i32 %q, -1
+  %w = zext i1 %right to i32
+  ret i32 %w""", "1,address_of_g,-1", "0,-1,address_of_g",
+      "1,address_of_g+4,-1", "0,-1,address_of_g+4")
+
 shape("StoreByAddress", "p a x y", """
     x = g; p-->0 = a; y = g; return x*1000+y;""", """
   %x = load i32, ptr @g
