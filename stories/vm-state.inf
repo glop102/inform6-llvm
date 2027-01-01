@@ -163,6 +163,39 @@ Object box; Object bag; Object coin;
     x = children(bag); remove coin; print x, children(bag);
 ];
 
+! Double-word macros expand in order. The first load can replace the
+! address, and the first store can replace the address or the low word.
+[ DoubleWords   p hi lo;
+    arr-->0 = 111; arr-->1 = arr + 8; arr-->2 = 222;
+    p = arr; @dload p p hi; print hi, " ";
+    g1 = arr; @dload g1 g1 hi; print hi, " ";
+    p = AddressOfG1();
+    g1 = p; @dstore g1 arr 333; print arr-->1, " ";
+    @dstore p 444 g1; print g1, " ", g2, " ";
+    ! A stack address is consumed only once, before the two words.
+    @stkcount p;
+    @push 555; @push 666; @push arr; @dstore sp sp sp;
+    @push arr; @dload sp sp sp; @pull hi; @pull lo;
+    @stkcount g2;
+    print hi, " ", lo, " ", g2 - p;
+];
+
+! Acceleration function 1 classifies a string as region 3. Make the
+! unaccelerated result distinct so inlining a registered routine shows up.
+[ RegionProbe x; return x == 0; ];
+[ Acceleration   target a b;
+    target = RegionProbe;
+    @accelfunc 1 target;
+    print RegionProbe("test"), " ";
+    ! The accelerated implementation reads memory even though the body
+    ! above is pure. The second call must see the changed region tag.
+    @astoreb arr 0 $E0; a = RegionProbe(arr);
+    @astoreb arr 0 $C0; b = RegionProbe(arr);
+    print a, b, " ";
+    @accelfunc 0 target;
+    print RegionProbe("test");
+];
+
 [ Section name routine; print (string) name, ": "; routine(); new_line; ];
 
 [ Main   win;
@@ -179,4 +212,6 @@ Object box; Object bag; Object coin;
     Section("string table", StringTable);
     Section("stack", Stack);
     Section("objects", Objects);
+    Section("double words", DoubleWords);
+    Section("acceleration", Acceleration);
 ];

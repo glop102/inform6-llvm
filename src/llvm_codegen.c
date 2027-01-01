@@ -68,7 +68,7 @@ static int llvm_dump_enabled(void)
     "simplifycfg<no-speculate-blocks;no-simplify-cond-branch>"
 #define LLVM_PASS_PIPELINE \
     "mem2reg,instcombine<no-verify-fixpoint>," SIMPLIFYCFG "," \
-    "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,adce," \
+    "loop-simplify,lcssa,loop(loop-rotate),loop-mssa(licm),gvn,jump-threading,dse,adce," \
     SIMPLIFYCFG ",instsimplify"
 
 /* The i32 type; context-owned, so it is stable for the whole compile. */
@@ -2408,30 +2408,27 @@ extern void llvm_direct_glulx_macro(const assembly_instruction *ai,
         return;
     case dload_gm:
     case dstore_gm:
-        {   LLVMValueRef addr = direct_asm_operand(&ai->operand[0]);
+        {   const assembly_operand *base = &ai->operand[0];
             LLVMValueRef args[3];
+            int i, stack_base = base->type == LOCALVAR_OT && base->value == 0;
             int is_load = (macro_code == dload_gm);
-            if (!addr) return;
-            if (is_load) {
-                args[0] = addr;
-                args[1] = LLVMConstInt(i32t, 1, FALSE);
-                direct_asm_store(&ai->operand[1],
-                    direct_opcode_call(aload_gc, FALSE, args, 2));
-                args[1] = LLVMConstInt(i32t, 0, FALSE);
-                direct_asm_store(&ai->operand[2],
-                    direct_opcode_call(aload_gc, FALSE, args, 2));
-            }
-            else {
-                LLVMValueRef hi = direct_asm_operand(&ai->operand[1]);
-                LLVMValueRef lo = direct_asm_operand(&ai->operand[2]);
-                if (!hi || !lo) return;
-                args[0] = addr;
-                args[1] = LLVMConstInt(i32t, 0, FALSE);
-                args[2] = hi;
-                (void)direct_opcode_call(astore_gc, FALSE, args, 3);
-                args[1] = LLVMConstInt(i32t, 1, FALSE);
-                args[2] = lo;
-                (void)direct_opcode_call(astore_gc, FALSE, args, 3);
+            /* Expand in instruction order. The first word can overwrite
+               the base or the second source. Only an sp base is popped
+               once and shared by both instructions. */
+            for (i = 0; i < 2; i++) {
+                if (!i || !stack_base) {
+                    args[0] = direct_asm_operand(base);
+                    if (!args[0]) return;
+                }
+                args[1] = LLVMConstInt(i32t, is_load ? 1-i : i, FALSE);
+                if (is_load)
+                    direct_asm_store(&ai->operand[i+1],
+                        direct_opcode_call(aload_gc, FALSE, args, 2));
+                else {
+                    args[2] = direct_asm_operand(&ai->operand[i+1]);
+                    if (!args[2]) return;
+                    (void)direct_opcode_call(astore_gc, FALSE, args, 3);
+                }
             }
         }
         return;

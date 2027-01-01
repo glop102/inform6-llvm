@@ -273,8 +273,7 @@ static int is_inlinable(int r)
     int first_arg, c;
     LLVMValueRef fn = routines[r].fn;
 
-    if (routines[r].stack_arguments || routines[r].keeps_locals
-        || routines[r].accelerated)
+    if (routines[r].stack_arguments || routines[r].keeps_locals)
         return FALSE;
     for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
         for (in = LLVMGetFirstInstruction(bb); in;
@@ -371,8 +370,9 @@ static void inline_calls(void)
 
 /* ------------------------------------------------------------------------- */
 
-/* An interpreter can be told to do a routine by itself (@accelfunc). A call to
-   it is then better than the routine. */
+/* @accelfunc can replace a routine at runtime. Neither its body nor its
+   memory effects describe that replacement. A computed address can name
+   any routine, even one reached by a direct call elsewhere in the story. */
 static void find_accelerated(void)
 {
     dialect_op d;
@@ -386,7 +386,11 @@ static void find_accelerated(void)
         if (!LLVMIsACallInst(call) || LLVMGetNumArgOperands(call) < 2)
             continue;
         r = routine_of_value(LLVMGetOperand(call, 1));
-        if (r >= 0) routines[r].accelerated = TRUE;
+        if (r < 0) {
+            for (r = 0; r < n_routines; r++) routines[r].accelerated = TRUE;
+            return;
+        }
+        routines[r].accelerated = TRUE;
     }
 }
 
@@ -425,7 +429,7 @@ extern void llvm_optimize_calls(LLVMModuleRef mod, const llvm_routine *list,
         for (r = 0; r < count; r++) {
             if (!routines[r].fn || routines[r].level != level) continue;
             m = routines[r].group;
-            if (!optimize(r)) {
+            if (!optimize(r) || routines[r].accelerated) {
                 touches[m] = FX_ALL;
                 continue;
             }

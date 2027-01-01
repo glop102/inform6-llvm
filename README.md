@@ -85,7 +85,8 @@ Glulx instructions are selected. Then:
    multiplied by the depth of the recursion. Any other call is marked with what
    the routine does to memory.
    Each routine goes through a fixed LLVM pass pipeline (`mem2reg`, `instcombine`,
-   `simplifycfg`, loop rotation, LICM, GVN, jump threading, ADCE, a final
+   `simplifycfg`, loop rotation, LICM, GVN, jump threading, dead store
+   elimination, ADCE, a final
    simplification). `simplifycfg` is restricted so that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
    Legalization in `src/llvm_codegen.c` then removes what Glulx has no form for:
@@ -138,7 +139,10 @@ A routine containing `@catch` keeps its locals in memory (`i6.l<n>`), because
 
 Code is generated a routine at a time. A call is a full optimization barrier
 for globals and RAM unless the routine it goes to is known and everything below
-it has a known effect on memory.
+it has a known effect on memory. A routine registered with `@accelfunc`
+can be replaced by the interpreter, so calls to it retain their full effects
+and cannot be inlined. If the registration target cannot be resolved, this
+restriction applies to every routine in the story.
 
 ## Tests
 
