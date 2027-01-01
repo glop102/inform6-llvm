@@ -723,7 +723,9 @@ static int tests_condition(LLVMValueRef user, LLVMValueRef v)
 /* LICM and GVN compute a comparison early, to keep the result for later. In
    Glulx that takes several instructions and a local, and then another to test
    it, while a branch can just as well do the comparison itself. So move each
-   comparison with a single use back to where it is tested. */
+   comparison back to where it is tested. For repeated branches comparing
+   an argument to a constant, each can test the argument directly without
+   keeping a second computed operand alive. */
 static void sink_comparisons(LLVMValueRef f)
 {
     LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
@@ -734,8 +736,24 @@ static void sink_comparisons(LLVMValueRef f)
         for (in = LLVMGetFirstInstruction(bb); in; in = next) {
             LLVMUseRef use = LLVMGetFirstUse(in);
             next = LLVMGetNextInstruction(in);
-            if (!LLVMIsAICmpInst(in) || !use || LLVMGetNextUse(use)
-                || LLVMGetInstructionParent(LLVMGetUser(use)) == bb
+            if (!LLVMIsAICmpInst(in) || !use) continue;
+            if (LLVMGetNextUse(use)) {
+                LLVMUseRef u;
+                if (!LLVMIsAArgument(LLVMGetOperand(in, 0))
+                    || !LLVMIsAConstantInt(LLVMGetOperand(in, 1))) continue;
+                for (u = use; u; u = LLVMGetNextUse(u))
+                    if (!LLVMIsABranchInst(LLVMGetUser(u))) break;
+                if (u) continue;
+                while (LLVMGetNextUse(use)) {
+                    LLVMValueRef branch = LLVMGetUser(use);
+                    LLVMValueRef cmp = LLVMInstructionClone(in);
+                    LLVMPositionBuilderBefore(b, branch);
+                    LLVMInsertIntoBuilder(b, cmp);
+                    LLVMSetCondition(branch, cmp);
+                    use = LLVMGetFirstUse(in);
+                }
+            }
+            if (LLVMGetInstructionParent(LLVMGetUser(use)) == bb
                 || !tests_condition(LLVMGetUser(use), in))
                 continue;
             LLVMInstructionRemoveFromParent(in);
@@ -1035,10 +1053,7 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
     direct_ru.symstack_depth = 0;
     direct_ru.spilled = 0;
     direct_ru.has_catch = FALSE;
-    /* Stack-argument (C0) routines: the header pops the caller's count
-       into _vararg_count (local 1, so param 0 models it like any other
-       initial local value) and the arguments stay on the VM stack, so
-       sp operands run in real-stack mode; see the symbolic-stack note. */
+    /* C0 routines receive the count and arguments on the VM stack. */
     direct_ru.stack_entry = stack_arguments;
     llvm_direct_expression_reset();
 
@@ -1099,6 +1114,11 @@ extern void llvm_direct_routine_begin(const char *name, int local_count,
                 LLVMGetParam(direct_ru.fn, (unsigned)(i-1)), direct_ru.locals[i]);
         }
     }
+    /* Make the initial pop visible to the lowerer. Its consumer can often
+       read sp directly, just as for an explicit @pull. */
+    if (stack_arguments)
+        LLVMBuildStore(direct_ru.bld, direct_helper_call(DK_STKPOP, NULL, 0),
+            direct_ru.locals[1]);
     direct_ru.state = DIRECT_BUILDING;
 }
 
@@ -2593,6 +2613,103 @@ static int optimize_routine(int handle)
     return TRUE;
 }
 
+/* Find the first step from origin to all users along single-predecessor
+   paths. This rules out joins and loop headers: a snapshot must never be
+   executed more often than the original load. */
+static LLVMBasicBlockRef snapshot_successor(LLVMValueRef load, unsigned limit)
+{
+    LLVMBasicBlockRef origin = LLVMGetInstructionParent(load), dest = NULL;
+    LLVMUseRef u;
+    for (u = LLVMGetFirstUse(load); u; u = LLVMGetNextUse(u)) {
+        LLVMValueRef user = LLVMGetUser(u);
+        LLVMBasicBlockRef bb = LLVMGetInstructionParent(user), child = NULL;
+        if (LLVMIsAPHINode(user)) return NULL;
+        while (bb != origin) {
+            LLVMUseRef pred = LLVMGetFirstUse(LLVMBasicBlockAsValue(bb));
+            if (!limit-- || !pred || LLVMGetNextUse(pred)
+                || !LLVMIsABranchInst(LLVMGetUser(pred))) return NULL;
+            child = bb;
+            bb = LLVMGetInstructionParent(LLVMGetUser(pred));
+        }
+        if (!child || (dest && dest != child)) return NULL;
+        dest = child;
+    }
+    return dest;
+}
+
+/* Delay saving a global until the branch which needs it. Stop before
+   anything that might change the value, including calls. */
+static void sink_snapshots(LLVMValueRef fn)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    unsigned limit = LLVMCountBasicBlocks(fn);
+    for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        LLVMValueRef in, prev, term = LLVMGetBasicBlockTerminator(bb);
+        if (!LLVMIsABranchInst(term) || !LLVMIsConditional(term)) continue;
+        for (in = LLVMGetPreviousInstruction(term); in; in = prev) {
+            LLVMBasicBlockRef dest;
+            LLVMValueRef first;
+            prev = LLVMGetPreviousInstruction(in);
+            if (LLVMIsAStoreInst(in) || LLVMIsACallInst(in)) break;
+            if (!LLVMIsALoadInst(in) || LLVMGetVolatile(in)
+                || LLVMGetOrdering(in) != LLVMAtomicOrderingNotAtomic
+                || llvm_dialect_variable(LLVMGetOperand(in, 0), NULL) != DV_GLOBAL)
+                continue;
+            dest = snapshot_successor(in, limit);
+            if (!dest || dest == bb) continue;
+            first = LLVMGetFirstInstruction(dest);
+            while (LLVMIsAPHINode(first)) first = LLVMGetNextInstruction(first);
+            LLVMInstructionRemoveFromParent(in);
+            LLVMPositionBuilderBefore(b, first);
+            LLVMInsertIntoBuilder(b, in);
+        }
+    }
+    LLVMDisposeBuilder(b);
+}
+
+/* A common C0 entry sequence pops the count and some arguments, then
+   subtracts the number of arguments taken. Put a sole arithmetic use
+   immediately after its pop so the instruction itself can consume sp.
+   Cross only other pops, keeping their order and the same stack depth. */
+static void fold_pop_arithmetic(LLVMValueRef fn)
+{
+    LLVMBasicBlockRef bb;
+    LLVMValueRef pop, next, in, prev;
+    LLVMBuilderRef b = NULL;
+    for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
+        for (pop = LLVMGetFirstInstruction(bb); pop; pop = next) {
+            LLVMUseRef use;
+            dialect_op d;
+            next = LLVMGetNextInstruction(pop);
+            if (!LLVMIsACallInst(pop) || llvm_dialect_describe(pop, &d) != DK_STKPOP)
+                continue;
+            use = LLVMGetFirstUse(pop);
+            if (!use || LLVMGetNextUse(use)) continue;
+            in = LLVMGetUser(use);
+            if (in == next || LLVMGetInstructionParent(in) != bb) continue;
+            switch (LLVMGetInstructionOpcode(in)) {
+            case LLVMAdd: case LLVMSub: case LLVMMul:
+            case LLVMAnd: case LLVMOr: case LLVMXor:
+                break;
+            default:
+                continue;
+            }
+            if (!LLVMIsAConstantInt(LLVMGetOperand(in, 1))
+                && !LLVMIsAConstantInt(LLVMGetOperand(in, 0)))
+                continue;
+            prev = LLVMGetPreviousInstruction(in);
+            while (prev != pop && llvm_dialect_describe(prev, &d) == DK_STKPOP)
+                prev = LLVMGetPreviousInstruction(prev);
+            if (prev != pop) continue;
+            if (!b) b = LLVMCreateBuilderInContext(llctx);
+            LLVMInstructionRemoveFromParent(in);
+            LLVMPositionBuilderBefore(b, next);
+            LLVMInsertIntoBuilder(b, in);
+        }
+    if (b) LLVMDisposeBuilder(b);
+}
+
 /* Bring the optimized function into shapes the lowerer accepts. Returns NULL,
    or the stage which failed. */
 static const char *legalize_routine(LLVMValueRef fn, const char **why)
@@ -2605,6 +2722,8 @@ static const char *legalize_routine(LLVMValueRef fn, const char **why)
     expand_intrinsics(fn);
     split_pair_tests(fn);
     sink_comparisons(fn);
+    sink_snapshots(fn);
+    fold_pop_arithmetic(fn);
     if (!widen_narrow_integers(fn)) {
         *why = "unsupported integer width";
         return "direct-legalize";

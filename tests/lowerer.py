@@ -244,6 +244,45 @@ out:
 
 # ---- globals used in place ----
 
+shape("LegalizedSnapshot", "a b f x", """
+    x = g;
+    if (a == 0) return b;
+    if (b) f(a);
+    return x;""", """
+entry:
+  %x = load i32, ptr @g
+  %c = icmp eq i32 %a, 0
+  br i1 %c, label %skip, label %check
+skip:
+  ret i32 %b
+check:
+  %test = icmp ne i32 %b, 0
+  br i1 %test, label %change, label %done
+change:
+  %v = call i32 @i6.callfi(i32 %f, i32 %a)
+  ret i32 %x
+done:
+  ret i32 %x""", "0,9,Bump", "2,0,Bump", "3,1,Bump")
+
+shape("LegalizedRepeatedTest", "a b f", """
+    if (a == 0) f(b);
+    f(a);
+    if (a == 0) return 7;
+    return 9;""", """
+entry:
+  %test = icmp eq i32 %a, 0
+  br i1 %test, label %first, label %both
+first:
+  %x = call i32 @i6.callfi(i32 %f, i32 %b)
+  br label %both
+both:
+  %y = call i32 @i6.callfi(i32 %f, i32 %a)
+  br i1 %test, label %yes, label %no
+yes:
+  ret i32 7
+no:
+  ret i32 9""", "0,3,Note", "4,5,Note")
+
 shape("LoadThenCall", "f x", """
     x = g; f(5); return x*1000+g;""", """
   %x = load i32, ptr @g

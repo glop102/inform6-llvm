@@ -86,12 +86,15 @@ Glulx instructions are selected. Then:
    the routine does to memory.
    Each routine goes through a fixed LLVM pass pipeline (`mem2reg`, `instcombine`,
    `simplifycfg`, loop rotation, LICM, GVN, jump threading, dead store
-   elimination, ADCE, a final
-   simplification). `simplifycfg` is restricted so that it does not evaluate
+   elimination, ADCE, a final simplification). `simplifycfg` is restricted so
+   that it does not evaluate
    both sides of a condition to save a branch, which costs more in Glulx.
    Legalization in `src/llvm_codegen.c` then removes what Glulx has no form for:
    undefined values, pointers chosen between globals, narrow integers, and
-   intrinsics.
+   intrinsics. It also moves comparisons to their branches, delays global
+   reads until needed, and schedules arithmetic on popped values so it can
+   consume the stack operand directly. This includes the argument count
+   at entry to a variable-argument routine.
 3. `src/llvm_lower.c` validates the optimized shape, decides where each value
    lives, and builds a complete lowered routine product. Values never needed at
    the same time share a frame slot, above all a phi and its incoming values,

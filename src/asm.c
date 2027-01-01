@@ -1070,10 +1070,7 @@ static void encode_lowered_routine(const llvm_lowered_routine *routine)
 {
     int i, last_point = 0;
 
-    /* The header of a stack-argument routine stores to local 1. */
-    emit_glulx_routine_header(
-        routine_stackargs && routine->required_local_count == 0
-            ? 1 : routine->required_local_count);
+    emit_glulx_routine_header(routine->required_local_count);
 
     /* The product's labels are the routine's first ones. Those marking
        sequence points come after them. */
@@ -1590,9 +1587,7 @@ static void *current_df_record;    /* dead-routine tracking record of the
 static deferred_routine *deferred_routines;
 static int deferred_routine_count, deferred_routine_cap;
 
-/* Emit the routine's header (type byte, locals-format list, and the
-   stack-arg count copy for C0 functions) into the holding area, which has to be
-   empty. */
+/* Emit the type byte and locals-format list into the empty holding area. */
 static void emit_glulx_routine_header(int locals)
 {
     int i, j;
@@ -1603,11 +1598,6 @@ static void emit_glulx_routine_header(int locals)
     while (i) { j = (i > 255) ? 255 : i; byteout(4, 0); byteout(j, 0); i -= j; }
     byteout(0, 0); byteout(0, 0);
     encoded_cost.header_bytes = holding_area_size;
-    if (routine_stackargs) {
-        /* @copy sp _vararg_count; */
-        byteout(0x40, 0); byteout(0x98, 0); byteout(0x00, 0);
-        count_opcode(copy_gc);
-    }
 }
 
 /* Record the just-parsed routine for emission at end of pass. */
