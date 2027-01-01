@@ -28,7 +28,8 @@ ASSEMBLY = [
     "@shiftl {0} {k} {2};",
     "@ushiftr {0} {k} {2};",
     "@sshiftr {0} {1} {2};",
-    "@jgtu {0} {1} ?u{n}; {2}={3}; .u{n};",
+    # A label must have a statement before the next switch case.
+    "@jgtu {0} {1} ?u{n}; {2}={3}; .u{n}; @nop;",
     "@sexb {0} {2};",
     "@sexs {0} {2};",
     "@sexb {0} {2}; {2} = {2} + {1}; @sexb {2} {3};",
@@ -231,7 +232,7 @@ class Generator:
             return text + "}\n"
         if x < .92:
             v = self.variable()
-            return (f"if (token && {self.condition(1)}) "
+            return (f"if (token && ({self.condition(1)})) "
                     f"{{ {v} = {self.expression(1)}; @throw {v} token; }}\n")
         if x < .95 and self.loops:
             return f"if ({self.condition(1)}) break;\n"
@@ -257,6 +258,33 @@ def helper(rng, k, helpers):
     ])() + " ];\n"
 
 
+def classifier_loop(rng):
+    """Exercise constant-result comparisons and a caller needing the full value.
+    A separate loop keeps larger trip counts out of recursive random bodies."""
+    bounds = sorted(rng.sample(range(-8, 17), 4))
+    results = rng.sample(range(-2, 6), 5)
+    cases = "".join(f"if (x < {b}) return {v};\n" for b, v in zip(bounds, results))
+    n = rng.choice([0, 1, 7, 8, 9, 16, 17, 31, 37, 64, 101])
+    return f"""Global visits;
+[ classify x;
+    visits++;
+    {cases}return {results[-1]};
+];
+[ probe x;
+    if (classify(x) {rng.choice(['==', '~='])} {rng.choice(results)}) return 11;
+    return 7;
+];
+[ sweep i x s;
+    for (i=0 : i<{n} : i++) {{
+        x = ((arr-->(i & 15) + i) & 31) - 12;
+        s = s*3 + probe(x) + classify(x);
+        arr-->((i+1) & 15) = s;
+    }}
+    return s;
+];
+"""
+
+
 def program(seed):
     rng = random.Random(seed)
     text = PRELUDE
@@ -273,30 +301,39 @@ def program(seed):
         text += (f"[ f{k} a b c d e f i1 i2; i1=0; i2=0;\n"
                  f"if (fuel <= 0) return a; fuel--;\n{body}"
                  f"return {g.expression()}; ];\n")
-    text += OPEN_WINDOW
+    text += classifier_loop(rng) + OPEN_WINDOW
     for k in range(4):
         for arguments in ARGUMENTS:
             text += (f'fuel = 30; print f{k}({arguments}), " ", g1, " ", g2, " ", g3, '
                      f'" ", g4, " ", arr-->3, " ", '
                      f'o1.p, " ", o2.p, "^";\n')
-    return text + "];\n"
+    # Include state that might otherwise never be read after a bad store.
+    return text + """
+    for (win=0 : win<16 : win++) print arr-->win, " ";
+    print o1.&q-->0, " ", o1.&q-->1, " ", o2.&q-->0, " ", o2.&q-->1, " ",
+        (o1 has lit), " ", (o2 has lit), "^";
+    print sweep(), " ", visits, "^fuzz done^";
+];
+"""
 
 
 def behaviour(compiler, glulxe, source):
-    """What the program prints, or None if the source is not valid."""
+    """Distinguish rejected sources from crashes and incomplete executions."""
     story = source + ".ulx"
     if os.path.exists(story):
         os.remove(story)
     build = subprocess.run([compiler, "-G", "-w", "-~S", source, story],
                            capture_output=True, text=True, errors="replace")
     if build.returncode or not os.path.exists(story):
-        return None, build.stdout + build.stderr
+        return (None if build.returncode == 1 else False), build.stdout + build.stderr
     try:
         run = subprocess.run([glulxe, story], stdin=subprocess.DEVNULL, timeout=20,
                              capture_output=True, text=True, errors="replace")
+        if run.returncode or "fuzz done" not in run.stdout:
+            return False, f"glulxe exit {run.returncode}: {run.stdout[-300:]}{run.stderr}"
         return True, run.stdout
     except subprocess.TimeoutExpired:
-        return True, "(does not end)"
+        return False, "interpreter timed out"
 
 
 def check(seed, upstream, llvm, glulxe, directory):
@@ -304,9 +341,13 @@ def check(seed, upstream, llvm, glulxe, directory):
     with open(source, "w") as f:
         f.write(program(seed))
     valid, expected = behaviour(upstream, glulxe, source)
-    if not valid:
+    if valid is None:
         return "invalid", None
-    _, got = behaviour(llvm, glulxe, source)
+    if not valid:
+        return "different", f"upstream failed: {expected}"
+    ok, got = behaviour(llvm, glulxe, source)
+    if not ok:
+        return "different", f"llvm failed: {got}"
     if got == expected:
         return "same", None
     lines = [f"  upstream: {a}\n  llvm:     {b}" for a, b in
@@ -327,9 +368,11 @@ def main():
     for seed, detail in failed[:3]:
         print(f"FAIL  fuzz (seed {seed})\n{detail}\n{program(seed)}")
     outcomes = Counter(outcome for outcome, _ in results)
-    if failed or outcomes["same"] < count // 2:
+    if failed:
+        print("Failing seeds:", *(seed for seed, _ in failed))
+    if failed or outcomes["same"] * 2 < count:
         sys.exit(f"FAIL  fuzz ({dict(outcomes)})")
-    print("ok    fuzz")
+    print(f"ok    fuzz ({dict(outcomes)})")
 
 
 main()
