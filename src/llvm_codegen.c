@@ -1400,6 +1400,20 @@ extern llvm_direct_value llvm_direct_division(int operator_number,
         FALSE, args, 2);
 }
 
+/* Array bounds are nonnegative. With wrapping subtraction, indices below
+   low (including negative ones) compare above the range as unsigned. */
+extern llvm_direct_value llvm_direct_in_bounds(llvm_direct_value index,
+    int32 low, int32 limit)
+{
+    LLVMValueRef offset, test;
+    if (!direct_can_emit() || !index) return NULL;
+    offset = low ? LLVMBuildSub(direct_ru.bld, index,
+        LLVMConstInt(i32t, low, FALSE), "offset") : index;
+    test = LLVMBuildICmp(direct_ru.bld, LLVMIntULT, offset,
+        LLVMConstInt(i32t, limit > low ? limit - low : 0, FALSE), "in.bounds");
+    return LLVMBuildZExt(direct_ru.bld, test, i32t, "boolean");
+}
+
 extern llvm_direct_value llvm_direct_compare(int operator_number,
     llvm_direct_value left, llvm_direct_value right)
 {
@@ -2710,6 +2724,70 @@ static void fold_pop_arithmetic(LLVMValueRef fn)
     if (b) LLVMDisposeBuilder(b);
 }
 
+/* For byte addressing the VM adds the two operands without scaling.
+   Look for a private index addition which we can replace outright. */
+static LLVMValueRef byte_index_sum(LLVMValueRef in)
+{
+    LLVMValueRef sum;
+    dialect_op d;
+    if (!LLVMIsACallInst(in) || llvm_dialect_check(in, &d)
+        || d.kind != DK_OPCODE || (d.opnum != aloadb_gc && d.opnum != astoreb_gc))
+        return NULL;
+    sum = LLVMGetOperand(in, 1);
+    if (!LLVMIsAInstruction(sum) || LLVMGetInstructionOpcode(sum) != LLVMAdd
+        || LLVMGetInstructionParent(sum) != LLVMGetInstructionParent(in)
+        || LLVMGetNextUse(LLVMGetFirstUse(sum))) return NULL;
+    return sum;
+}
+
+/* base->(row+x), base->(row+y) can share base+row. Stay within one
+   block so every new add replaces at least two, and keep all accesses
+   in their original order, including stores which might alias a load. */
+static void share_byte_addresses(LLVMValueRef fn)
+{
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(llctx);
+    LLVMBasicBlockRef bb;
+    LLVMValueRef in;
+    for (bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        LLVMValueRef first = NULL, base = NULL, row = NULL, shared = NULL;
+        for (in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in)) {
+            LLVMValueRef sum = byte_index_sum(in);
+            int i;
+            if (!sum) continue;
+            if (base != LLVMGetOperand(in, 0)) {
+                base = LLVMGetOperand(in, 0);
+                first = in;
+                shared = NULL;
+                continue;
+            }
+            if (!shared) {
+                LLVMValueRef prev = LLVMGetOperand(first, 1);
+                for (i = 0; i < 2; i++) {
+                    row = LLVMGetOperand(prev, i);
+                    if (LLVMGetOperand(sum, 0) != row && LLVMGetOperand(sum, 1) != row)
+                        continue;
+                    LLVMPositionBuilderBefore(b, first);
+                    shared = LLVMBuildAdd(b, base, row, "byte.base");
+                    LLVMSetOperand(first, 0, shared);
+                    LLVMSetOperand(first, 1, LLVMGetOperand(prev, 1-i));
+                    LLVMInstructionEraseFromParent(prev);
+                    break;
+                }
+            }
+            i = LLVMGetOperand(sum, 0) == row ? 0 : 1;
+            if (!shared || LLVMGetOperand(sum, i) != row) {
+                first = in;
+                shared = NULL;
+                continue;
+            }
+            LLVMSetOperand(in, 0, shared);
+            LLVMSetOperand(in, 1, LLVMGetOperand(sum, 1-i));
+            LLVMInstructionEraseFromParent(sum);
+        }
+    }
+    LLVMDisposeBuilder(b);
+}
+
 /* Bring the optimized function into shapes the lowerer accepts. Returns NULL,
    or the stage which failed. */
 static const char *legalize_routine(LLVMValueRef fn, const char **why)
@@ -2724,6 +2802,7 @@ static const char *legalize_routine(LLVMValueRef fn, const char **why)
     sink_comparisons(fn);
     sink_snapshots(fn);
     fold_pop_arithmetic(fn);
+    share_byte_addresses(fn);
     if (!widen_narrow_integers(fn)) {
         *why = "unsupported integer width";
         return "direct-legalize";

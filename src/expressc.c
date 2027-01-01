@@ -1119,18 +1119,12 @@ static llvm_direct_value direct_access_memory(int oc, assembly_operand AO1,
             return read_flag ? result : (result ? value : NULL);
         }
         {   llvm_direct_block failed = llvm_direct_new_block();
-            llvm_direct_block second = llvm_direct_new_block();
             llvm_direct_block passed = llvm_direct_new_block();
             llvm_direct_block final = llvm_direct_new_block();
             llvm_direct_block failed_from, passed_from;
             llvm_direct_value comparison, err_args[5], zero;
 
-            comparison = llvm_direct_compare(LESS_OP, index,
-                llvm_direct_constant(low, 0, 0));
-            llvm_direct_branch(comparison, failed, second);
-            llvm_direct_bind_block(second);
-            comparison = llvm_direct_compare(LESS_OP, index,
-                llvm_direct_constant(max, 0, 0));
+            comparison = llvm_direct_in_bounds(index, low, max);
             llvm_direct_branch(comparison, passed, failed);
 
             llvm_direct_bind_block(failed);

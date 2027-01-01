@@ -29,6 +29,7 @@ Property common_size;        ! common property, left unset (default 0)
 
 Array table --> 8;
 Array bytes -> 16;
+Array counted table 11 22 33;
 
 Global gfn;
 Global gobj;
@@ -145,6 +146,12 @@ Object coin "coin" crate;
     if (coin hasnt shiny) print "coin is dull^";
 ];
 
+[ CheckIndex i;
+    print "index ", i, ": ", table-->i, "^";
+    counted-->i = 42;
+    print "counted: ", counted-->0, " ", counted-->1, " ", counted-->3, "^";
+];
+
 [ TestArrays x;
     print "-- arrays (strict checks) --^";
     table-->3 = 7;   x = table-->3;  print "word array: ", x, "^";
@@ -154,6 +161,9 @@ Object coin "coin" crate;
     gval = 20;
     x = table-->gval;
     print "still running after range error^";
+    CheckIndex(-1); CheckIndex(0); CheckIndex(1); CheckIndex(3);
+    CheckIndex(4); CheckIndex(7); CheckIndex(8);
+    CheckIndex($80000000); CheckIndex($7fffffff);
 ];
 
 [ TestIndirect x;

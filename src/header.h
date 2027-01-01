@@ -2084,6 +2084,8 @@ extern llvm_direct_value llvm_direct_binary(int operator_number,
 extern llvm_direct_value llvm_direct_division(int operator_number,
                  llvm_direct_value left, llvm_direct_value right,
                  int check_zero);
+extern llvm_direct_value llvm_direct_in_bounds(llvm_direct_value index,
+    int32 low, int32 limit);
 extern llvm_direct_value llvm_direct_compare(int operator_number,
                  llvm_direct_value left, llvm_direct_value right);
 extern llvm_direct_value llvm_direct_call(llvm_direct_value function,

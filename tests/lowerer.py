@@ -403,6 +403,22 @@ no:
   ret i32 %w""", "1,address_of_g,-1", "0,-1,address_of_g",
       "1,address_of_g+4,-1", "0,-1,address_of_g+4")
 
+shape("LegalizedByteBase", "p row a b c x y", """
+    x = p->(row+a);
+    p->(b+row) = 53;
+    y = p->(row+c);
+    return x*100+y;""", """
+  %i = add i32 %row, %a
+  %x = call i32 @i6.aloadb(i32 %p, i32 %i)
+  %j = add i32 %b, %row
+  call void @i6.astoreb(i32 %p, i32 %j, i32 53)
+  %k = add i32 %row, %c
+  %y = call i32 @i6.aloadb(i32 %p, i32 %k)
+  %t = mul i32 %x, 100
+  %r = add i32 %t, %y
+  ret i32 %r""", "address_of_g,2,1,1,1", "address_of_g,4,-1,3,3",
+      "address_of_g,-1,8,4,8")
+
 shape("StoreByAddress", "p a x y", """
     x = g; p-->0 = a; y = g; return x*1000+y;""", """
   %x = load i32, ptr @g
